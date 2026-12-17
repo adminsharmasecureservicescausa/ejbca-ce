@@ -12,13 +12,20 @@
  *************************************************************************/
 package org.cesecore.config;
 
+import java.io.Serializable;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+
 import org.cesecore.configuration.ConfigurationBase;
 import org.cesecore.keybind.impl.OcspKeyBinding;
 import org.cesecore.keybind.impl.OcspKeyBinding.ResponderIdType;
-import org.cesecore.util.CertTools;
+import org.cesecore.keybind.impl.OcspNonExistingBehavior;
 
-import java.io.Serializable;
-import java.util.Objects;
+import com.keyfactor.util.certificate.DnComponents;
+
+/**
+ * Contains global configuration values for OCSP and OCSP responders
+ */
 
 public class GlobalOcspConfiguration extends ConfigurationBase implements Serializable {
 
@@ -38,7 +45,110 @@ public class GlobalOcspConfiguration extends ConfigurationBase implements Serial
     private static final String PROPERTY_OCSP_AUDIT_LOG_PATTERN = "ocspAuditLogPattern";
     private static final String PROPERTY_OCSP_AUDIT_LOG_VALUES = "ocspAuditLogValues";
     private static final String PROPERTY_OCSP_LOGGING_DATE_FORMAT = "ocspLoggingDateFormat";
+    private static final String PROPERTY_OCSP_DEFAULT_RESPONSE_VALIDITY = "ocspDefaultResponseValidity";
+    private static final String PROPERTY_OCSP_DEFAULT_RESPONSE_MAX_AGE = "ocspDefaultResponseMaxAge";
+    private static final String PROPERTY_OCSP_USE_MAX_AGE_FOR_EXPIRATION = "useMaxValidityForExpiration";
+    private static final String INCLUDE_SIGNING_CERTIFICATE = "includeSigningCertificate";
+    private static final String INCLUDE_CERTIFICATE_CHAIN = "includeCertificateChain";
+    private static final String NON_EXISTING_BEHAVIOR = "nonExistingBehavior";
+    private static final String REQUEST_SIGNER_REVOCATION_STATUS_CACHE_TIME = "ocspRequestSignerRevocationStatusCacheTime";
+    private static final String SIGNING_CERTIFICATE_VALIDITY_TIME = "signingCertificateValidityTime";
+    private static final String WARNING_BEFORE_EXPIRY_TIME = "warningBeforeExpiryTime";
+    // OCSP Cleanup
+    private static final String PROPERTY_OCSP_CLEANUP_USE = "ocsp.cleanup.use";
+    private static final boolean PROPERTY_OCSP_CLEANUP_USE_DEFAULT = false;
+    private static final String PROPERTY_OCSP_CLEANUP_SCHEDULE = "ocsp.cleanup.schedule";
+    private static final String PROPERTY_OCSP_CLEANUP_SCHEDULE_DEFAULT = "5";
+    private static final String PROPERTY_OCSP_CLEANUP_SCHEDULE_UNIT = "ocsp.cleanup.schedule_unit";
+    private static final String PROPERTY_OCSP_CLEANUP_SCHEDULE_UNIT_DEFAULT = TimeUnit.HOURS.toString();
 
+    /**
+     * 
+     * @return the time in seconds to start warning for expired signing certificates, or 0 if not to warn at all. 
+     */
+    public long getWarningBeforeExpiryTimeSeconds() {
+        if(data.get(WARNING_BEFORE_EXPIRY_TIME) == null) {
+            //set the default
+            try {
+                setWarningBeforeExpiryTimeSeconds(604800); //default is one week
+            } catch (InvalidConfigurationException e) {    
+                throw new IllegalStateException("Default value of 604800 was somehow negative.", e);
+            }  
+        }
+        return (long) data.get(WARNING_BEFORE_EXPIRY_TIME);
+    }
+    
+    /**
+     * Sets the time in seconds for EJBCA to warn before signing certificate expiration
+     * 
+     * @param warningTime the time in seconds to start warning. Set to 0 to not warn at all. 
+     * @throws InvalidConfigurationException if the time was less than 0
+     */
+    public void setWarningBeforeExpiryTimeSeconds(long warningTime) throws InvalidConfigurationException {
+        if(warningTime < 0) {
+            throw new InvalidConfigurationException("Warning time must be a greater than or equal to 0, was " + warningTime);
+        }
+        data.put(WARNING_BEFORE_EXPIRY_TIME, warningTime);
+    }
+    
+    public long getSigningCertificateValidityTimeMilliseconds() {
+        if(data.get(SIGNING_CERTIFICATE_VALIDITY_TIME) == null) {
+            //set the default
+            try {
+                setSigningCertificateValidityTimeMilliseconds(300*1000);
+            } catch (InvalidConfigurationException e) {    
+                throw new IllegalStateException("Default value of 300000 was somehow negative.", e);
+            }  
+        }
+        return (long) data.get(SIGNING_CERTIFICATE_VALIDITY_TIME);
+    }
+    
+    public void setSigningCertificateValidityTimeMilliseconds(long validityTime) throws InvalidConfigurationException {
+        if(validityTime < 0) {
+            throw new InvalidConfigurationException("Validity time must be a greater than or equal to 0, was " + validityTime);
+        }
+        data.put(SIGNING_CERTIFICATE_VALIDITY_TIME, validityTime);
+    }
+    
+    /**
+     * 
+     * @return the revocation status cache time, in milliseconds. 0 means no caching is performed.
+     */
+    public long getRequestSignserRevocationStatusCacheTime() {
+        if(data.get(REQUEST_SIGNER_REVOCATION_STATUS_CACHE_TIME) == null) {
+            //60 was the default value prior to this value being moved into the database in 9.4
+            setRequestSignserRevocationStatusCacheTime(60000);
+        }
+        return (long) data.get(REQUEST_SIGNER_REVOCATION_STATUS_CACHE_TIME);
+    }
+    
+    public void setRequestSignserRevocationStatusCacheTime(long cacheTimeInSeconds) {
+        data.put(REQUEST_SIGNER_REVOCATION_STATUS_CACHE_TIME, cacheTimeInSeconds);
+    }
+    
+    public boolean getIncludeSigningCertificate() {
+        if(data.get(INCLUDE_SIGNING_CERTIFICATE) == null) {
+            setIncludeSigningCertificate(true);
+        }
+        return (boolean) data.get(INCLUDE_SIGNING_CERTIFICATE);
+    }
+    
+    public void setIncludeSigningCertificate(final boolean includeSigningCertificate) {
+        data.put(INCLUDE_SIGNING_CERTIFICATE, includeSigningCertificate);
+    }
+    
+    public boolean getIncludeCertificateChain() {
+        if(data.get(INCLUDE_CERTIFICATE_CHAIN) == null) {
+           setIncludeCertificateChain(true);
+        }
+        return (boolean) data.get(INCLUDE_CERTIFICATE_CHAIN);
+    }
+    
+    public void setIncludeCertificateChain(final boolean includeCertificateChain) {
+        data.put(INCLUDE_CERTIFICATE_CHAIN, includeCertificateChain);
+    }
+
+ 
     public boolean getExplicitNoCacheUnauthorizedResponsesEnabled() {
         if (Objects.isNull(data.get(EXPLICIT_NO_CACHE_UNAUTHORIZED_RESPONSES_ENABLED))) {
             setExplicitNoCacheUnauthorizedResponsesEnabled(false); // Put the default if not already present
@@ -62,26 +172,49 @@ public class GlobalOcspConfiguration extends ConfigurationBase implements Serial
     }
 
     public String getOcspDefaultResponderReference() {
-        return CertTools.stringToBCDNString((String) data.get(DEFAULT_OCSP_RESPONDER_REFERENCE));
+        return DnComponents.stringToBCDNString((String) data.get(DEFAULT_OCSP_RESPONDER_REFERENCE));
     }
     
     public void setOcspDefaultResponderReference(String reference) {
         data.put(DEFAULT_OCSP_RESPONDER_REFERENCE, reference);
     }
     
-    @SuppressWarnings("deprecation")
     public OcspKeyBinding.ResponderIdType getOcspResponderIdType() {
         OcspKeyBinding.ResponderIdType ocspResponderIdType = (ResponderIdType) data.get(OCSP_RESPONDER_ID_TYPE_REFERENCE);
         if(ocspResponderIdType == null) {
-            //Lazy upgrade if running from versions prior to 6.7.0
-            ocspResponderIdType = OcspKeyBinding.ResponderIdType.getFromNumericValue(OcspConfiguration.getResponderIdType());
-            setOcspResponderIdType(ocspResponderIdType);
+            return OcspKeyBinding.ResponderIdType.NAME;
+        } else {
+            return ocspResponderIdType;
         }
-        return ocspResponderIdType;
     }
     
     public void setOcspResponderIdType(OcspKeyBinding.ResponderIdType ocspResponderIdType) {
         data.put(OCSP_RESPONDER_ID_TYPE_REFERENCE, ocspResponderIdType);
+    }
+
+    // OCSP Cleanup
+    public void setOcspCleanupUse(final boolean value) {
+        putBoolean(PROPERTY_OCSP_CLEANUP_USE, value);
+    }
+
+    public boolean getOcspCleanupUse() {
+        return getBoolean(PROPERTY_OCSP_CLEANUP_USE, PROPERTY_OCSP_CLEANUP_USE_DEFAULT);
+    }
+
+    public void setOcspCleanupSchedule(final String value) {
+        data.put(PROPERTY_OCSP_CLEANUP_SCHEDULE, value);
+    }
+
+    public String getOcspCleanupSchedule() {
+        return getString(PROPERTY_OCSP_CLEANUP_SCHEDULE, PROPERTY_OCSP_CLEANUP_SCHEDULE_DEFAULT);
+    }
+
+    public void setOcspCleanupScheduleUnit(final String value) {
+        data.put(PROPERTY_OCSP_CLEANUP_SCHEDULE_UNIT, value);
+    }
+
+    public String getOcspCleanupScheduleUnit() { return getString(
+            PROPERTY_OCSP_CLEANUP_SCHEDULE_UNIT, PROPERTY_OCSP_CLEANUP_SCHEDULE_UNIT_DEFAULT);
     }
     
     /**
@@ -198,5 +331,80 @@ public class GlobalOcspConfiguration extends ConfigurationBase implements Serial
     public String getConfigurationId() {
         return OCSP_CONFIGURATION_ID;
     }
+    
+    /**
+     * 
+     * @return the default validity time, in seconds
+     */
+    public long getDefaultValidityTime() {
+        if(data.get(PROPERTY_OCSP_DEFAULT_RESPONSE_VALIDITY) == null) {
+            return 0L;
+        } else {
+            return (long) data.get(PROPERTY_OCSP_DEFAULT_RESPONSE_VALIDITY);
+        }
+    }
+    
+    /**
+     * 
+     * @param validityTime the default validity time, in seconds
+     */
+    public void setDefaultValidityTime(long validityTime) {
+        data.put(PROPERTY_OCSP_DEFAULT_RESPONSE_VALIDITY, validityTime);
+    }
+    
+    /**
+     * 
+     * @return the default validity time, in seconds
+     */
+    public long getDefaultResponseMaxAge() {
+        if(data.get(PROPERTY_OCSP_DEFAULT_RESPONSE_MAX_AGE) == null) {
+            //Default based on legacy configuration
+            return 30L;
+        } else {
+            return (long) data.get(PROPERTY_OCSP_DEFAULT_RESPONSE_MAX_AGE);
+        }
+    }
+    
+    /**
+     * 
+     * @param responseMaxAge the default response max age, in seconds
+     * 
+     */
+    public void setDefaultResponseMaxAge(long responseMaxAge) {        
+        data.put(PROPERTY_OCSP_DEFAULT_RESPONSE_MAX_AGE, responseMaxAge);
+    }
+    
+    /**
+     * 
+     * @return true for if expired OCSP replies should use Max Age as a validity instead of the validity time
+     */
+    public boolean getUseMaxValidityForExpiration() {
 
+        if (data.get(PROPERTY_OCSP_USE_MAX_AGE_FOR_EXPIRATION) == null) {
+            //Default based on legacy configuration
+            return false;
+        } else {
+            return (boolean) data.get(PROPERTY_OCSP_USE_MAX_AGE_FOR_EXPIRATION);
+        }
+    }
+    
+    public void setUseMaxValidityForExpiration(boolean useMaxValidityForExpiration) {
+        data.put(PROPERTY_OCSP_USE_MAX_AGE_FOR_EXPIRATION, useMaxValidityForExpiration);
+    }
+
+    /**
+     * @return an enum describing how the CAs should (on a global level) react to being queried for a non-existent serial number
+     */
+    public OcspNonExistingBehavior getOcspNonExistingBehavior() {
+        if(data.get(NON_EXISTING_BEHAVIOR) == null) {
+            return OcspNonExistingBehavior.UNKNOWN;
+        } else {
+            return OcspNonExistingBehavior.fromLabel((String) data.get(NON_EXISTING_BEHAVIOR));
+        }
+    }
+    
+    public void setOcspNonExistingBehavior(final OcspNonExistingBehavior ocspNonExistingBehavior) {
+        data.put(NON_EXISTING_BEHAVIOR, ocspNonExistingBehavior.getLabel());
+    }
+    
 }

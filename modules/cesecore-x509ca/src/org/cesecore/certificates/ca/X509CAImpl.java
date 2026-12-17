@@ -28,6 +28,7 @@ import java.security.cert.CRLException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
+import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -38,32 +39,52 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.SimpleTimeZone;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.apache.commons.collections.MapUtils;
-import org.apache.commons.lang.ArrayUtils;
-import org.apache.commons.lang.StringUtils;
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CeSecoreNameStyle;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.SHA1DigestCalculator;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
+import org.apache.commons.collections4.MapUtils;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1EncodableVector;
+import org.bouncycastle.asn1.ASN1IA5String;
 import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1Set;
+import org.bouncycastle.asn1.ASN1String;
 import org.bouncycastle.asn1.DERGeneralizedTime;
 import org.bouncycastle.asn1.DERIA5String;
 import org.bouncycastle.asn1.DERNull;
 import org.bouncycastle.asn1.DEROctetString;
 import org.bouncycastle.asn1.DERSequence;
 import org.bouncycastle.asn1.DERSet;
+import org.bouncycastle.asn1.DERT61String;
 import org.bouncycastle.asn1.icao.ICAOObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.util.ASN1Dump;
+import org.bouncycastle.asn1.x500.RDN;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameStyle;
 import org.bouncycastle.asn1.x509.AccessDescription;
@@ -81,9 +102,11 @@ import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.IssuingDistributionPoint;
 import org.bouncycastle.asn1.x509.KeyUsage;
+import org.bouncycastle.asn1.x509.SubjectAltPublicKeyInfo;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
 import org.bouncycastle.cert.CertException;
+import org.bouncycastle.cert.CertIOException;
 import org.bouncycastle.cert.X509CRLHolder;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.X509v2CRLBuilder;
@@ -97,6 +120,7 @@ import org.bouncycastle.cms.CMSSignedDataGenerator;
 import org.bouncycastle.cms.CMSSignedGenerator;
 import org.bouncycastle.cms.CMSTypedData;
 import org.bouncycastle.cms.jcajce.JcaSignerInfoGeneratorBuilder;
+import org.bouncycastle.jcajce.provider.asymmetric.ec.BCECPublicKey;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.BufferingContentSigner;
 import org.bouncycastle.operator.ContentSigner;
@@ -107,7 +131,6 @@ import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.util.CollectionStore;
 import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.ErrorCode;
 import org.cesecore.certificates.ca.catoken.CAToken;
 import org.cesecore.certificates.ca.catoken.CATokenConstants;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
@@ -137,32 +160,23 @@ import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.certificates.endentity.ExtendedInformation;
-import org.cesecore.certificates.ocsp.SHA1DigestCalculator;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
 import org.cesecore.certificates.util.dn.DNFieldsUtil;
 import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.internal.InternalResources;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.IllegalCryptoTokenException;
 import org.cesecore.keys.token.NullCryptoToken;
-import org.cesecore.keys.util.KeyTools;
 import org.cesecore.keys.validation.IssuancePhase;
 import org.cesecore.keys.validation.ValidationException;
-import org.cesecore.util.CeSecoreNameStyle;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.EJBTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.PrintableStringNameStyle;
 import org.cesecore.util.SimpleTime;
-import org.cesecore.util.StringTools;
 import org.cesecore.util.ValidityDate;
 
 /**
  * X509CA is a implementation of a CA and holds data specific for Certificate and CRL generation according to the X509 standard.
  */
 public class X509CAImpl extends CABase implements Serializable, X509CA {
-    
+
     private static final long serialVersionUID = -2882572653108530258L;
 
     private static final Logger log = Logger.getLogger(X509CAImpl.class);
@@ -194,20 +208,23 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
     protected static final String CRLPARTITIONS = "crlpartitions";
     protected static final String SUSPENDEDCRLPARTITIONS = "suspendedcrlpartitions";
     protected static final String REQUESTPREPROCESSOR = "requestpreprocessor";
+    protected static final String ALTERNATECHAINS = "alternatechains";
+    protected static final String KEEP_EXPIRED_CERTS_ON_CRL_FORMAT = "keepExpiredCertsOnCRLFormat";
+    protected static final String KEEP_EXPIRED_CERTS_ON_CRL_DATE = "keepExpiredCertsOnCRLDate";
 
     private static final CertificateTransparency ct = CertificateTransparencyFactory.getInstance();
 
-    /** Buffer size used for BufferingContentSigner, this is the max buffer is collect before making a "sign" call. 
+    /** Buffer size used for BufferingContentSigner, this is the max buffer is collect before making a "sign" call.
      * This is important in order to not make several calls to a network attached HSM for example, as that slows signing down a lot
      * due to network round-trips. As long as the object to sign is smaller than this buffer a single round-trip is done.
-     * Size is selected as certificates are almost never this big, and this is a reasonable size to do round-tripping on for CRLs. 
+     * Size is selected as certificates are almost never this big, and this is a reasonable size to do round-tripping on for CRLs.
      */
     private static final int SIGN_BUFFER_SIZE = 20480;
-    
+
     /** Dummy constructor to allow ServiceLoader to instantiate the class */
     public X509CAImpl() {
     }
-    
+
     /** Creates a new instance of CA, this constructor should be used when a new CA is created */
     public X509CAImpl(final X509CAInfo cainfo) {
         super(cainfo);
@@ -233,7 +250,9 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         setUseLdapDNOrder(cainfo.getUseLdapDnOrder());
         setUseCrlDistributionPointOnCrl(cainfo.getUseCrlDistributionPointOnCrl());
         setCrlDistributionPointOnCrlCritical(cainfo.getCrlDistributionPointOnCrlCritical());
-        setKeepExpiredCertsOnCRL(cainfo.getKeepExpiredCertsOnCRL());
+        setKeepExpiredCertsOnCrl(cainfo.getKeepExpiredCertsOnCrl());
+        setKeepExpiredCertsOnCrlFormat(cainfo.getKeepExpiredCertsOnCrlFormat());
+        setKeepExpiredCertsOnCrlDate(cainfo.getKeepExpiredCertsOnCrlDate());
         setCmpRaAuthSecret(cainfo.getCmpRaAuthSecret());
         // CA Issuer URI to put in CRLs (RFC5280 section 5.2.7, not the URI to put in certs
         setAuthorityInformationAccess(cainfo.getAuthorityInformationAccess());
@@ -242,11 +261,14 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         setNameConstraintsExcluded(cainfo.getNameConstraintsExcluded());
         setCaSerialNumberOctetSize(cainfo.getCaSerialNumberOctetSize());
         setDoPreProduceOcspResponses(cainfo.isDoPreProduceOcspResponses());
+        setAddCompromisedKeysToBlockList(cainfo.isAddCompromisedKeysToBlockList());
         setDoStoreOcspResponsesOnDemand(cainfo.isDoStoreOcspResponsesOnDemand());
+        setDoPreProduceOcspResponseUponIssuanceAndRevocation(cainfo.isDoPreProduceOcspResponseUponIssuanceAndRevocation());
         setUsePartitionedCrl(cainfo.getUsePartitionedCrl());
         setCrlPartitions(cainfo.getCrlPartitions());
         setSuspendedCrlPartitions(cainfo.getSuspendedCrlPartitions());
         setRequestPreProcessor(cainfo.getRequestPreProcessor());
+        setKeyEncryptionPaddingAlgorithm(cainfo.getKeyEncryptionPaddingAlgorithm());
     }
 
     /**
@@ -260,10 +282,9 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                                    // EJBCA 3.6.1 and earlier.
         final List<ExtendedCAServiceInfo> externalcaserviceinfos = new ArrayList<>();
         for (final Integer type : getExternalCAServiceTypes()) {
-            // TYPE_OCSPEXTENDEDSERVICE type was removed in 6.0.0.
             // TYPE_HARDTOKENENCEXTENDEDSERVICE type was removed in 7.1.0.
-            // They are removed from the database in the upgrade method in this class, but need to be ignored for instantiation.
-            if (type != ExtendedCAServiceTypes.TYPE_OCSPEXTENDEDSERVICE && type != ExtendedCAServiceTypes.TYPE_HARDTOKENENCEXTENDEDSERVICE) {
+            // It's removed from the database in the upgrade method in this class, but needs to be ignored for instantiation.
+            if (type != ExtendedCAServiceTypes.TYPE_HARDTOKENENCEXTENDEDSERVICE) {
                 ExtendedCAServiceInfo info = this.getExtendedCAServiceInfo(type);
                 if (info != null) {
                     externalcaserviceinfos.add(info);
@@ -289,6 +310,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 .setCaSerialNumberOctetSize(getSerialNumberOctetSize())
                 .setDoPreProduceOcspResponses(isDoPreProduceOcspResponses())
                 .setDoStoreOcspResponsesOnDemand(isDoStoreOcspResponsesOnDemand())
+                .setDoPreProduceIndividualOcspResponses(isDoPreProduceOcspResponseUponIssuanceAndRevocation())
                 .setRevocationReason(getRevocationReason())
                 .setRevocationDate(getRevocationDate())
                 .setPolicies(getPolicies())
@@ -297,6 +319,8 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 .setCrlOverlapTime(getCRLOverlapTime())
                 .setDeltaCrlPeriod(getDeltaCRLPeriod())
                 .setGenerateCrlUponRevocation(getGenerateCrlUponRevocation())
+                .setAllowChangingRevocationReason(getAllowChangingRevocationReason())
+                .setAllowInvalidityDate(getAllowInvalidityDate())
                 .setCrlPublishers(getCRLPublishers())
                 .setValidators(getValidators())
                 .setUseAuthorityKeyIdentifier(getUseAuthorityKeyIdentifier())
@@ -324,27 +348,30 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 .setDoEnforceKeyRenewal(isDoEnforceKeyRenewal())
                 .setDoEnforceUniqueDistinguishedName(isDoEnforceUniqueDistinguishedName())
                 .setDoEnforceUniqueSubjectDNSerialnumber(isDoEnforceUniqueSubjectDNSerialnumber())
+                .setDoEnforceNameConstraints(isDoEnforceNameConstraints())
                 .setUseCertReqHistory(isUseCertReqHistory())
                 .setUseUserStorage(isUseUserStorage())
+                .setAddCompromisedKeysToBlockList(isAddCompromisedKeysToBlockList())
                 .setUseCertificateStorage(isUseCertificateStorage())
                 .setAcceptRevocationNonExistingEntry(isAcceptRevocationNonExistingEntry())
                 .setCmpRaAuthSecret(getCmpRaAuthSecret())
-                .setKeepExpiredCertsOnCRL(getKeepExpiredCertsOnCRL())
+                .setKeepExpiredCertsOnCrl(getKeepExpiredCertsOnCrl())
+                .setKeepExpiredCertsOnCrlFormat(getKeepExpiredCertsOnCrlFormat())
+                .setKeepExpiredCertsOnCrlDate(getKeepExpiredCertsOnCrlDate())
                 .setUsePartitionedCrl(getUsePartitionedCrl())
                 .setCrlPartitions(getCrlPartitions())
                 .setSuspendedCrlPartitions(getSuspendedCrlPartitions())
                 .setRequestPreProcessor(getRequestPreProcessor())
                 .setMsCaCompatible(isMsCaCompatible())
+                .setAlternateCertificateChains(getAlternateCertificateChains())
+                .setKeyEncryptionPaddingAlgorithm(getKeyEncryptionPaddingAlgorithm())
                 .build();
         info.setExternalCdp(getExternalCdp());
         info.setNameChanged(getNameChanged());
-        //These to settings were deprecated in 6.8.0, but are still set for upgrade reasons
-        info.setApprovalProfile(getApprovalProfile());
-        info.setApprovalSettings(getApprovalSettings());
         super.setCAInfo(info);
         setCAId(caId);
     }
-    
+
     private boolean isUseNoConflictCertificateData() {
         return getBoolean(USENOCONFLICTCERTIFICATEDATA, false);
     }
@@ -597,7 +624,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         }
         return 0;
     }
-    
+
     @Override
     public void setCrlPartitions(final int crlPartitions) {
         data.put(CRLPARTITIONS, crlPartitions);
@@ -615,18 +642,18 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
     public void setSuspendedCrlPartitions(final int suspendedCrlPartitions) {
         data.put(SUSPENDEDCRLPARTITIONS, suspendedCrlPartitions);
     }
-    
+
     @Override
     public String getRequestPreProcessor() {
-        return (String) data.get(REQUESTPREPROCESSOR);       
+        return (String) data.get(REQUESTPREPROCESSOR);
     }
-    
+
     @Override
     public void setRequestPreProcessor(final String preProcessorClass) {
         data.put(REQUESTPREPROCESSOR, preProcessorClass);
     }
-    
-    
+
+
     /* (non-Javadoc)
      * @see org.cesecore.certificates.ca.X509CA#getUsePrintableStringSubjectDN()
      */
@@ -742,7 +769,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
     public void setCmpRaAuthSecret(String cmpRaAuthSecret) {
         data.put(CMPRAAUTHSECRET, cmpRaAuthSecret);
     }
-    
+
     /* (non-Javadoc)
      * @see org.cesecore.certificates.ca.X509CA#getSerialNumberOctetSize()
      */
@@ -758,21 +785,38 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
     public void setCaSerialNumberOctetSize(int serialNumberOctetSize) {
         data.put(SERIALNUMBEROCTETSIZE, serialNumberOctetSize);
     }
-    
+
     /* (non-Javadoc)
      * @see org.cesecore.certificates.ca.X509CA#isDoPreProduceOcspResponses()
      */
     @Override
     public boolean isDoPreProduceOcspResponses() {
-        if(data.containsKey(DO_PRE_PRODUCE_OCSP_RESPONSES)) {
+        if (data.containsKey(DO_PRE_PRODUCE_OCSP_RESPONSES)) {
             return (Boolean) data.get(DO_PRE_PRODUCE_OCSP_RESPONSES);
         }
         return false;
     }
-    
+
     /* (non-Javadoc)
-     * @see org.cesecore.certificates.ca.X509CA#setDoPreProduceOcspResponses(boolean)
+     * @see org.cesecore.certificates.ca.X509CA#setAddCompromisedKeysToBlockList(boolean)
      */
+    @Override
+    public void setAddCompromisedKeysToBlockList(boolean addCompromisedKeysToBlockList) {
+        data.put(ADD_COMPROMISED_KEYS_TO_BLOCK_LIST, addCompromisedKeysToBlockList);
+    }
+
+    @Override
+    public boolean isAddCompromisedKeysToBlockList() {
+        final Boolean addCompromisedKeysToBlockList = (Boolean) data.get(ADD_COMPROMISED_KEYS_TO_BLOCK_LIST);
+        // Make false the default option
+        if (addCompromisedKeysToBlockList == null) {
+            data.put(ADD_COMPROMISED_KEYS_TO_BLOCK_LIST, false);
+            return false;
+        }
+        return addCompromisedKeysToBlockList;
+
+    }
+
     @Override
     public void setDoPreProduceOcspResponses(boolean doPreProduceOcspResponses) {
         data.put(DO_PRE_PRODUCE_OCSP_RESPONSES, doPreProduceOcspResponses);
@@ -785,14 +829,61 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         }
         return false;
     }
-    
+
     @Override
     public void setDoStoreOcspResponsesOnDemand(boolean doStoreOcspResponsesOnDemand) {
         data.put(DO_STORE_OCSP_ON_DEMAND, doStoreOcspResponsesOnDemand);
     }
 
+    @Override
+    public boolean isDoPreProduceOcspResponseUponIssuanceAndRevocation() {
+        if (data.containsKey(DO_PRE_PRODUCE_INDIVIDUAL_OCSP_RESPONSES)) {
+            return (Boolean) data.get(DO_PRE_PRODUCE_INDIVIDUAL_OCSP_RESPONSES);
+        }
+        return false;
+     }
+
+    @Override
+    public void setDoPreProduceOcspResponseUponIssuanceAndRevocation(boolean doPreProduceIndividualOcspResponses) {
+        data.put(DO_PRE_PRODUCE_INDIVIDUAL_OCSP_RESPONSES, doPreProduceIndividualOcspResponses);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Override
+    public Map<String, List<String>> getAlternateCertificateChains() {
+        if (data.containsKey(ALTERNATECHAINS)) {
+            return (Map<String, List<String>>) data.get(ALTERNATECHAINS);
+        }
+        return null;
+    }
+
+    @Override
+    public void setAlternateCertificateChains(Map<String, List<String>> alternateCertificateChains) {
+        data.put(ALTERNATECHAINS, alternateCertificateChains);
+    }
+
+    @Override
+    public int getKeepExpiredCertsOnCrlFormat() {
+        return getInt(KEEP_EXPIRED_CERTS_ON_CRL_FORMAT, KeepExpiredCertsOnCrlFormat.CA_DATE.getValue());
+    }
+
+    @Override
+    public void setKeepExpiredCertsOnCrlFormat(int keepExpiredCertsOnCrlFormat) {
+        data.put(KEEP_EXPIRED_CERTS_ON_CRL_FORMAT, keepExpiredCertsOnCrlFormat);
+    }
+
+    @Override
+    public long getKeepExpiredCertsOnCrlDate() {
+        return getLong(KEEP_EXPIRED_CERTS_ON_CRL_DATE, 0L);
+    }
+
+    @Override
+    public void setKeepExpiredCertsOnCrlDate(long keepExpiredCertsOnCrlDate) {
+        data.put(KEEP_EXPIRED_CERTS_ON_CRL_DATE, keepExpiredCertsOnCrlDate);
+    }
+
     /* (non-Javadoc)
-     * @see org.cesecore.certificates.ca.X509CA#updateCA(org.cesecore.keys.token.CryptoToken, org.cesecore.certificates.ca.CAInfo, org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration)
+     * @see org.cesecore.certificates.ca.X509CA#updateCA(com.keyfactor.util.keys.token.CryptoToken, org.cesecore.certificates.ca.CAInfo, org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration)
      */
     @Override
     public void updateCA(CryptoToken cryptoToken, CAInfo cainfo, final AvailableCustomCertificateExtensionsConfiguration cceConfig) throws InvalidAlgorithmException {
@@ -822,11 +913,16 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         setCaSerialNumberOctetSize(info.getCaSerialNumberOctetSize());
         setDoPreProduceOcspResponses(info.isDoPreProduceOcspResponses());
         setDoStoreOcspResponsesOnDemand(info.isDoStoreOcspResponsesOnDemand());
+        setDoPreProduceOcspResponseUponIssuanceAndRevocation(info.isDoPreProduceOcspResponseUponIssuanceAndRevocation());
         setUsePartitionedCrl(info.getUsePartitionedCrl());
         setCrlPartitions(info.getCrlPartitions());
         setMsCaCompatible(info.isMsCaCompatible());
         setSuspendedCrlPartitions(info.getSuspendedCrlPartitions());
         setRequestPreProcessor(info.getRequestPreProcessor());
+        setAlternateCertificateChains(info.getAlternateCertificateChains());
+        setKeepExpiredCertsOnCrl(info.getKeepExpiredCertsOnCrl());
+        setKeepExpiredCertsOnCrlFormat(info.getKeepExpiredCertsOnCrlFormat());
+        setKeepExpiredCertsOnCrlDate(info.getKeepExpiredCertsOnCrlDate());
     }
 
     /* (non-Javadoc)
@@ -840,9 +936,6 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         data.put(POLICIES, info.getPolicies());
     }
 
-    /* (non-Javadoc)
-     * @see org.cesecore.certificates.ca.X509CA#createPKCS7(org.cesecore.keys.token.CryptoToken, java.security.cert.X509Certificate, boolean)
-     */
     @Override
     public byte[] createPKCS7(CryptoToken cryptoToken, X509Certificate cert, boolean includeChain) throws SignRequestSignatureException {
         // First verify that we signed this certificate
@@ -885,29 +978,30 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         }
         try {
             CMSTypedData msg = new CMSProcessableByteArray(new byte[0]);
-            CMSSignedDataGenerator gen = new CMSSignedDataGenerator();
             final PrivateKey privateKey = cryptoToken.getPrivateKey(getCAToken().getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
             if (privateKey == null) {
-                String msg1 = "createPKCS7: Private key does not exist!";
+                final String msg1 = "createPKCS7: Private key does not exist!";
                 log.debug(msg1);
                 throw new SignRequestSignatureException(msg1);
             }
-            String signatureAlgorithmName = AlgorithmTools.getAlgorithmNameFromDigestAndKey(CMSSignedGenerator.DIGEST_SHA256, privateKey.getAlgorithm());
-            try {
-                final ContentSigner contentSigner = new BufferingContentSigner(new JcaContentSignerBuilder(signatureAlgorithmName).setProvider(cryptoToken.getSignProviderName()).build(privateKey), 20480);
-                final JcaDigestCalculatorProviderBuilder calculatorProviderBuilder = new JcaDigestCalculatorProviderBuilder().setProvider(BouncyCastleProvider.PROVIDER_NAME);
-                final JcaSignerInfoGeneratorBuilder builder = new JcaSignerInfoGeneratorBuilder(calculatorProviderBuilder.build());
-                gen.addSignerInfoGenerator(builder.build(contentSigner, cacert));
-            } catch (OperatorCreationException e) {
-                throw new IllegalStateException("BouncyCastle failed in creating signature provider.", e);
+            final PublicKey publicKey = cryptoToken.getPublicKey(getCAToken().getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+            if (publicKey == null) {
+                final String msg1 = "createPKCS7: Public key does not exist!";
+                log.debug(msg1);
+                throw new SignRequestSignatureException(msg1);
             }
-            gen.addCertificates(new CollectionStore<>(certList));
+            // Find the signature algorithm from the public key, because it is more granular, i.e. can differnetiate between ML-DSA-44 and ML-DSA-65
+            final String signatureAlgorithmName = AlgorithmTools.getAlgorithmNameFromDigestAndKey(CMSSignedGenerator.DIGEST_SHA256, publicKey.getAlgorithm());
+
+            final CMSSignedDataGenerator generator = createPkcs7Response(signatureAlgorithmName, cryptoToken.getSignProviderName(), privateKey, publicKey, cacert);
+
+            generator.addCertificates(new CollectionStore<>(certList));
             CMSSignedData s = null;
             CAToken catoken = getCAToken();
-            if (catoken != null && !(cryptoToken instanceof NullCryptoToken)) {
+            if (catoken != null && !cryptoToken.isInstanceOf(NullCryptoToken.class)) {
                 log.debug("createPKCS7: Provider=" + cryptoToken.getSignProviderName() + " using algorithm "
                         + privateKey.getAlgorithm());
-                s = gen.generate(msg, true);
+                s = generator.generate(msg, true);
             } else {
                 String msg1 = "CA Token does not exist!";
                 log.debug(msg1);
@@ -919,8 +1013,23 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         }
     }
 
+
+    private CMSSignedDataGenerator createPkcs7Response(final String signatureAlgorithmName, final String signProviderName, final PrivateKey privKey, final PublicKey pubKey, final X509Certificate cacert) throws CertificateEncodingException {
+        try {
+            final CMSSignedDataGenerator generator = new CMSSignedDataGenerator();
+
+            final ContentSigner contentSigner = new BufferingContentSigner(new JcaContentSignerBuilder(signatureAlgorithmName, pubKey).setProvider(signProviderName).build(privKey), 20480);
+            final JcaDigestCalculatorProviderBuilder calculatorProviderBuilder = new JcaDigestCalculatorProviderBuilder().setProvider(BouncyCastleProvider.PROVIDER_NAME);
+            final JcaSignerInfoGeneratorBuilder builder = new JcaSignerInfoGeneratorBuilder(calculatorProviderBuilder.build());
+            generator.addSignerInfoGenerator(builder.build(contentSigner, cacert));
+            return generator;
+        } catch (OperatorCreationException e) {
+            throw new IllegalStateException("BouncyCastle failed in creating signature provider.", e);
+        }
+    }
+
     /* (non-Javadoc)
-     * @see org.cesecore.certificates.ca.X509CA#createPKCS7Rollover(org.cesecore.keys.token.CryptoToken)
+     * @see org.cesecore.certificates.ca.X509CA#createPKCS7Rollover(om.keyfactor.util.keys.token.CryptoToken)
      */
     @Override
     public byte[] createPKCS7Rollover(CryptoToken cryptoToken) throws SignRequestSignatureException {
@@ -953,7 +1062,14 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 log.debug(msg1);
                 throw new SignRequestSignatureException(msg1);
             }
-            String signatureAlgorithmName = AlgorithmTools.getAlgorithmNameFromDigestAndKey(CMSSignedGenerator.DIGEST_SHA256, privateKey.getAlgorithm());
+            final PublicKey publicKey = cryptoToken.getPublicKey(getCAToken().getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+            if (publicKey == null) {
+                String msg1 = "createPKCS7: Public key does not exist!";
+                log.debug(msg1);
+                throw new SignRequestSignatureException(msg1);
+            }
+            // Find the signature algorithm from the public key, because it is more granular, i.e. can differnetiate between ML-DSA-44 and ML-DSA-65
+            String signatureAlgorithmName = AlgorithmTools.getAlgorithmNameFromDigestAndKey(CMSSignedGenerator.DIGEST_SHA256, publicKey.getAlgorithm());
             try {
                 final ContentSigner contentSigner = new BufferingContentSigner(new JcaContentSignerBuilder(signatureAlgorithmName).setProvider(cryptoToken.getSignProviderName()).build(privateKey), 20480);
                 final JcaDigestCalculatorProviderBuilder calculatorProviderBuilder = new JcaDigestCalculatorProviderBuilder().setProvider(BouncyCastleProvider.PROVIDER_NAME);
@@ -967,7 +1083,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             gen.addCertificates(new CollectionStore<>(certList));
             CMSSignedData s = null;
             CAToken catoken = getCAToken();
-            if (catoken != null && !(cryptoToken instanceof NullCryptoToken)) {
+            if (catoken != null && !cryptoToken.isInstanceOf(NullCryptoToken.class)) {
                 log.debug("createPKCS7Rollover: Provider=" + cryptoToken.getSignProviderName() + " using algorithm "
                         + privateKey.getAlgorithm());
                 // Don't encapsulate any content, i.e. the bytes in the message. This makes data section of the PKCS#7 message completely empty.
@@ -993,7 +1109,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
     }
 
     /* (non-Javadoc)
-     * @see org.cesecore.certificates.ca.X509CA#createRequest(org.cesecore.keys.token.CryptoToken, java.util.Collection, java.lang.String, java.security.cert.Certificate, int, org.cesecore.certificates.certificateprofile.CertificateProfile, org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration)
+     * @see org.cesecore.certificates.ca.X509CA#createRequest(om.keyfactor.util.keys.token.CryptoToken, java.util.Collection, java.lang.String, java.security.cert.Certificate, int, org.cesecore.certificates.certificateprofile.CertificateProfile, org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration)
      */
     @Override
     public byte[] createRequest(final CryptoToken cryptoToken, final Collection<ASN1Encodable> attributes, final String signAlg, final Certificate cacert,
@@ -1015,7 +1131,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         } else {
             nameStyle = CeSecoreNameStyle.INSTANCE;
         }
-        X500Name x509dn = CertTools.stringToBcX500Name(getSubjectDN(), nameStyle, getUseLdapDNOrder());
+        X500Name x509dn = DnComponents.stringToBcX500Name(getSubjectDN(), nameStyle, getUseLdapDNOrder());
         PKCS10CertificationRequest req;
         try {
             final CAToken catoken = getCAToken();
@@ -1032,7 +1148,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
     }
 
     /* (non-Javadoc)
-     * @see org.cesecore.certificates.ca.X509CA#createAuthCertSignRequest(org.cesecore.keys.token.CryptoToken, byte[])
+     * @see org.cesecore.certificates.ca.X509CA#createAuthCertSignRequest(om.keyfactor.util.keys.token.CryptoToken, byte[])
      */
     @Override
     public byte[] createAuthCertSignRequest(CryptoToken cryptoToken, final byte[] request) throws CryptoTokenOfflineException {
@@ -1040,6 +1156,10 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
     }
 
     /**
+     * @param cryptoToken the CAs crypto token for old and new signature keys
+     * @param createLinkCertificate if a new link certificate should be created, if false any existing old link certificate will be removed
+     * @param certProfile the certificate profile used to create the link certificate
+     * @param cceConfig custom extension configuration for the link certificate (if configured to be used in certProfile)
      * @param caNameChange if set to false, regular X509 link certificate will be created. Otherwise, created link certificates
      * will be modified as explained in the ICAO 9303 7th edition part 12. In addition to regular X509 link certificate format
      * this link certificate will have:
@@ -1065,9 +1185,10 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 final PublicKey previousCaPublicKey = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
                 final PrivateKey previousCaPrivateKey = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
                 final String provider = cryptoToken.getSignProviderName();
-                final Certificate retcert = generateCertificate(cadata, null, currentCaCert.getPublicKey(), -1, currentCaCert.getNotBefore(), ((X509Certificate) oldCaCert).getNotAfter(),
-                        certProfile, null, previousCaPublicKey, previousCaPrivateKey, provider, null, cceConfig, /*createLinkCertificate=*/true, caNameChange);
-                log.info(intres.getLocalizedMessage("cvc.info.createlinkcert", cadata.getDN(), ((X509Certificate)retcert).getIssuerDN().getName()));
+                SigningKeyContainer caSigningPackage = new SigningKeyContainer(previousCaPublicKey, previousCaPrivateKey, provider);
+                final Certificate retcert = generateCertificate(cadata, null, currentCaCert.getPublicKey(), null, -1, currentCaCert.getNotBefore(), ((X509Certificate) oldCaCert).getNotAfter(),
+                        certProfile, null, caSigningPackage, null, cceConfig, /*createLinkCertificate=*/true, caNameChange);
+                log.info(intres.getLocalizedMessage("cvc.info.createlinkcert", cadata.getDN(), ((X509Certificate)retcert).getIssuerX500Principal().getName()));
                 ret = retcert.getEncoded();
             } catch (CryptoTokenOfflineException e) {
                 throw e;
@@ -1080,7 +1201,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
 
 
     /* (non-Javadoc)
-     * @see org.cesecore.certificates.ca.X509CA#createOrRemoveLinkCertificateDuringCANameChange(org.cesecore.keys.token.CryptoToken, boolean, org.cesecore.certificates.certificateprofile.CertificateProfile, org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration, java.security.cert.Certificate)
+     * @see org.cesecore.certificates.ca.X509CA#createOrRemoveLinkCertificateDuringCANameChange(om.keyfactor.util.keys.token.CryptoToken, boolean, org.cesecore.certificates.certificateprofile.CertificateProfile, org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration, java.security.cert.Certificate)
      */
     @Override
     public void createOrRemoveLinkCertificateDuringCANameChange(final CryptoToken cryptoToken, final boolean createLinkCertificate, final CertificateProfile certProfile,
@@ -1089,7 +1210,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
     }
 
     /* (non-Javadoc)
-     * @see org.cesecore.certificates.ca.X509CA#createOrRemoveLinkCertificate(org.cesecore.keys.token.CryptoToken, boolean, org.cesecore.certificates.certificateprofile.CertificateProfile, org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration, java.security.cert.Certificate)
+     * @see org.cesecore.certificates.ca.X509CA#createOrRemoveLinkCertificate(om.keyfactor.util.keys.token.CryptoToken, boolean, org.cesecore.certificates.certificateprofile.CertificateProfile, org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration, java.security.cert.Certificate)
      */
     @Override
     public void createOrRemoveLinkCertificate(final CryptoToken cryptoToken, final boolean createLinkCertificate, final CertificateProfile certProfile,
@@ -1097,16 +1218,44 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         createOrRemoveLinkCertificate(cryptoToken, createLinkCertificate, certProfile, cceConfig, /*caNameChange*/false, oldCaCert);
     }
 
-
-    /* (non-Javadoc)
-     * @see org.cesecore.certificates.ca.X509CA#generateCertificate(org.cesecore.keys.token.CryptoToken, org.cesecore.certificates.endentity.EndEntityInformation, org.cesecore.certificates.certificate.request.RequestMessage, java.security.PublicKey, int, java.util.Date, java.util.Date, org.cesecore.certificates.certificateprofile.CertificateProfile, org.bouncycastle.asn1.x509.Extensions, java.lang.String, org.cesecore.certificates.ca.CertificateGenerationParams, org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration)
-     */
     @Override
-    public Certificate generateCertificate(CryptoToken cryptoToken, final EndEntityInformation subject, final RequestMessage request,
-            final PublicKey publicKey, final int keyusage, final Date notBefore, final Date notAfter, final CertificateProfile certProfile,
-            final Extensions extensions, final String sequence, CertificateGenerationParams certGenParams, final AvailableCustomCertificateExtensionsConfiguration cceConfig)
-            throws CryptoTokenOfflineException, CAOfflineException, InvalidAlgorithmException,
-            IllegalValidityException, IllegalNameException, OperatorCreationException, CertificateCreateException, CertificateExtensionException, SignatureException, IllegalKeyException {
+    public Certificate generateCertificate(CryptoToken cryptoToken, EndEntityInformation subject, PublicKey publicKey, PublicKey alternativePublicKey,
+            int keyusage, Date notBefore, String encodedValidity, CertificateProfile certProfile, String sequence,
+            AvailableCustomCertificateExtensionsConfiguration cceConfig)
+            throws CryptoTokenOfflineException, CAOfflineException, InvalidAlgorithmException, IllegalValidityException, IllegalNameException,
+            OperatorCreationException, CertificateCreateException, SignatureException, IllegalKeyException, CertificateExtensionException {
+        // Calculate the notAfter date
+        if (notBefore == null) {
+            notBefore = new Date();
+        }
+        final Date notAfter;
+        if (StringUtils.isNotBlank(encodedValidity)) {
+            notAfter = ValidityDate.getDate(encodedValidity, notBefore, getCAInfo().isExpirationInclusive());
+        } else {
+            notAfter = null;
+        }
+        return generateCertificate(cryptoToken, subject, null, publicKey, alternativePublicKey, keyusage, notBefore, notAfter, certProfile, null, sequence, null,
+                cceConfig);
+    }
+
+    @Override
+    public Certificate generateCertificate(CryptoToken cryptoToken,  EndEntityInformation subject,
+            RequestMessage request, PublicKey publicKey, int keyusage, Date notBefore, Date notAfter, CertificateProfile certProfile,
+            Extensions extensions, String sequence, CertificateGenerationParams certGenParams,
+            AvailableCustomCertificateExtensionsConfiguration cceConfig)
+            throws CryptoTokenOfflineException, CAOfflineException, InvalidAlgorithmException, IllegalValidityException, IllegalNameException,
+            OperatorCreationException, CertificateCreateException, CertificateExtensionException, SignatureException, IllegalKeyException {
+        return generateCertificate(cryptoToken, subject, request, publicKey, null, keyusage, notBefore, notAfter, certProfile, extensions, sequence, certGenParams, cceConfig);
+    }
+
+    @Override
+    public Certificate generateCertificate(CryptoToken cryptoToken,  EndEntityInformation subject,
+            RequestMessage request, PublicKey publicKey, final PublicKey alternativePublicKey, int keyusage, Date notBefore, Date notAfter, CertificateProfile certProfile,
+            Extensions extensions, String sequence, CertificateGenerationParams certGenParams,
+            AvailableCustomCertificateExtensionsConfiguration cceConfig)
+            throws CryptoTokenOfflineException, CAOfflineException, InvalidAlgorithmException, IllegalValidityException, IllegalNameException,
+            OperatorCreationException, CertificateCreateException, CertificateExtensionException, SignatureException, IllegalKeyException {
+
         // Before we start, check if the CA is off-line, we don't have to waste time
         // one the stuff below of we are off-line. The line below will throw CryptoTokenOfflineException of CA is offline
         final CAToken catoken = getCAToken();
@@ -1114,8 +1263,50 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         final PublicKey caPublicKey = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(purpose));
         final PrivateKey caPrivateKey = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(purpose));
         final String provider = cryptoToken.getSignProviderName();
-        return generateCertificate(subject, request, publicKey, keyusage, notBefore, notAfter, certProfile, extensions,
-                caPublicKey, caPrivateKey, provider, certGenParams, cceConfig, /*linkCertificate=*/false, /*caNameChange=*/false);
+        final SigningKeyContainer caSigningPackage;
+
+        if(StringUtils.isEmpty(catoken.getAlternativeSignatureAlgorithm())) {
+            caSigningPackage = new SigningKeyContainer(caPublicKey, caPrivateKey, provider);
+        } else {
+            final int alternativeKeyPurpose = getUseNextCACert(request) ? CATokenConstants.CAKEYPUPROSE_ALTERNATIVE_CERTSIGN_NEXT : CATokenConstants.CAKEYPUPROSE_ALTERNATIVE_CERTSIGN;
+            final PublicKey alternativeCaPublicKey = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(alternativeKeyPurpose));
+            final PrivateKey alternativeCaPrivateKey = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(alternativeKeyPurpose));
+            final String alternativeProvider = cryptoToken.getSignProviderName();
+            caSigningPackage = new SigningKeyContainer(caPublicKey, caPrivateKey, provider, alternativeCaPublicKey, alternativeCaPrivateKey, alternativeProvider);
+        }
+
+        return generateCertificate(subject, request, publicKey, alternativePublicKey, keyusage, notBefore, notAfter, certProfile, extensions, caSigningPackage,
+                certGenParams, cceConfig, /*linkCertificate=*/false, /*caNameChange=*/false);
+    }
+
+
+    /**
+     * Combine two X500Names while preserving ASN.1 string encodings.
+     * dn1 (CSR) takes precedence; dn2 adds only missing attributes.
+     */
+    private static X500Name combineLdapNames(final X500Name dn1, final X500Name dn2) {
+
+        final RDN[] rdns1 = dn1.getRDNs();
+        final RDN[] rdns2 = dn2.getRDNs();
+
+        // Track existing attribute types
+        final Set<String> existing = new HashSet<>();
+        for (RDN rdn : rdns1) {
+            existing.add(rdn.getFirst().getType().getId());
+        }
+
+        // Add missing RDNs from dn2
+        final List<RDN> combined = new ArrayList<>();
+        for (RDN rdn : rdns1) {
+            combined.add(rdn); // keep CSR attributes as-is
+        }
+        for (RDN rdn : rdns2) {
+            String oid = rdn.getFirst().getType().getId();
+            if (!existing.contains(oid)) {
+                combined.add(rdn); // preserve original encoding from dn2
+            }
+        }
+        return new X500Name(combined.toArray(new RDN[0]));
     }
 
     /**
@@ -1125,8 +1316,10 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
      * If the certificate profile allows subject DN override this value will be used instead of the value from subject.getDN. Its public key is going to be used if
      * providedPublicKey == null && subject.extendedInformation.certificateRequest == null. Can be null.
      * @param providedPublicKey provided public key which will have precedence over public key from providedRequestMessage but not over subject.extendedInformation.certificateRequest
+     * @param providedAlternativePublicKey alternative key, if the intention is to create a Chimera/Catalyst certificate
      * @param subject end entity information. If it contains certificateRequest under extendedInformation, it will be used instead of providedRequestMessage and providedPublicKey
      * Otherwise, providedRequestMessage will be used.
+     * @param caSigningPackage a holder class containing the CA's public and private keys, and signing algorithm(s)
      *
      * @throws CAOfflineException if the CA wasn't active
      * @throws InvalidAlgorithmException if the signing algorithm in the certificate profile (or the CA Token if not found) was invalid.
@@ -1138,9 +1331,9 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
      * @throws SignatureException if the CA's certificate's and request's certificate's and signature algorithms differ
      * @throws IllegalKeyException if selected public key (check providedRequestMessage, providedPublicKey, subject) is not allowed with certProfile
      */
-    private Certificate generateCertificate(final EndEntityInformation subject, final RequestMessage providedRequestMessage, final PublicKey providedPublicKey,
-            final int keyusage, final Date notBefore, final Date notAfter, final CertificateProfile certProfile, final Extensions extensions,
-                                            final PublicKey caPublicKey, final PrivateKey caPrivateKey, final String provider,
+    protected Certificate generateCertificate(final EndEntityInformation subject, final RequestMessage providedRequestMessage,
+            final PublicKey providedPublicKey, final PublicKey providedAlternativePublicKey, final int keyusage, final Date notBefore,
+            final Date notAfter, final CertificateProfile certProfile, final Extensions extensions, final SigningKeyContainer caSigningPackage,
             CertificateGenerationParams certGenParams, AvailableCustomCertificateExtensionsConfiguration cceConfig, boolean linkCertificate, boolean caNameChange)
             throws CAOfflineException, InvalidAlgorithmException, IllegalValidityException, IllegalNameException, CertificateExtensionException,
              OperatorCreationException, CertificateCreateException, SignatureException, IllegalKeyException {
@@ -1156,9 +1349,21 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         }
         // Which public key and request shall we use?
         final ExtendedInformation ei = subject.getExtendedInformation();
-        final RequestAndPublicKeySelector pkSelector = new RequestAndPublicKeySelector(providedRequestMessage, providedPublicKey, ei);
+        final RequestAndPublicKeySelector pkSelector = new RequestAndPublicKeySelector(providedRequestMessage, providedPublicKey, providedAlternativePublicKey, ei);
         final PublicKey publicKey = pkSelector.getPublicKey();
         final RequestMessage request = pkSelector.getRequestMessage();
+        final PublicKey alternativePublicKey = pkSelector.getAlternativePublicKey();
+
+        // ECA-11391 and "Forbid encryption usage for ECC keys" flag in Certificate Profile allow creating certificates
+        // using the same Certificate Profile (relevant key usages) where for example both RSA and ECDSA key algorithms are selected in the profile.
+        final String keyAlg = AlgorithmTools.getKeyAlgorithm(publicKey);
+        if (certProfile.getKeyUsageForbidEncryptionUsageForECC() &&
+                (Strings.CS.startsWith(keyAlg, "EC")
+                || Strings.CS.startsWith(keyAlg, "Ed")
+                || (AlgorithmTools.isPQC(keyAlg) && !AlgorithmTools.isKEM(keyAlg)))) {
+            certProfile.setKeyUsage(CertificateConstants.KEYENCIPHERMENT, false);
+            certProfile.setKeyUsage(CertificateConstants.DATAENCIPHERMENT, false);
+        }
 
         certProfile.verifyKey(publicKey);
 
@@ -1189,7 +1394,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         // Or a custom serial number defined in the end entity object
         final BigInteger serno;
         {
-            
+
             if (certProfile.getAllowCertSerialNumberOverride()) {
                 if (ei != null && ei.certificateSerialNumber()!=null) {
                     serno = ei.certificateSerialNumber();
@@ -1244,41 +1449,54 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         }
         final boolean applyLdapToCustomOrder = certProfile.getUseCustomDnOrderWithLdap();
 
-        final X500Name subjectDNName;
+        X500Name subjectDNName = null;
         if (certProfile.getAllowDNOverride() && (request != null) && (request.getRequestX500Name() != null)) {
-            subjectDNName = request.getRequestX500Name();
-            if (log.isDebugEnabled()) {
-                log.debug("Using X509Name from request instead of user's registered.");
+
+            if (isLegacyTeletexEncoding(request.getRequestX500Name())) {
+                // To support legacy TeletexNamingStyle or other legacy formats (see #CmpRaThrowAwaySystemTest #testLegacyEncodedRequestOverride)
+                subjectDNName = request.getRequestX500Name();
+                if (log.isDebugEnabled()) {
+                    log.debug("Using X509Name from request instead of user's registered and X500Name style is TeletexNamingStyle.");
+                }
+            } else {
+                if (log.isDebugEnabled()) {
+                    log.debug("Using X509Name from request instead of user's registered.");
+                }
+                final X500Name csrName = request.getRequestX500Name();
+                final X500Name ldapName = new X500Name(dn);
+
+                subjectDNName = combineLdapNames(csrName, ldapName);
             }
+
         } else {
             if (certProfile.getAllowDNOverrideByEndEntityInformation() && ei!=null && ei.getRawSubjectDn()!=null) {
                 final String stripped = StringTools.strip(ei.getRawSubjectDn());
                 // Since support for multi-value RDNs in EJBCA 7.0.0, see ECA-3934, we don't automatically escape + signs anymore
                 final String emptiesRemoved = DNFieldsUtil.removeAllEmpties(stripped);
-                final X500Name subjectDNNameFromEei = CertTools.stringToUnorderedX500Name(emptiesRemoved, CeSecoreNameStyle.INSTANCE);
+                final X500Name subjectDNNameFromEei = DnComponents.stringToUnorderedX500Name(emptiesRemoved, CeSecoreNameStyle.INSTANCE);
                 if (subjectDNNameFromEei.toString().length()>0) {
                     subjectDNName = subjectDNNameFromEei;
                     if (log.isDebugEnabled()) {
                         log.debug("Using X500Name from end entity information instead of user's registered subject DN fields.");
-                        log.debug("ExtendedInformation.getRawSubjectDn(): " + ei.getRawSubjectDn() + " will use: " + CeSecoreNameStyle.INSTANCE.toString(subjectDNName));
+                        log.debug("ExtendedInformation.getRawSubjectDn(): " + LogRedactionUtils.getSubjectDnLogSafe(ei.getRawSubjectDn(), subject.getEndEntityProfileId()) + " will use: " + LogRedactionUtils.getSubjectDnLogSafe(CeSecoreNameStyle.INSTANCE.toString(subjectDNName), subject.getEndEntityProfileId()));
                     }
                 } else {
-                    subjectDNName = CertTools.stringToBcX500Name(dn, nameStyle, ldapdnorder, customDNOrder, applyLdapToCustomOrder);
+                    subjectDNName = DnComponents.stringToBcX500Name(dn, nameStyle, ldapdnorder, customDNOrder, applyLdapToCustomOrder);
                 }
             } else {
-                subjectDNName = CertTools.stringToBcX500Name(dn, nameStyle, ldapdnorder, customDNOrder, applyLdapToCustomOrder);
+                subjectDNName = DnComponents.stringToBcX500Name(dn, nameStyle, ldapdnorder, customDNOrder, applyLdapToCustomOrder);
             }
         }
         // Make sure the DN does not contain dangerous characters
         if (!StringTools.hasStripChars(subjectDNName.toString()).isEmpty()) {
             if (log.isTraceEnabled()) {
-                log.trace("DN with illegal name: "+subjectDNName);
+                log.trace("DN with illegal name: " + LogRedactionUtils.getSubjectDnLogSafe(subjectDNName.toString(), subject.getEndEntityProfileId()));
             }
             final String msg = intres.getLocalizedMessage("createcert.illegalname");
             throw new IllegalNameException(msg);
         }
         if (log.isDebugEnabled()) {
-            log.debug("Using subjectDN: " + subjectDNName.toString());
+            log.debug("Using subjectDN: " + LogRedactionUtils.getSubjectDnLogSafe(subjectDNName.toString(), subject.getEndEntityProfileId()));
         }
 
         // We must take the issuer DN directly from the CA-certificate otherwise we risk re-ordering the DN
@@ -1309,7 +1527,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             }
         }
 
-        SubjectPublicKeyInfo pkinfo = verifyAndCorrectSubjectPublicKeyInfo(publicKey);
+        SubjectPublicKeyInfo pkinfo = verifyAndCorrectSubjectPublicKeyInfo(publicKey, providedRequestMessage);
         final X509v3CertificateBuilder certbuilder = new X509v3CertificateBuilder(issuerDNName, serno, val.getNotBefore(), val.getNotAfter(), subjectDNName, pkinfo);
 
         // Only created and used if Certificate Transparency is enabled
@@ -1317,7 +1535,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             new X509v3CertificateBuilder(issuerDNName, serno, val.getNotBefore(), val.getNotAfter(), subjectDNName, pkinfo) : null;
 
 
-        // Check that the certificate fulfills name constraints, as a service to the CA, so they don't issue certificates that 
+        // Check that the certificate fulfills name constraints, as a service to the CA, so they don't issue certificates that
         // later fail verification in clients (browsers)
         if (cacert != null) {
             GeneralNames altNameGNs = null;
@@ -1326,9 +1544,9 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 altName = certProfile.createSubjectAltNameSubSet(altName);
             }
             if (altName != null && altName.length() > 0) {
-                altNameGNs = CertTools.getGeneralNamesFromAltName(altName);
+                altNameGNs = DnComponents.getGeneralNamesFromAltName(altName);
             }
-            CertTools.checkNameConstraints(cacert, subjectDNName, altNameGNs);
+            CABase.checkNameConstraints(getCAInfo(), cacert, subjectDNName, altNameGNs);
         }
 
         // If the subject has Name Constraints, then name constraints must be enabled in the certificate profile!
@@ -1346,10 +1564,8 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         // X509 Certificate Extensions
         //
 
-        // Extensions we will add to the certificate, later when we have filled the structure with
-        // everything we want.
+        // Extensions we will add to the certificate later, when we have filled the structure with everything we want.
         final ExtensionsGenerator extgen = new ExtensionsGenerator();
-
         // First we check if there is general extension override, and add all extensions from
         // the request in that case
         if (certProfile.getAllowExtensionOverride() && extensions != null) {
@@ -1390,8 +1606,9 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             }
         }
 
+
+
         // Second we see if there is Key usage override
-        Extensions overridenexts = extgen.generate();
         if (certProfile.getAllowKeyUsageOverride() && (keyusage >= 0)) {
             if (log.isDebugEnabled()) {
                 log.debug("AllowKeyUsageOverride=true. Using KeyUsage from parameter: " + keyusage);
@@ -1401,15 +1618,11 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 // We don't want to try to add custom extensions with the same oid if we have already added them
                 // from the request, if AllowExtensionOverride is enabled.
                 // Two extensions with the same oid is not allowed in the standard.
-                if (overridenexts.getExtension(Extension.keyUsage) == null) {
+                if (!extgen.hasExtension(Extension.keyUsage)) {
                     try {
                         extgen.addExtension(Extension.keyUsage, certProfile.getKeyUsageCritical(), ku);
                     } catch (IOException e) {
                         throw new IllegalStateException("Caught unexpected IOException.", e);
-                    }
-                } else {
-                    if (log.isDebugEnabled()) {
-                        log.debug("KeyUsage was already overridden by an extension, not using KeyUsage from parameter.");
                     }
                 }
             }
@@ -1419,172 +1632,168 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         // Standard certificate extensions are defined in CertificateProfile and CertificateExtensionFactory
         // and implemented in package org.ejbca.core.model.certextensions.standard
         final CertificateExtensionFactory fact = CertificateExtensionFactory.getInstance();
-        final List<String> usedStdCertExt = certProfile.getUsedStandardCertificateExtensions();
-        final Iterator<String> certStdExtIter = usedStdCertExt.iterator();
-        overridenexts = extgen.generate();
-        while (certStdExtIter.hasNext()) {
-            final String oid = certStdExtIter.next();
+        for (String oid : certProfile.getUsedStandardCertificateExtensions()) {
             // We don't want to try to add standard extensions with the same oid if we have already added them
             // from the request, if AllowExtensionOverride is enabled.
             // Two extensions with the same oid is not allowed in the standard.
-            if (overridenexts.getExtension(new ASN1ObjectIdentifier(oid)) == null) {
+            if (!extgen.hasExtension(new ASN1ObjectIdentifier(oid))) {
                 final CertificateExtension certExt = fact.getStandardCertificateExtension(oid, certProfile);
                 if (certExt != null) {
-                    final byte[] value = certExt.getValueEncoded(subject, this, certProfile, publicKey, caPublicKey, val);
+                    final byte[] value = certExt.getValueEncoded(subject, this, certProfile, publicKey, caSigningPackage.getPrimaryPublicKey(), val);
                     if (value != null) {
                         extgen.addExtension(new ASN1ObjectIdentifier(certExt.getOID()), certExt.isCriticalFlag(), value);
                     }
                 }
-            } else {
-                if (log.isDebugEnabled()) {
-                    log.debug("Extension with oid " + oid + " has been overridden, standard extension will not be added.");
-                }
             }
         }
+
 
         // Fourth, ICAO standard extensions. Only Name Change extension is used and added only for link certificates
         if (caNameChange) {
             try {
                 extgen.addExtension(ICAOObjectIdentifiers.id_icao_extensions_namechangekeyrollover, false, DERNull.INSTANCE);
-            } catch (IOException e) {/*IOException with DERNull.INSTANCE will never happen*/}
+            } catch (IOException e) {
+                /*IOException with DERNull.INSTANCE will never happen*/}
         }
-
 
         // Fifth, check for custom Certificate Extensions that should be added.
         // Custom certificate extensions is defined in AdminGUI -> SystemConfiguration -> Custom Certificate Extensions
-        final List<Integer> usedCertExt = certProfile.getUsedCertificateExtensions();
         final List<Integer> wildcardExt = new ArrayList<>();
-        final Iterator<Integer> certExtIter = usedCertExt.iterator();
-        Set<String> requestOids = new HashSet<>(); 
+        Set<String> requestOids = new HashSet<>();
         if (subject.getExtendedInformation() != null) {
             requestOids = subject.getExtendedInformation().getExtensionDataOids();
         }
-        while (certExtIter.hasNext()) {
-            final int id = certExtIter.next();
+        for (int id : certProfile.getUsedCertificateExtensions()) {
             final CustomCertificateExtension certExt = cceConfig.getCustomCertificateExtension(id);
             if (certExt != null) {
                 if (certExt.getOID().contains("*")) {
                     // Match wildcards later
                     wildcardExt.add(id);
-                    continue;   
+                    continue;
                 }
                 // We don't want to try to add custom extensions with the same oid if we have already added them
                 // from the request, if AllowExtensionOverride is enabled.
                 // Two extensions with the same oid is not allowed in the standard.
-                if (overridenexts.getExtension(new ASN1ObjectIdentifier(certExt.getOID())) == null) {
-                    final byte[] value = certExt.getValueEncoded(subject, this, certProfile, publicKey, caPublicKey, val);
+                if (!extgen.hasExtension(new ASN1ObjectIdentifier(certExt.getOID()))) {
+                    final byte[] value = certExt.getValueEncoded(subject, this, certProfile, publicKey, caSigningPackage.getPrimaryPublicKey(),
+                            val);
                     if (value != null) {
                         extgen.addExtension(new ASN1ObjectIdentifier(certExt.getOID()), certExt.isCriticalFlag(), value);
                         requestOids.remove(certExt.getOID());
-                    }
-                } else {
-                    if (log.isDebugEnabled()) {
-                        log.debug("Extension with oid " + certExt.getOID() + " has been overridden, custom extension will not be added.");
                     }
                 }
             }
         }
         // Match remaining extensions (wild cards)
-        final Iterator<Integer> certExtWildcardIter = wildcardExt.iterator();
-        while (certExtWildcardIter.hasNext()) {
-            final int id = certExtWildcardIter.next();
+        for (int id : wildcardExt) {
             final int remainingOidsToMatch = requestOids.size();
             final CustomCertificateExtension certExt = cceConfig.getCustomCertificateExtension(id);
             if (certExt != null) {
                 for (final String oid : requestOids) {
-                    // Match requested OID with wildcard in CCE configuration 
+                    // Match requested OID with wildcard in CCE configuration
                     if (oid.matches(CertTools.getOidWildcardPattern(certExt.getOID()))) {
-                        if (overridenexts.getExtension(new ASN1ObjectIdentifier(oid)) == null) {
-                            final byte[] value = certExt.getValueEncoded(subject, this, certProfile, publicKey, caPublicKey, val, oid);
+                        if (!extgen.hasExtension(new ASN1ObjectIdentifier(oid))) {
+                            final byte[] value = certExt.getValueEncoded(subject, this, certProfile, publicKey,
+                                    caSigningPackage.getPrimaryPublicKey(), val, oid);
                             if (value != null) {
                                 extgen.addExtension(new ASN1ObjectIdentifier(oid), certExt.isCriticalFlag(), value);
                                 requestOids.remove(oid);
                                 // Each wildcard CCE configuration may only be matched once.
                                 break;
                             }
-                        } else {
-                            if (log.isDebugEnabled()) {
-                                log.debug("Extension with oid " + oid + " has been overridden, custom extension will not be added.");
-                            }
                         }
                     }
                 }
                 if ((remainingOidsToMatch == requestOids.size()) && certExt.isRequiredFlag()) {
                     // Required wildcard extension didn't match any OIDs in the request
-                    throw new CertificateExtensionException(intres.getLocalizedMessage("certext.basic.incorrectvalue", certExt.getId(), certExt.getOID()) +
-                            "\nNo requested OID matched wildcard");
+                    throw new CertificateExtensionException(
+                            intres.getLocalizedMessage("certext.basic.incorrectvalue", certExt.getId(), certExt.getOID())
+                                    + "\nNo requested OID matched wildcard");
                 }
             }
         }
+
         if (!requestOids.isEmpty()) {
+            log.debug("No match found for requested OIDs: " + requestOids);
             // All requested OIDs must match a CCE configuration
             throw new CertificateCreateException(ErrorCode.CUSTOM_CERTIFICATE_EXTENSION_ERROR,
                     "Request contained custom certificate extensions which couldn't match any configuration");
         }
-        
-        // Finally add extensions to certificate generator
-        final Extensions exts = extgen.generate();
-        ASN1ObjectIdentifier[] oids = exts.getExtensionOIDs();
-        try {
-            for (ASN1ObjectIdentifier oid : oids) {
-                final Extension extension = exts.getExtension(oid);
-                if(oid.equals(Extension.subjectAlternativeName)) { // subjectAlternativeName extension value needs special handling
-                    ExtensionsGenerator sanExtGen = getSubjectAltNameExtensionForCert(extension, precertbuilder!=null);
-                    Extensions sanExts = sanExtGen.generate();
-                    Extension eext = sanExts.getExtension(oid);
-                    certbuilder.addExtension(oid, eext.isCritical(), eext.getParsedValue()); // adding subjetAlternativeName extension to certbuilder
-                    if(precertbuilder != null) { // if a pre-certificate is to be published to a CTLog
-                        eext = getSubjectAltNameExtensionForCTCert(extension).generate().getExtension(oid);
-                        precertbuilder.addExtension(oid, eext.isCritical(), eext.getParsedValue()); // adding subjectAlternativeName extension to precertbuilder
 
-                        eext = sanExts.getExtension(new ASN1ObjectIdentifier(CertTools.id_ct_redacted_domains));
-                        if(eext != null) {
-                            certbuilder.addExtension(eext.getExtnId(), eext.isCritical(), eext.getParsedValue()); // adding nrOfRedactedLabels extension to certbuilder
+        // Finally add extensions to certificate generator
+        Extensions exts = null;
+        if(!extgen.isEmpty()) {
+            exts = extgen.generate();
+        }
+        try {
+            if (exts != null) {
+                for (ASN1ObjectIdentifier oid : exts.getExtensionOIDs()) {
+                    final Extension extension = exts.getExtension(oid);
+                    if (oid.equals(Extension.subjectAlternativeName)) { // subjectAlternativeName extension value needs special handling
+                        ExtensionsGenerator sanExtGen = getSubjectAltNameExtensionForCert(extension, precertbuilder != null);
+                        Extensions sanExts = sanExtGen.generate();
+                        Extension eext = sanExts.getExtension(oid);
+                        certbuilder.addExtension(oid, eext.isCritical(), eext.getParsedValue()); // adding subjetAlternativeName extension to certbuilder
+                        if (precertbuilder != null) { // if a pre-certificate is to be published to a CTLog
+                            eext = getSubjectAltNameExtensionForCTCert(extension).generate().getExtension(oid);
+                            precertbuilder.addExtension(oid, eext.isCritical(), eext.getParsedValue()); // adding subjectAlternativeName extension to precertbuilder
+
+                            eext = sanExts.getExtension(new ASN1ObjectIdentifier(CertTools.id_ct_redacted_domains));
+                            if (eext != null) {
+                                certbuilder.addExtension(eext.getExtnId(), eext.isCritical(), eext.getParsedValue()); // adding nrOfRedactedLabels extension to certbuilder
+                            }
                         }
-                    }
-                } else { // if not a subjectAlternativeName extension, just add it to both certbuilder and precertbuilder
-                    final boolean isCritical = extension.isCritical();
-                    // We must get the raw octets here in order to be able to create invalid extensions that is not constructed from proper ASN.1
-                    final byte[] value = extension.getExtnValue().getOctets();
-                    certbuilder.addExtension(extension.getExtnId(), isCritical, value);
-                    if (precertbuilder != null) {
-                        precertbuilder.addExtension(extension.getExtnId(), isCritical, value);
+                    } else { // if not a subjectAlternativeName extension, just add it to both certbuilder and precertbuilder
+                        final boolean isCritical = extension.isCritical();
+                        // We must get the raw octets here in order to be able to create invalid extensions that is not constructed from proper ASN.1
+                        final byte[] value = extension.getExtnValue().getOctets();
+                        certbuilder.addExtension(extension.getExtnId(), isCritical, value);
+                        if (precertbuilder != null) {
+                            precertbuilder.addExtension(extension.getExtnId(), isCritical, value);
+                        }
                     }
                 }
             }
-
             // Sign the certificate with a dummy key for presign validation.
             // Do not call this if no validation will occur in the PRESIGN_CERTIFICATE_VALIDATION, because this code takes some time, signing a certificate
-            if (certGenParams != null && certGenParams.getAuthenticationToken() != null && 
-                    certGenParams.getCertificateValidationDomainService() != null && certGenParams.getCertificateValidationDomainService().willValidateInPhase(IssuancePhase.PRESIGN_CERTIFICATE_VALIDATION, this)) {
+            if (certGenParams != null && certGenParams.getAuthenticationToken() != null
+                    && certGenParams.getCertificateValidationDomainService() != null && certGenParams.getCertificateValidationDomainService()
+                            .willValidateInPhase(IssuancePhase.PRESIGN_CERTIFICATE_VALIDATION, this)) {
                 try {
-                    PrivateKey presignKey = CAConstants.getPreSignPrivateKey(sigAlg, caPublicKey);
+                    PrivateKey presignKey = CAConstants.getPreSignPrivateKey(sigAlg, caSigningPackage.getPrimaryPublicKey());
                     if (presignKey == null) {
-                        throw new CertificateCreateException("No pre-sign key exist usable with algorithm " + sigAlg + ", PRESIGN_CERTIFICATE_VALIDATION is not possible with this CA.");
+                        throw new CertificateCreateException("No pre-sign key exist usable with algorithm " + sigAlg
+                                + ", PRESIGN_CERTIFICATE_VALIDATION is not possible with this CA.");
                     }
-                    ContentSigner presignSigner = new BufferingContentSigner(new JcaContentSignerBuilder(sigAlg).setProvider(BouncyCastleProvider.PROVIDER_NAME).build(presignKey), X509CAImpl.SIGN_BUFFER_SIZE);
+                    ContentSigner presignSigner = new BufferingContentSigner(
+                            new JcaContentSignerBuilder(sigAlg).setProvider(CryptoProviderTools.getProviderNameFromAlg(sigAlg)).build(presignKey),
+                            X509CAImpl.SIGN_BUFFER_SIZE);
                     // Since this certificate may be written to file through the validator we want to ensure it's not a real certificate
                     // We do that by signing with a hard coded fake key, and set authorityKeyIdentifier accordingly, so the cert can
                     // not be verified even accidentally by someone
                     // Confirmed in CT mailing list that this approach is ok.
                     // https://groups.google.com/forum/#!topic/certificate-transparency/sDRcVBAgjCY
                     // - "Anyone can create a certificate with a given issuer and sign it with a key they create. So it cannot be misissuance just because a name was used."
-                    
+
                     // Get the old, real, authorityKeyIdentifier
-                    Extension ext = exts.getExtension(Extension.authorityKeyIdentifier);
-                    if (ext != null) {
-                        // Create a new authorityKeyIdentifier for the fake key
-                        // SHA1 used here, but it's not security relevant here as this is the RFC5280 Key Identifier
-                        JcaX509ExtensionUtils extensionUtils = new JcaX509ExtensionUtils(SHA1DigestCalculator.buildSha1Instance());
-                        AuthorityKeyIdentifier aki = extensionUtils.createAuthorityKeyIdentifier(CAConstants.getPreSignPublicKey(sigAlg, caPublicKey));
-                        certbuilder.replaceExtension(Extension.authorityKeyIdentifier, ext.isCritical(), aki.getEncoded());
-                    }
-                    X509CertificateHolder presignCertHolder = certbuilder.build(presignSigner);
-                    X509Certificate presignCert = CertTools.getCertfromByteArray(presignCertHolder.getEncoded(), X509Certificate.class);
-                    certGenParams.getCertificateValidationDomainService().validateCertificate(certGenParams.getAuthenticationToken(), IssuancePhase.PRESIGN_CERTIFICATE_VALIDATION, this, subject, presignCert);
-                    // Restore the original, real, authorityKeyIdentifier
-                    if (ext != null) {
-                        certbuilder.replaceExtension(Extension.authorityKeyIdentifier, ext.isCritical(), ext.getExtnValue().getOctets());
+                    if (exts != null) {
+                        Extension ext = exts.getExtension(Extension.authorityKeyIdentifier);
+                        if (ext != null) {
+                            // Create a new authorityKeyIdentifier for the fake key
+                            // SHA1 used here, but it's not security relevant here as this is the RFC5280 Key Identifier
+                            JcaX509ExtensionUtils extensionUtils = new JcaX509ExtensionUtils(SHA1DigestCalculator.buildSha1Instance());
+                            AuthorityKeyIdentifier aki = extensionUtils
+                                    .createAuthorityKeyIdentifier(CAConstants.getPreSignPublicKey(sigAlg, caSigningPackage.getPrimaryPublicKey()));
+                            certbuilder.replaceExtension(Extension.authorityKeyIdentifier, ext.isCritical(), aki.getEncoded());
+                        }
+                        X509CertificateHolder presignCertHolder = certbuilder.build(presignSigner);
+                        X509Certificate presignCert = CertTools.getCertfromByteArray(presignCertHolder.getEncoded(), X509Certificate.class);
+                        certGenParams.getCertificateValidationDomainService().validateCertificate(certGenParams.getAuthenticationToken(),
+                                IssuancePhase.PRESIGN_CERTIFICATE_VALIDATION, this, subject, presignCert);
+                        // Restore the original, real, authorityKeyIdentifier
+                        if (ext != null) {
+                            certbuilder.replaceExtension(Extension.authorityKeyIdentifier, ext.isCritical(), ext.getExtnValue().getOctets());
+                        }
                     }
                 } catch (IOException e) {
                     throw new CertificateCreateException("Cannot create presign certificate: ", e);
@@ -1596,11 +1805,18 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                     if (certGenParams == null) {
                         log.debug("No PRESIGN_CERTIFICATE_VALIDATION: certGenParams is null");
                     } else {
-                        log.debug("No PRESIGN_CERTIFICATE_VALIDATION: " + (certGenParams.getAuthenticationToken() != null ? "" : "certGenParams.authenticationToken is null") + ":" + (certGenParams.getCertificateValidationDomainService() != null ? "" : "certGenParams.getCertificateValidationDomainService is null"));                        
+                        log.debug("No PRESIGN_CERTIFICATE_VALIDATION: "
+                                + (certGenParams.getAuthenticationToken() != null ? "" : "certGenParams.authenticationToken is null") + ":"
+                                + (certGenParams.getCertificateValidationDomainService() != null ? ""
+                                        : "certGenParams.getCertificateValidationDomainService is null"));
                     }
                 }
             }
+        } catch (IOException | CertificateParsingException e) {
+            throw new CertificateCreateException("IOException was caught when parsing extensions", e);
+        }
 
+        try {
             // Add Certificate Transparency extension. It needs to access the certbuilder and
             // the CA key so it has to be processed here inside X509CA.
              if (ct != null && certProfile.isUseCertificateTransparencyInCerts() && certGenParams != null) {
@@ -1616,10 +1832,41 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                  *  It should have CA=true and ExtKeyUsage=PRECERTIFICATE_SIGNING_OID
                  *  and should not have any other key usages (see RFC 6962, section 3.1)
                  */
+                final String prov;
+                if (BouncyCastleProvider.PROVIDER_NAME.equals(caSigningPackage.getPrimaryProvider())) {
+                    // Ability to use the PQC provider
+                    prov = CryptoProviderTools.getProviderNameFromAlg(sigAlg);
+                } else {
+                    prov = caSigningPackage.getPrimaryProvider();
+                }
                 final ContentSigner signer = new BufferingContentSigner(
-                        new JcaContentSignerBuilder(sigAlg).setProvider(provider).build(caPrivateKey), X509CAImpl.SIGN_BUFFER_SIZE);
-                // TODO: with the new BC methods remove- and replaceExtension we can get rid of the precertbuilder and only use one builder to save some time and space 
-                final X509CertificateHolder certHolder = precertbuilder.build(signer);
+                        new JcaContentSignerBuilder(sigAlg).setProvider(prov).build(caSigningPackage.getPrimaryPrivateKey()), X509CAImpl.SIGN_BUFFER_SIZE);
+
+                final X509CertificateHolder certHolder;
+                if (caSigningPackage.getAlternativePrivateKey() == null) {
+                    // TODO: with the new BC methods remove- and replaceExtension we can get rid of the precertbuilder and only use one builder to save some time and space
+                    certHolder = precertbuilder.build(signer);
+                } else {
+
+                    final String alternativeSigningAlgorithm;
+                    if (certProfile.getAlternativeSignatureAlgorithm() == null) {
+                        alternativeSigningAlgorithm = getCAToken().getAlternativeSignatureAlgorithm();
+                    } else {
+                        alternativeSigningAlgorithm = certProfile.getAlternativeSignatureAlgorithm();
+                    }
+
+                    final String altProv;
+                    if (BouncyCastleProvider.PROVIDER_NAME.equals(caSigningPackage.getAlternativeProvider())) {
+                        altProv = CryptoProviderTools.getProviderNameFromAlg(alternativeSigningAlgorithm);
+                    } else {
+                        altProv = caSigningPackage.getAlternativeProvider();
+                    }
+                    ContentSigner alternativeSigner = new BufferingContentSigner(new JcaContentSignerBuilder(alternativeSigningAlgorithm)
+                            .setProvider(altProv).build(caSigningPackage.getAlternativePrivateKey()), X509CAImpl.SIGN_BUFFER_SIZE);
+
+                    certHolder = precertbuilder.build(signer, false, alternativeSigner);
+                }
+
                 final X509Certificate cert = CertTools.getCertfromByteArray(certHolder.getEncoded(), X509Certificate.class);
                 // ECA-6051 Re-Factored with Domain Service Layer.
                 if (certGenParams.getAuthenticationToken() != null && certGenParams.getCertificateValidationDomainService() != null) {
@@ -1649,7 +1896,8 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                    // Submit to logs and get signed timestamps
                    byte[] sctlist = null;
                    try {
-                       sctlist = ct.fetchSCTList(chain, certProfile, certGenParams.getCTSubmissionConfigParams(), certGenParams.getSctDataCallback());
+                       sctlist = ct.fetchSCTList(chain, certProfile, certGenParams.getCTSubmissionConfigParams(), certGenParams.getSctDataCallback(),
+                               certGenParams.getCtCacheFastFailEnabled(), certGenParams.getCtCacheFastFailBackoff());
                    } catch (CTLogException e) {
                        e.setPreCertificate(EJBTools.wrap(cert));
                        throw e;
@@ -1686,6 +1934,15 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             throw new CertificateCreateException("An exception occurred because too many CT servers were down to satisfy the certificate profile.", e);
         }
 
+        //Add alternative ("Chimera/Catalyst") signature to certificate if defined
+        try {
+            if(alternativePublicKey != null) {
+                certbuilder.addExtension(Extension.subjectAltPublicKeyInfo, false, SubjectAltPublicKeyInfo.getInstance(alternativePublicKey.getEncoded()));
+            }
+        } catch (CertIOException e) {
+            throw new CertificateCreateException("Could not as alternative key extension to certificate builder.", e);
+        }
+
         //
         // End of extensions
         //
@@ -1693,8 +1950,36 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         if (log.isTraceEnabled()) {
             log.trace(">certgen.generate");
         }
-        final ContentSigner signer = new BufferingContentSigner(new JcaContentSignerBuilder(sigAlg).setProvider(provider).build(caPrivateKey), X509CAImpl.SIGN_BUFFER_SIZE);
-        final X509CertificateHolder certHolder = certbuilder.build(signer);
+        final String prov;
+        if (BouncyCastleProvider.PROVIDER_NAME.equals(caSigningPackage.getPrimaryProvider())) {
+            prov = CryptoProviderTools.getProviderNameFromAlg(sigAlg);
+        } else {
+            prov = caSigningPackage.getPrimaryProvider();
+        }
+        final ContentSigner signer = new BufferingContentSigner(new JcaContentSignerBuilder(sigAlg).setProvider(prov).build(caSigningPackage.getPrimaryPrivateKey()), X509CAImpl.SIGN_BUFFER_SIZE);
+        final X509CertificateHolder certHolder;
+        if (caSigningPackage.getAlternativePrivateKey() == null) {
+            certHolder = certbuilder.build(signer);
+        } else {
+            final String alternativeSigningAlgorithm;
+            if (certProfile.getAlternativeSignatureAlgorithm() == null) {
+                alternativeSigningAlgorithm = getCAToken().getAlternativeSignatureAlgorithm();
+            } else {
+                alternativeSigningAlgorithm = certProfile.getAlternativeSignatureAlgorithm();
+            }
+
+            final String altProv;
+            if (BouncyCastleProvider.PROVIDER_NAME.equals(caSigningPackage.getAlternativeProvider())) {
+                altProv = CryptoProviderTools.getProviderNameFromAlg(alternativeSigningAlgorithm);
+            } else {
+                altProv = caSigningPackage.getAlternativeProvider();
+            }
+
+            ContentSigner alternativeSigner = new BufferingContentSigner(
+                    new JcaContentSignerBuilder(alternativeSigningAlgorithm).setProvider(altProv).build(caSigningPackage.getAlternativePrivateKey()),
+                    X509CAImpl.SIGN_BUFFER_SIZE);
+            certHolder = certbuilder.build(signer, false, alternativeSigner);
+        }
         X509Certificate cert;
         try {
             cert = CertTools.getCertfromByteArray(certHolder.getEncoded(), X509Certificate.class);
@@ -1710,26 +1995,34 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         // Verify using the CA certificate before returning
         // If we can not verify the issued certificate using the CA certificate we don't want to issue this cert
         // because something is wrong...
-        final PublicKey verifyKey;
-        // We must use the configured public key if this is a rootCA, because then we can renew our own certificate, after changing
-        // the keys. In this case the _new_ key will not match the current CA certificate.
-        if ((cacert != null) && (!isRootCA)) {
-            verifyKey = cacert.getPublicKey();
+        //
+        // ECA-13882: Ability to disable certificate signature verification on issuance
+        if (certProfile.getUseSignatureVerification()) {
+            final PublicKey verifyKey;
+            // We must use the configured public key if this is a rootCA, because then we can renew our own certificate, after changing
+            // the keys. In this case the _new_ key will not match the current CA certificate.
+            if ((cacert != null) && (!isRootCA) && (!linkCertificate)) {
+                verifyKey = cacert.getPublicKey();
+            } else {
+                verifyKey = caSigningPackage.getPrimaryPublicKey();
+            }
+            try {
+                cert.verify(verifyKey);
+            } catch (SignatureException e) {
+                final String msg = "Public key in the CA certificate does not match the configured certSignKey, is the CA in renewal process? : " + e.getMessage();
+                log.warn(msg);
+                throw new CertificateCreateException(msg, e);
+            } catch (InvalidKeyException e) {
+                throw new CertificateCreateException("CA's public key was invalid,", e);
+            } catch (NoSuchAlgorithmException | CertificateException e) {
+                throw new CertificateCreateException(e);
+            } catch (NoSuchProviderException e) {
+                throw new IllegalStateException("Provider was unknown", e);
+            }
         } else {
-            verifyKey = caPublicKey;
-        }
-        try {
-            cert.verify(verifyKey);
-        } catch (SignatureException e) {
-            final String msg = "Public key in the CA certificate does not match the configured certSignKey, is the CA in renewal process? : " + e.getMessage();
-            log.warn(msg);
-            throw new CertificateCreateException(msg, e);
-        } catch (InvalidKeyException e) {
-            throw new CertificateCreateException("CA's public key was invalid,", e);
-        } catch (NoSuchAlgorithmException | CertificateException e) {
-           throw new CertificateCreateException(e);
-        } catch (NoSuchProviderException e) {
-            throw new IllegalStateException("Provider was unknown", e);
+            if (log.isDebugEnabled()) {
+                log.debug("Skipping signature verification as requested by certificate profile " + subject.getCertificateProfileId() + ", for CA " + this.getCAId() + " [" + this.getName() + "].");
+            }
         }
 
         // Verify any Signed Certificate Timestamps (SCTs) in the certificate before returning. If one of the (embedded) SCTs does
@@ -1770,22 +2063,39 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
 
         // Before returning from this method, we will set the private key and provider in the request message, in case the response  message needs to be signed
         if (request != null) {
-            request.setResponseKeyInfo(caPrivateKey, provider);
+            request.setResponseKeyInfo(caSigningPackage.getPrimaryPrivateKey(), caSigningPackage.getPrimaryProvider());
         }
         if (log.isDebugEnabled()) {
-            log.debug("X509CA: generated certificate, CA " + this.getCAId() + " for DN: " + subject.getCertificateDN());
+            log.debug("X509CA: generated certificate, CA " + this.getCAId() + " for DN: " + LogRedactionUtils.getSubjectDnLogSafe(subject.getCertificateDN(), subject.getEndEntityProfileId()) );
         }
         return cert;
     }
 
+    private boolean isLegacyTeletexEncoding(final X500Name requestX500Name) {
+
+        final AtomicBoolean isTeletexString = new AtomicBoolean(false);
+
+        RDN[] rdns = requestX500Name.getRDNs();
+
+        for (int i = 0; i < rdns.length; i++) {
+            RDN rdn = rdns[i];
+            ASN1Encodable value = rdn.getFirst().getValue();
+
+            if ((value instanceof ASN1String) && (value instanceof DERT61String)) {
+                isTeletexString.set(true);
+            }
+        }
+        return isTeletexString.get();
+    }
+
     /**
      * Check if we have AlgorithmIdentifier parameters for RSA keys. According to RFC 3279 it must be DERNull, and not missing
-     * The params are not used but must be ASN.1 encoded correctly in order to comply with RFC5280/RFC3279. 
+     * The params are not used but must be ASN.1 encoded correctly in order to comply with RFC5280/RFC3279.
      * Some client software has been known to generate CSRs where the parameters are missing (which is not invalid ASN.1 encoding, but violates RFCs).
      *        SubjectPublicKeyInfo ::= SEQUENCE {
      *          algorithm AlgorithmIdentifier,
      *          subjectPublicKey BIT STRING }
-     *          
+     *
      *        AlgorithmIdentifier ::= SEQUENCE {
      *          algorithm OBJECT IDENTIFIER,
      *          parameters ANY DEFINED BY algorithm OPTIONAL }
@@ -1809,18 +2119,21 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
      *    implicitlyCA  NULL }
      * When the parameters are inherited, the parameters field SHALL contain
      * implictlyCA, which is the ASN.1 value NULL.
-     * 
-     * @param publicKey to verify that it has the proper aÁlgorithmIdentifier.parameters
+     *
+     * EC Point encoding can be either non-compressed, the normal case (MUST in RFC3279) or compressed (MAY in RFC3279)
+     *
+     * @param publicKey to verify that it has the proper ÁlgorithmIdentifier.parameters
+     * @param providedRequestMessage if the public key comes from a CSR (P10, CRMF, etc) if can give information how to encode the public key in the certificate, i.e. compressed EC points
      * @return SubjectPublicKeyInfo that can be put in a certificate
      * @throws IllegalKeyException if the publicKey is so invalid that it can not be safely fixed, issuance must be aborted
      */
-    private SubjectPublicKeyInfo verifyAndCorrectSubjectPublicKeyInfo(final PublicKey publicKey) throws IllegalKeyException {
+    private SubjectPublicKeyInfo verifyAndCorrectSubjectPublicKeyInfo(final PublicKey publicKey, final RequestMessage providedRequestMessage) throws IllegalKeyException {
         SubjectPublicKeyInfo pkinfo = SubjectPublicKeyInfo.getInstance(publicKey.getEncoded());
         final AlgorithmIdentifier keyAlgId = pkinfo.getAlgorithm();
         if (keyAlgId == null) {
             throw new IllegalKeyException("Public key must have an AlgorithmIdentifier, but it is missing. The public key is invalid.");
         } else if (keyAlgId.getAlgorithm() == null) {
-            throw new IllegalKeyException("Public key must have an AlgorithmIdentifier.algorithm OID, but it is missing. The public key is invalid.");        	
+            throw new IllegalKeyException("Public key must have an AlgorithmIdentifier.algorithm OID, but it is missing. The public key is invalid.");
         }
         if (keyAlgId.getAlgorithm().equals(PKCSObjectIdentifiers.rsaEncryption) && (keyAlgId.getParameters() == null || !DERNull.INSTANCE.equals(keyAlgId.getParameters()))) {
             // parameters can not be null, and MUST be DERNull
@@ -1836,9 +2149,27 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 pkinfo = new SubjectPublicKeyInfo(newAlgId, pkinfo.parsePublicKey());
             } catch (IOException e) {
                 throw new IllegalKeyException("RSA public key with invalid AlgorithmIdentifier parameters detected, and we are unable to modify it: ", e);
-            }                        
-        } else if (keyAlgId.getAlgorithm().equals(X9ObjectIdentifiers.id_ecPublicKey) && (keyAlgId.getParameters() == null)) {
-            throw new IllegalKeyException("EC public key without AlgorithmIdentifier parameters, invalid public key.");                
+            }
+        } else if (keyAlgId.getAlgorithm().equals(X9ObjectIdentifiers.id_ecPublicKey)) {
+            if (keyAlgId.getParameters() == null) {
+                throw new IllegalKeyException("EC public key without AlgorithmIdentifier parameters, invalid public key.");
+            }
+            // See if the public key is encoded with compressed point encoding, in that case we should return with the same encoding
+            if (providedRequestMessage != null && providedRequestMessage.getRequestSubjectPublicKeyInfo() != null) {
+                final byte[] encoding = providedRequestMessage.getRequestSubjectPublicKeyInfo().getPublicKeyData().getBytes();
+                // the magic numbers for first bytes are 0x00 (infinity) 0x02 (compressed) 0x03 (compressed, negate Y), 0x04 (uncompressed).
+                // You'll never see 0.
+                // In CMP you can request server generated keys by a SubjectPublicKeyInfo with only an AlgorithmIdentifier and empty publicKey BIT STRING
+                if ((encoding != null && encoding.length > 0) && (encoding[0] == 2 || encoding[0] == 3)) {
+                    if (!(publicKey instanceof BCECPublicKey)) {
+                        log.warn("CSR has compressed EC point format, but can not set COMPRESSED as encoding because publicKey is not BCECPublicKey: " + publicKey.getClass().getName());
+                    } else {
+                        log.debug("CSR has compressed EC point format, setting COMPRESSED as certificate SubjectPublicKeyInfo encoding");
+                        ((BCECPublicKey)publicKey).setPointFormat("COMPRESSED");
+                        pkinfo = SubjectPublicKeyInfo.getInstance(publicKey.getEncoded());
+                    }
+                }
+            }
         }
         return pkinfo;
     }
@@ -1850,7 +2181,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             SignatureException, NoSuchProviderException, InvalidKeyException, CRLException, NoSuchAlgorithmException {
         return generateCRL(cryptoToken, crlPartitionIndex, certs, getCRLPeriod(), crlnumber, false, 0, partitionCaCert, new Date());
     }
-    
+
     @Override
     public X509CRLHolder generateCRL(CryptoToken cryptoToken, int crlPartitionIndex, Collection<RevokedCertInfo> certs, int crlnumber,
             Certificate partitionCaCert, final Date validFrom) throws CryptoTokenOfflineException, IllegalCryptoTokenException, IOException,
@@ -1869,7 +2200,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
 
     @Override
     public ExtensionsGenerator getSubjectAltNameExtensionForCert(Extension subAltNameExt, boolean publishToCT) throws IOException {
-        GeneralNames names = CertTools.getGeneralNamesFromExtension(subAltNameExt);
+        GeneralNames names = DnComponents.getGeneralNamesFromExtension(subAltNameExt);
         GeneralName[] gns = names !=null ? names.getNames() : new GeneralName[0];
         boolean sanEdited = false;
         ASN1EncodableVector nrOfRecactedLables = new ASN1EncodableVector();
@@ -1877,17 +2208,17 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             GeneralName generalName = gns[j];
             // Look for DNS name
             if (generalName.getTagNo() == 2) {
-                final String str = CertTools.getGeneralNameString(2, generalName.getName());
-                if(StringUtils.contains(str, "(") && StringUtils.contains(str, ")") ) { // if it contains parts that should be redacted
+                final String str = DnComponents.getGeneralNameString(2, generalName.getName());
+                if(Strings.CS.contains(str, "(") && Strings.CS.contains(str, ")") ) { // if it contains parts that should be redacted
                     // Remove the parentheses from the SubjectAltName that will end up on the certificate
-                    String certBuilderDNSValue = StringUtils.remove(str, "dNSName=");
+                    String certBuilderDNSValue = Strings.CS.remove(str, "dNSName=");
                     certBuilderDNSValue = StringUtils.remove(certBuilderDNSValue, '(');
                     certBuilderDNSValue = StringUtils.remove(certBuilderDNSValue, ')');
                     // Replace the old value with the new
                     gns[j] = new GeneralName(2, new DERIA5String(certBuilderDNSValue));
                     sanEdited = true;
                     if (publishToCT) {
-                        String redactedLable = StringUtils.substring(str, StringUtils.indexOf(str, "("), StringUtils.lastIndexOf(str, ")")+1); // tex. (top.secret).domain.se => redactedLable = (top.secret) aka. including the parentheses
+                        String redactedLable = StringUtils.substring(str, Strings.CS.indexOf(str, "("), Strings.CS.lastIndexOf(str, ")")+1); // tex. (top.secret).domain.se => redactedLable = (top.secret) aka. including the parentheses
                         nrOfRecactedLables.add(new ASN1Integer(StringUtils.countMatches(redactedLable, ".")+1));
                     }
                 } else {
@@ -1896,10 +2227,10 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             }
             // Look for rfc822Name
             if(generalName.getTagNo() == 1) {
-                final String str = CertTools.getGeneralNameString(1, generalName.getName());
-                if(StringUtils.contains(str, "\\+") ) { // if it contains a '+' character that should be unescaped
+                final String str = DnComponents.getGeneralNameString(1, generalName.getName());
+                if(Strings.CS.contains(str, "\\+") ) { // if it contains a '+' character that should be unescaped
                     // Remove '\' from the email that will end up on the certificate
-                    String certBuilderEmailValue = StringUtils.remove(str, "rfc822name=");
+                    String certBuilderEmailValue = Strings.CS.remove(str, "rfc822name=");
                     certBuilderEmailValue = StringUtils.remove(certBuilderEmailValue, '\\');
                     // Replace the old value with the new
                     gns[j] = new GeneralName(1, new DERIA5String(certBuilderEmailValue));
@@ -1921,13 +2252,13 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
     @Override
     public ExtensionsGenerator getSubjectAltNameExtensionForCTCert(Extension subAltNameExt) throws IOException {
         Pattern parenthesesRegex = Pattern.compile("\\(.*\\)"); // greedy match, so against "(a).(b).example.com" it will match "(a).(b)", like the old code did
-        GeneralNames names = CertTools.getGeneralNamesFromExtension(subAltNameExt);
+        GeneralNames names = DnComponents.getGeneralNamesFromExtension(subAltNameExt);
         GeneralName[] gns = names != null ? names.getNames() : new GeneralName[0];
         for (int j = 0; j<gns.length; j++) {
             GeneralName generalName = gns[j];
             // Look for DNS name
             if (generalName.getTagNo() == 2) {
-                final String value = DERIA5String.getInstance(generalName.getName()).getString();
+                final String value = ASN1IA5String.getInstance(generalName.getName()).getString();
                 final Matcher matcher = parenthesesRegex.matcher(value);
                 if (matcher.find()) {
                     final String newValue = matcher.replaceAll("(PRIVATE)");
@@ -1935,10 +2266,10 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 }
             }
             if(generalName.getTagNo() == 1) {
-                final String str = CertTools.getGeneralNameString(1, generalName.getName());
-                if(StringUtils.contains(str, "\\+") ) { // if it contains a '+' character that should be unescaped
+                final String str = DnComponents.getGeneralNameString(1, generalName.getName());
+                if(Strings.CS.contains(str, "\\+") ) { // if it contains a '+' character that should be unescaped
                     // Remove '\' from the email that will end up on the certificate
-                    String certBuilderEmailValue = StringUtils.remove(str, "rfc822name=");
+                    String certBuilderEmailValue = Strings.CS.remove(str, "rfc822name=");
                     certBuilderEmailValue = StringUtils.remove(certBuilderEmailValue, '\\');
                     // Replace the old value with the new
                     gns[j] = new GeneralName(1, new DERIA5String(certBuilderEmailValue));
@@ -1950,7 +2281,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         gen.addExtension(Extension.subjectAlternativeName, subAltNameExt.isCritical(), new GeneralNames(gns));
         return gen;
     }
-    
+
     /**
      * Generate a CRL or a deltaCRL
      *
@@ -1967,7 +2298,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
      * @throws IOException
      * @throws SignatureException
      */
-    private X509CRLHolder generateCRL(CryptoToken cryptoToken, int crlPartitionIndex, Collection<RevokedCertInfo> certs, long crlPeriod, int crlnumber, 
+    private X509CRLHolder generateCRL(CryptoToken cryptoToken, int crlPartitionIndex, Collection<RevokedCertInfo> certs, long crlPeriod, int crlnumber,
             boolean isDeltaCRL, int basecrlnumber, Certificate partitionCaCert, final Date validFrom) throws CryptoTokenOfflineException, IOException, SignatureException {
         final String sigAlg = getCAInfo().getCAToken().getSignatureAlgorithm();
 
@@ -1975,7 +2306,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             log.debug("generateCRL(crlPartitionIndex=" + crlPartitionIndex + ", certs.size=" + certs.size() + ", crlPeriod=" + crlPeriod + ", crlNumber=" + crlnumber + ", isDeltaCRL=" + isDeltaCRL + ", baseCRLNumber=" + basecrlnumber);
         }
 
-        
+
         // Make DNs
         X509Certificate cacert = (X509Certificate) getCACertificate();
         final X500Name issuer;
@@ -1983,7 +2314,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         if (isMsCaCompatible() && partitionCaCert != null) {
             cacert = (X509Certificate) partitionCaCert;
         }
-        
+
         if (cacert == null) {
             // This is an initial root CA, since no CA-certificate exists
             // (I don't think we can ever get here!!!)
@@ -1993,7 +2324,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             } else {
                 nameStyle = CeSecoreNameStyle.INSTANCE;
             }
-            issuer = CertTools.stringToBcX500Name(getSubjectDN(), nameStyle, getUseLdapDNOrder());
+            issuer = DnComponents.stringToBcX500Name(getSubjectDN(), nameStyle, getUseLdapDNOrder());
         } else {
             issuer = X500Name.getInstance(cacert.getSubjectX500Principal().getEncoded());
         }
@@ -2021,7 +2352,11 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 log.debug("Adding "+certs.size()+" revoked certificates to CRL. Free memory="+Runtime.getRuntime().freeMemory());
             }
             for (final RevokedCertInfo certinfo : certs) {
-                crlgen.addCRLEntry(certinfo.getUserCertificate(), certinfo.getRevocationDate(), certinfo.getReason());
+                if (certinfo.getInvalidityDate() != null) {
+                    crlgen.addCRLEntry(certinfo.getUserCertificate(), certinfo.getRevocationDate(), certinfo.getReason(), certinfo.getInvalidityDate());
+                } else {
+                    crlgen.addCRLEntry(certinfo.getUserCertificate(), certinfo.getRevocationDate(), certinfo.getReason());
+                }
             }
             if (log.isDebugEnabled()) {
                 log.debug("Finished adding "+certs.size()+" revoked certificates to CRL. Free memory="+Runtime.getRuntime().freeMemory());
@@ -2067,27 +2402,32 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             crlgen.addExtension(Extension.cRLNumber, this.getCRLNumberCritical(), crlnum);
         }
 
-        // ExpiredCertsOnCRL extension (is always specified as not critical)
+        // ExpiredCertsOnCrl extension (is always specified as not critical)
         // Date format to be used is: yyyyMMddHHmmss
         // https://www.itu.int/ITU-T/formal-language/itu-t/x/x509/2005/CertificateExtensions.html
         //
-        // expiredCertsOnCRL EXTENSION ::= {
-        //   SYNTAX         ExpiredCertsOnCRL
-        //   IDENTIFIED BY  id-ce-expiredCertsOnCRL
+        // expiredCertsOnCrl EXTENSION ::= {
+        //   SYNTAX         ExpiredCertsOnCrl
+        //   IDENTIFIED BY  id-ce-expiredCertsOnCrl
         // }
-        // ExpiredCertsOnCRL ::= GeneralizedTime
-        // The ExpiredCertsOnCRL CRL extension is not specified by IETF-PKIX. It is defined by the ITU-T Recommendation X.509 and
+        // ExpiredCertsOnCrl ::= GeneralizedTime
+        // The ExpiredCertsOnCrl CRL extension is not specified by IETF-PKIX. It is defined by the ITU-T Recommendation X.509 and
         // indicates that a CRL containing this extension will include revocation status information for certificates that have
-        // been already expired. When used, the ExpiredCertsOnCRL contains the date on which the CRL starts to keep revocation
+        // been already expired. When used, the ExpiredCertsOnCrl contains the date on which the CRL starts to keep revocation
         // status information for expired certificates (i.e. revocation entries are not removed from the CRL for any certificates
-        // that expire at or after the date contained in the ExpiredCertsOnCRL extension).
-        final ASN1ObjectIdentifier ExpiredCertsOnCRL = new ASN1ObjectIdentifier("2.5.29.60");
-        boolean keepexpiredcertsoncrl = getKeepExpiredCertsOnCRL();
-        if(keepexpiredcertsoncrl) {
+        // that expire at or after the date contained in the ExpiredCertsOnCrl extension).
+        final ASN1ObjectIdentifier expiredCertsOnCrl = new ASN1ObjectIdentifier("2.5.29.60");
+        boolean keepExpiredCertsOnCrl = getKeepExpiredCertsOnCrl();
+        if(keepExpiredCertsOnCrl) {
             // For now force parameter with date equals NotBefore of CA certificate, or now
             final DERGeneralizedTime keepDate;
             if (cacert != null) {
-                keepDate = new DERGeneralizedTime(cacert.getNotBefore());
+                if (getKeepExpiredCertsOnCrlFormat() == KeepExpiredCertsOnCrlFormat.CA_DATE.getValue()) {
+                    keepDate = new DERGeneralizedTime(cacert.getNotBefore());
+                }
+                else {
+                    keepDate = new DERGeneralizedTime(new Date(getKeepExpiredCertsOnCrlDate()));
+                }
             } else {
                 // Copied from org.bouncycastle.asn1.x509.Time to get right format of GeneralizedTime (no fractional seconds)
                 SimpleDateFormat dateF = new SimpleDateFormat("yyyyMMddHHmmss");
@@ -2095,9 +2435,9 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 String d = dateF.format(new Date()) + "Z";
                 keepDate = new DERGeneralizedTime(d);
             }
-            crlgen.addExtension(ExpiredCertsOnCRL, false, keepDate);
+            crlgen.addExtension(expiredCertsOnCrl, false, keepDate);
             if (log.isDebugEnabled()) {
-                log.debug("ExpiredCertsOnCRL extension added to CRL. Keep date: " + keepDate.getTime());
+                log.debug("ExpiredCertsOnCrl extension added to CRL. Keep date: " + keepDate.getTime());
             }
         }
 
@@ -2145,9 +2485,13 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         if (isMsCaCompatible() && partitionCaCert != null) {
             alias = getSignKeyAliasFromSubjectKeyId(cryptoToken, CertTools.getSubjectKeyId(partitionCaCert));
         }
-        
+
         try {
-            final ContentSigner signer = new BufferingContentSigner(new JcaContentSignerBuilder(sigAlg).setProvider(cryptoToken.getSignProviderName()).build(cryptoToken.getPrivateKey(alias)), X509CAImpl.SIGN_BUFFER_SIZE);
+            String prov = cryptoToken.getSignProviderName();
+            if (BouncyCastleProvider.PROVIDER_NAME.equals(prov)) {
+                prov = CryptoProviderTools.getProviderNameFromAlg(sigAlg);
+            }
+            final ContentSigner signer = new BufferingContentSigner(new JcaContentSignerBuilder(sigAlg).setProvider(prov).build(cryptoToken.getPrivateKey(alias)), X509CAImpl.SIGN_BUFFER_SIZE);
             crl = crlgen.build(signer);
         } catch (OperatorCreationException e) {
             // Very fatal error
@@ -2200,7 +2544,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         try {
             for (String keyAlias : cryptoToken.getAliases()) {
                 String subjectKeyId = new String(Hex.encode(KeyTools.createSubjectKeyId(cryptoToken.getPublicKey(keyAlias)).getKeyIdentifier()));
-                if (StringUtils.equals(subjectKeyId, new String(Hex.encode(crlSubjectKeyIdentifier)))) {
+                if (Strings.CS.equals(subjectKeyId, new String(Hex.encode(crlSubjectKeyIdentifier)))) {
                     if (log.isDebugEnabled()) {
                         log.debug("Using key alias: '" + keyAlias + "' to sign CRL");
                     }
@@ -2212,7 +2556,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         }
         throw new IllegalStateException("No key matching Subject Key Id '" + new String(Hex.encode(crlSubjectKeyIdentifier)) + "' found.");
     }
-    
+
     /**
      * Generate a list of Distribution points.
      *
@@ -2265,7 +2609,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
             }
             if (data.get(CRLOVERLAPTIME) == null) {
                 // Default value 10 minutes
-                // This used to be setting of 10, as an Integer, but was refactored to a long (ms) in v18->19, 
+                // This used to be setting of 10, as an Integer, but was refactored to a long (ms) in v18->19,
                 // therefore we have to update this to reflect that as well. If's probably not hurting anyone here, it's too old, but right is right.
                 setCRLOverlapTime(10 * SimpleTime.MILLISECONDS_PER_MINUTE);
             }
@@ -2332,7 +2676,7 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
                 if (null != getAuthorityInformationAccess()) {
                     setCertificateAiaDefaultCaIssuerUri( getAuthorityInformationAccess());
                 } else {
-                    setCertificateAiaDefaultCaIssuerUri( new ArrayList<String>());
+                    setCertificateAiaDefaultCaIssuerUri( new ArrayList<>());
                 }
             }
             // v24 'serial number octet size' assign configured value (or default value if not configured)
@@ -2347,4 +2691,12 @@ public class X509CAImpl extends CABase implements Serializable, X509CA {
         return CA_TYPE;
     }
 
+
+
+
+
+
+
 }
+
+

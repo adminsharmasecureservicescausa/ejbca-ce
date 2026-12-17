@@ -17,12 +17,14 @@ import java.io.Serializable;
 import java.util.Date;
 import java.util.Map;
 
+import org.apache.commons.lang3.StringUtils;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.certificates.util.DNFieldExtractor;
-import org.cesecore.util.StringTools;
+
+import com.keyfactor.util.StringTools;
 
 /**
  * A class representing a web interface view of a user in the ra user database.
@@ -59,7 +61,7 @@ public class UserView implements Serializable, Comparable<UserView> {
         subjectdirattrs = new DNFieldExtractor(dirattrs, DNFieldExtractor.TYPE_SUBJECTDIRATTR);
         setCommonName();
 
-        cleartextpwd = userdata.getPassword() != null;
+        cleartextpwd = StringUtils.isNotBlank(userdata.getPassword());
     }
 
     public void setUsername(String user) {
@@ -166,14 +168,6 @@ public class UserView implements Serializable, Comparable<UserView> {
 
     public boolean getSendNotification() {
         return userdata.getSendNotification();
-    }
-
-    public void setPrintUserData(boolean printUserData) {
-        userdata.setPrintUserData(printUserData);
-    }
-
-    public boolean getPrintUserData() {
-        return userdata.getPrintUserData();
     }
 
     public void setEndEntityProfileId(int profileid) {

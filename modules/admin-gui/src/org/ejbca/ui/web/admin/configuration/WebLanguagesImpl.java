@@ -19,12 +19,14 @@ import java.io.InputStream;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.ServiceLoader;
 
-import javax.servlet.ServletContext;
+import jakarta.servlet.ServletContext;
 
 import org.apache.log4j.Logger;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.model.InternalEjbcaResources;
+import org.ejbca.core.model.ca.publisher.ICustomPublisher;
 import org.ejbca.ui.web.configuration.WebLanguage;
 import org.ejbca.ui.web.jsf.configuration.EjbcaWebBean;
 import org.ejbca.ui.web.jsf.configuration.WebLanguages;
@@ -32,8 +34,6 @@ import org.ejbca.ui.web.jsf.configuration.WebLanguages;
 /**
  * An class interpreting the language properties files. I contains one method getText that returns
  * the presented text in the users preferred language.
- *
- * @version $Id$
  */
 public class WebLanguagesImpl implements Serializable, WebLanguages {
     private static final long serialVersionUID = -2381623760140383128L;
@@ -46,38 +46,25 @@ public class WebLanguagesImpl implements Serializable, WebLanguages {
     private final int userspreferedlanguage;
     private final int userssecondarylanguage;
 
-    private String[] availablelanguages;
     private LanguageProperties[] languages = null;
     private List<WebLanguage> webLanguages;
 
-    /** 
+    /**
      * Constructor used to load static content. An instance must be declared with this constructor
      * before any WebLanguage object can be used.
-     * 
+     *
      * <p>Special constructor used by {@link EjbcaWebBean}.
      */
     private void init(final ServletContext servletContext, final GlobalConfiguration globalconfiguration) {
         if(languages == null){
-            // Get available languages.
-            availablelanguages=null;
-            final String availablelanguagesstring = globalconfiguration.getAvailableLanguagesAsString();
-            availablelanguages =  availablelanguagesstring.split(",");
-            for(int i=0; i < availablelanguages.length;i++){
-                availablelanguages[i] = availablelanguages[i].trim().toLowerCase();
-                if (availablelanguages[i].equalsIgnoreCase("se")) {  /* For compatibility with EJBCA 6.2.x and before */
-                    availablelanguages[i] = "sv";
-                }
-                if (availablelanguages[i].equalsIgnoreCase("ua")) {  /* For compatibility with EJBCA 6.2.x and before */
-                    availablelanguages[i] = "uk";
-                }
+            for(int i=0; i < AVAILABLE_LANGUAGES.length; i++){
+                AVAILABLE_LANGUAGES[i] = AVAILABLE_LANGUAGES[i].trim().toLowerCase();
             }
             // Load available languages
-            languages = new LanguageProperties[availablelanguages.length];
-            for(int i = 0; i < availablelanguages.length; i++){
+            languages = new LanguageProperties[AVAILABLE_LANGUAGES.length];
+            for(int i = 0; i < AVAILABLE_LANGUAGES.length; i++){
                 languages[i] = new LanguageProperties();
-                final String propsfile = "/" + globalconfiguration.getLanguagePath() + "/"
-                + globalconfiguration.getLanguageFilename() + "."
-                + availablelanguages[i] +".properties";
+                final String propsfile = "/languages/languagefile." + AVAILABLE_LANGUAGES[i] + ".properties";
 
                 InputStream is = null;
                 try {
@@ -102,14 +89,31 @@ public class WebLanguagesImpl implements Serializable, WebLanguages {
                     throw new IllegalStateException("Properties file " + propsfile + " could not be read.", e);
                 }
 
+                // Look if we have any custom publishers that include language files, and load those if there are any
+                final ServiceLoader<ICustomPublisher> serviceLoaderForCustomPublishers = ServiceLoader.load(ICustomPublisher.class);
+                for (final ICustomPublisher customPublisher : serviceLoaderForCustomPublishers) {
+                    final String languageFile = String.format("languages/languagefile.%s.properties", AVAILABLE_LANGUAGES[i]);
+                    if (customPublisher.getClass().getClassLoader().getResource(languageFile) == null) {
+                        // It is expected that custom publishers typically do not contain language files so don't log anything
+                        continue;
+                    }
+                    try (final InputStream inputStream = customPublisher.getClass().getClassLoader().getResourceAsStream(languageFile)) {
+                        log.info("Loading language file " + languageFile + " for the custom publisher '" +
+                            customPublisher.getClass().getName() + "'.");
+                        languages[i].load(inputStream);
+                    } catch (final IOException e) {
+                        throw new IllegalStateException("The language file " + languageFile + " for the custom publisher '" +
+                            customPublisher.getClass().getName() + "' could not be read.", e);
+                    }
+                }
             }
 
             webLanguages = new ArrayList<WebLanguage>();
 
-            for(int i = 0; i < availablelanguages.length; i++){
+            for(int i = 0; i < AVAILABLE_LANGUAGES.length; i++){
                 final String englishName = languages[i].getProperty("LANGUAGE_ENGLISHNAME");
                 final String nativeName = languages[i].getProperty("LANGUAGE_NATIVENAME");
-                final String abbreviation = availablelanguages[i];
+                final String abbreviation = AVAILABLE_LANGUAGES[i];
 
                 webLanguages.add(new WebLanguage(i, englishName, nativeName, abbreviation));
             }
@@ -146,10 +150,10 @@ public class WebLanguagesImpl implements Serializable, WebLanguages {
      */
     @Override
     public String[] getAvailableLanguages(){
-      return availablelanguages;
+      return AVAILABLE_LANGUAGES;
     }
 
-    /** 
+    /**
      * @return a list of available languages for EJBCA.
      */
     @Override

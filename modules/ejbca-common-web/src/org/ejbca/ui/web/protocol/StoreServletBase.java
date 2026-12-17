@@ -17,36 +17,38 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.io.Writer;
 import java.security.cert.X509Certificate;
+import java.util.HashSet;
+import java.util.Set;
 
-import javax.servlet.ServletConfig;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-
-import org.apache.commons.lang.ArrayUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
-import org.cesecore.certificates.ca.internal.CaCertificateCache;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.certificates.certificate.HashID;
+import org.cesecore.certificates.certificate.internal.CaCertificateCacheLocal;
 import org.ejbca.config.VAConfiguration;
-import org.ejbca.core.model.util.EjbLocalHelper;
 import org.ejbca.util.HTMLTools;
+
+import jakarta.ejb.EJB;
+import jakarta.servlet.ServletConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * Base class for servlets (CRL or Certificate) implementing rfc4378
  */
 public abstract class StoreServletBase extends HttpServlet {
 
-    private static final String SPACE = "|" + StringUtils.repeat("&nbsp;", 5);
+    protected static final String SPACE = "|" + StringUtils.repeat("&nbsp;", 5);
     
 	private static final long serialVersionUID = 1L;
 
 	private static final Logger log = Logger.getLogger(StoreServletBase.class);
-
-	protected CaCertificateCache certCache;
 	
+	@EJB
+	private CaCertificateCacheLocal caCertificateCache;
+	@EJB
 	private CertificateStoreSessionLocal certificateStoreSession;
 
 	/**
@@ -57,11 +59,6 @@ public abstract class StoreServletBase extends HttpServlet {
 	@Override
     public void init(ServletConfig config) throws ServletException {
 		super.init(config);
-		this.certCache = CaCertificateCache.INSTANCE;
-        // Since this servlet is referenced in ejbca-common-web module and that module is referenced 
-        // by cmpHttpProxy module, to make cmpHttpProxy module deploy-able in JEE servers we initialize 
-        // the certificateStoreSession bean here instead of using the EJB annotation.
-        certificateStoreSession = new EjbLocalHelper().getCertificateStoreSession();
 	}
 
 	/**
@@ -153,7 +150,7 @@ public abstract class StoreServletBase extends HttpServlet {
 				return;
 			}
 		}
-		printInfo(req, resp);
+		printInfo(resp);
 	}
 
 	private boolean alias(HttpServletRequest req, HttpServletResponse resp) throws IOException {
@@ -205,7 +202,7 @@ public abstract class StoreServletBase extends HttpServlet {
 	private boolean performReload(HttpServletRequest req, HttpServletResponse resp) {
 		// We have a command to force reloading of the certificate cache that can only be run from localhost
         // http://localhost:8080/ejbca/publicweb/crls/search.cgi?reloadcache=true
-		final boolean doReload = StringUtils.equals(req.getParameter("reloadcache"), "true");
+		final boolean doReload = Strings.CS.equals(req.getParameter("reloadcache"), "true");
 		if ( !doReload ) {
 			return false;
 		}
@@ -233,7 +230,7 @@ public abstract class StoreServletBase extends HttpServlet {
 	private boolean checkIfAutorizedIP(HttpServletRequest req, HttpServletResponse resp) throws IOException {
 		final String remote = req.getRemoteAddr();
 		// localhost in either ipv4 and ipv6
-		if ( StringUtils.equals(remote, "127.0.0.1") || StringUtils.equals(remote, "0:0:0:0:0:0:0:1") ) {
+		if ( Strings.CS.equals(remote, "127.0.0.1") || Strings.CS.equals(remote, "0:0:0:0:0:0:0:1") ) {
 			return true;
 		}
 		log.info("Got reloadcache command from unauthorized ip: "+remote);
@@ -241,35 +238,16 @@ public abstract class StoreServletBase extends HttpServlet {
 		return false;
 	}
 	
-	private void printInfo(X509Certificate[] certs, String indent, PrintWriter pw, String url) {
-        
-	    for (X509Certificate cert : certs) {
-            // Escape the URL as it might be unsafe
-            printInfo(cert, indent, pw, HTMLTools.htmlescape(url));
-            
-            pw.println();
-            
-            final X509Certificate[] issuedCerts = this.certCache.findLatestByIssuerDN(HashID.getFromSubjectDN(cert));
-            
-            if (ArrayUtils.isEmpty(issuedCerts)) {
-                continue;
-            }
-            printInfo(issuedCerts, SPACE + indent, pw, url);
-        }
-	}
+
 
     /**
-     * Print info and download URL of a certificate or CRL.
-     * <p>
-     *     The implementation has to escape characters of URL to be HTML safe.
-     * </p>
+     * Print info and download URL of a certificate or CRL. A relative URL with only a query string is used.
      *
      * @param cert certificate
      * @param indent indentation
      * @param pw PrintWriter
-     * @param url The URL in the escaped form for HTML
      */
-	public abstract void printInfo(X509Certificate cert, String indent, PrintWriter pw, String url);
+	public abstract void printInfo(X509Certificate cert, String indent, PrintWriter pw);
 
 	/**
 	 * @return the title of the page
@@ -306,10 +284,12 @@ public abstract class StoreServletBase extends HttpServlet {
 		writer.flush();
 	}
 
-	private void printInfo(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+	private void printInfo(final HttpServletResponse resp) throws IOException {
 		final StringWriter sw = new StringWriter();
 		final PrintWriter pw = new HtmlPrintWriter(sw);
-		printInfo(this.certCache.getRootCertificates(), "", pw, req.getRequestURL().toString());
+		Set<String> consideredSubjectDns = new HashSet<>();
+		printInfo(this.caCertificateCache.getRootCertificates(), "", pw, consideredSubjectDns);
+		printInfo(this.caCertificateCache.getAllCaCertificates(), "", pw, consideredSubjectDns);
 		pw.flush();
 		pw.close();
 		sw.flush();
@@ -333,4 +313,6 @@ public abstract class StoreServletBase extends HttpServlet {
 			println();
 		}
 	}
+	
+	protected abstract void printInfo(X509Certificate[] certs, String indent, PrintWriter pw, Set<String> consideredSubjectDns);
 }

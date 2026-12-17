@@ -12,13 +12,14 @@
  *************************************************************************/
 package org.ejbca.core.ejb.ca.publisher;
 
-import javax.ejb.Remote;
+import jakarta.ejb.Remote;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.ejbca.core.model.ca.publisher.BasePublisher;
 import org.ejbca.core.model.ca.publisher.PublisherConnectionException;
 import org.ejbca.core.model.ca.publisher.PublisherDoesntExistsException;
+import org.ejbca.core.model.ca.publisher.PublisherException;
 import org.ejbca.core.model.ca.publisher.PublisherExistsException;
 
 import java.util.Map;
@@ -54,9 +55,10 @@ public interface PublisherProxySessionRemote {
     
     /**
      * Returns a publisher id, given it's publishers name
+     *
      * @return the id or 0 if the publisher cannot be found.
      */
-    int getPublisherId(String name);
+    Integer getPublisherId(String name);
 
     /**
      * Returns a publishers name given its id.
@@ -83,8 +85,15 @@ public interface PublisherProxySessionRemote {
      * @throws PublisherExistsException if publisher already exists.
      * @throws AuthorizationDeniedException 
      */
-    void renamePublisher(AuthenticationToken admin, String oldname, String newname) throws PublisherExistsException, AuthorizationDeniedException;
-    
+    void renamePublisher(AuthenticationToken admin, String oldname, String newname) throws PublisherExistsException, AuthorizationDeniedException, PublisherDoesntExistsException;
+
+    /**
+     * Validates the input parameters for a publisher.
+     * @param publisherId The ID of the publisher
+     * @throws PublisherException If the validation fails.
+     */
+    void validateInput(int publisherId) throws PublisherException;
+
     /**
      * Test the connection to of a publisher
      * 
@@ -100,12 +109,5 @@ public interface PublisherProxySessionRemote {
      * next time we try to access it.
      */
     void flushPublisherCache();
-
-    /** Change a Publisher without affecting the cache */
-    void internalChangePublisherNoFlushCache(String name, BasePublisher publisher)
-            throws AuthorizationDeniedException; 
-    
-    int adhocUpgradeTo6_3_1_1();
-    
 
 }

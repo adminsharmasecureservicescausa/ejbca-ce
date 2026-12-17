@@ -12,12 +12,15 @@
  *************************************************************************/
 package org.cesecore.certificate.ca.its;
 
+import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SignatureException;
 import java.util.Date;
 
 import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.its.ITSCertificate;
+import org.bouncycastle.its.operator.ITSContentSigner;
+
 import org.bouncycastle.oer.its.ieee1609dot2.CertificateId;
 import org.bouncycastle.oer.its.ieee1609dot2.basetypes.PublicVerificationKey;
 import org.bouncycastle.oer.its.ieee1609dot2.ToBeSignedCertificate.Builder;
@@ -35,8 +38,9 @@ import org.cesecore.certificates.certificate.certextensions.CertificateExtension
 import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
+
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 public interface ECA extends CA {
     
@@ -120,4 +124,6 @@ public interface ECA extends CA {
     void setCertificateHash(String hexString);
 
     String getCertificateHash();
+    
+    ITSContentSigner getITSContentSigner(PrivateKey privateKey, ITSCertificate signerCert) throws IllegalKeyException;
 }

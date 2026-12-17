@@ -13,25 +13,37 @@
  *                                                                       *
  *************************************************************************/
 
- version: $Id$
+
  -->
-<web-app version="3.1" id="ra-gui"
+<web-app version="6.0" id="ra-gui"
     metadata-complete="false"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" 
-    xmlns="http://xmlns.jcp.org/xml/ns/javaee"
-    xsi:schemaLocation="http://xmlns.jcp.org/xml/ns/javaee
-                        http://xmlns.jcp.org/xml/ns/javaee/web-app_3_1.xsd">
+    xmlns="https://jakarta.ee/xml/ns/jakartaee"
+    xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee
+        https://jakarta.ee/xml/ns/jakartaee/web-app_6_0.xsd">
 
     <description><![CDATA[EJBCA RA GUI]]></description>
 
+    <distributable />
+    
     <!-- Set to "Development" for debugging.
-        "Production" also implies javax.faces.FACELETS_REFRESH_PERIOD=-1 which means pages are never recompiled.
+        "Production" also implies jakarta.faces.FACELETS_REFRESH_PERIOD=-1 which means pages are never recompiled.
         TODO: Set automatically when ejbca.productionmode=false
     -->
     <context-param>
-        <param-name>javax.faces.PROJECT_STAGE</param-name>
+        <param-name>jakarta.faces.PROJECT_STAGE</param-name>
         <param-value>Production</param-value>
     </context-param>
+
+    <filter>
+        <filter-name>RequestIdFilter</filter-name>
+        <filter-class>org.ejbca.util.RequestIdFilter</filter-class>
+    </filter>
+
+    <filter-mapping>
+        <filter-name>RequestIdFilter</filter-name>
+        <url-pattern>/*</url-pattern>
+    </filter-mapping>
 
     <filter> 
         <filter-name>ServiceControlFilter</filter-name>
@@ -45,27 +57,6 @@
     <filter-mapping>
         <filter-name>ServiceControlFilter</filter-name>
         <url-pattern>/*</url-pattern>
-    </filter-mapping>
-
-
-    <!-- Tomahawk filter for file uploads. Should be replaced by h:inputFile pattern when we can use JSF2.2. -->
-    <filter>
-        <filter-name>extensionsFilter</filter-name>
-        <filter-class>org.apache.myfaces.webapp.filter.ExtensionsFilter</filter-class>
-        <init-param>
-            <description>Maximum size of uploads</description>
-            <param-name>uploadMaxFileSize</param-name>
-            <param-value>101k</param-value>
-        </init-param>
-        <init-param>
-            <description>Maximum size of uploads before using disk</description>
-            <param-name>uploadThresholdSize</param-name>
-            <param-value>100k</param-value>
-        </init-param>
-    </filter>
-    <filter-mapping>
-        <filter-name>extensionsFilter</filter-name>
-        <url-pattern>*.xhtml</url-pattern>
     </filter-mapping>
 
     <filter>
@@ -93,8 +84,14 @@
     
     <servlet>
         <servlet-name>Faces Servlet</servlet-name>
-        <servlet-class>javax.faces.webapp.FacesServlet</servlet-class>
+        <servlet-class>jakarta.faces.webapp.FacesServlet</servlet-class>
         <load-on-startup>1</load-on-startup>
+        <multipart-config>
+            <!-- Upload file size limit. 52428800 = 50 MB -->
+            <max-file-size>52428800</max-file-size>
+            <max-request-size>52428800</max-request-size>
+            <file-size-threshold>1048576</file-size-threshold>
+        </multipart-config>
     </servlet>
     <servlet-mapping>
         <servlet-name>Faces Servlet</servlet-name>

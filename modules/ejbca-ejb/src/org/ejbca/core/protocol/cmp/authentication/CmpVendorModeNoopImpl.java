@@ -17,28 +17,17 @@ import java.security.cert.X509Certificate;
 import java.util.List;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
-import org.cesecore.certificates.ca.CAInfo;
-import org.cesecore.certificates.ca.CaSession;
-import org.ejbca.config.CmpConfiguration;
+import org.cesecore.certificates.ca.X509CAInfo;
 
 /**
  * NoOperation implementation of CMP Vendor mode
- * 
- * @version $Id$
+ *
  *
  */
 public class CmpVendorModeNoopImpl implements CmpVendorMode {
 
     @Override
-    public void setCaSession(final CaSession caSession) {
-    }
-
-    @Override
-    public void setCmpConfiguration(final CmpConfiguration cmpConfiguration) {
-    }
-
-    @Override
-    public CAInfo isExtraCertIssuedByVendorCA(final AuthenticationToken admin, final String confAlias, final List<X509Certificate> extraCerts) {
+    public X509CAInfo isExtraCertIssuedByVendorCA(final AuthenticationToken admin, final String confAlias, final List<X509Certificate> extraCerts) {
         return null;
     }
     

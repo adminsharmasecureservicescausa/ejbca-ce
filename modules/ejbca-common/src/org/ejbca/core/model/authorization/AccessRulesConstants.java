@@ -16,7 +16,7 @@ package org.ejbca.core.model.authorization;
 import org.cesecore.authorization.control.StandardRules;
 
 /**
- * @version $Id$
+ *
  */
 public abstract class AccessRulesConstants {
 
@@ -39,20 +39,22 @@ public abstract class AccessRulesConstants {
     public static final String ENDENTITYPROFILEPREFIX                     = "/endentityprofilesrules/";
     
     // Name of end entity profile prefix directory in authorization module.
+    @Deprecated(since = "9.3")
     public static final String USERDATASOURCEBASE                         = "/userdatasourcesrules";
+    @Deprecated(since = "9.3")
     public static final String USERDATASOURCEPREFIX                       = "/userdatasourcesrules/";
-    
+    @Deprecated(since = "9.3")
     public static final String UDS_FETCH_RIGHTS                           = "/fetch_userdata";
+    @Deprecated(since = "9.3")
     public static final String UDS_REMOVE_RIGHTS                          = "/remove_userdata";
-    
-    // Endings used in profile authorization.
-    public static final String[]  USERDATASOURCE_ENDINGS = {UDS_FETCH_RIGHTS,UDS_REMOVE_RIGHTS};
 
     // CA access rules are managed in CESecore, see StandardRules
 
     public static final String ROLE_ADMINISTRATOR                         = "/administrator";
     public static final String REGULAR_ACTIVATECA                         = StandardRules.CAFUNCTIONALITY.resource()+"/activate_ca";
-    public static final String REGULAR_VIEWCERTIFICATE                    = StandardRules.CAFUNCTIONALITY.resource()+"/view_certificate";    
+    public static final String REGULAR_VIEWCERTIFICATE                    = StandardRules.CAFUNCTIONALITY.resource()+"/view_certificate";
+    public static final String REGULAR_USEAPPROVALREQUESTID               = StandardRules.CAFUNCTIONALITY.resource()+"/use_approval_request_id";
+    public static final String REGULAR_USEUSERNAME                        = StandardRules.CAFUNCTIONALITY.resource()+"/use_username";
     public static final String REGULAR_APPROVECAACTION                    = StandardRules.CAFUNCTIONALITY.resource()+"/approve_caaction";
     public static final String REGULAR_CREATECRL                          = StandardRules.CREATECRL.resource();    
     public static final String REGULAR_CREATECERTIFICATE                  = StandardRules.CREATECERT.resource();
@@ -64,7 +66,10 @@ public abstract class AccessRulesConstants {
     public static final String REGULAR_RAFUNCTIONALITY                    = "/ra_functionality";
     public static final String REGULAR_EDITENDENTITYPROFILES              = REGULAR_RAFUNCTIONALITY+"/edit_end_entity_profiles";
     public static final String REGULAR_VIEWENDENTITYPROFILES              = REGULAR_RAFUNCTIONALITY+"/view_end_entity_profiles";
+    
+    @Deprecated(since = "9.3")
     public static final String REGULAR_EDITUSERDATASOURCES                = REGULAR_RAFUNCTIONALITY + "/edit_user_data_sources";
+    
     public static final String REGULAR_APPROVEENDENTITY                   = REGULAR_RAFUNCTIONALITY + APPROVE_END_ENTITY;
     // REGULAR_REVOKEENDENTITY is used when revoking the certificate of a user
     public static final String REGULAR_REVOKEENDENTITY                    = REGULAR_RAFUNCTIONALITY+REVOKE_END_ENTITY;    
@@ -101,10 +106,13 @@ public abstract class AccessRulesConstants {
     public static final String SERVICES_BASE                              = "/services";
     public static final String SERVICES_EDIT                              = SERVICES_BASE+"/edit";
     public static final String SERVICES_VIEW                              = SERVICES_BASE+"/view";
-    
+    public static final String SERVICES_DB_MAINTENANCE                    = SERVICES_BASE+"/database_maintenance";
+
     // Standard Regular Access Rules
     public static final String[] STANDARDREGULARACCESSRULES = {StandardRules.CAFUNCTIONALITY.resource(), 
                                                            REGULAR_ACTIVATECA,
+                                                           StandardRules.CAADD.resource(),
+                                                           StandardRules.CAREMOVE.resource(),
                                                            StandardRules.CAEDIT.resource(),
                                                            StandardRules.CARENEW.resource(),
                                                            StandardRules.CAVIEW.resource(),
@@ -115,6 +123,8 @@ public abstract class AccessRulesConstants {
                                                            StandardRules.APPROVALPROFILEEDIT.resource(),
                                                            StandardRules.APPROVALPROFILEVIEW.resource(),
                                                            REGULAR_CREATECERTIFICATE,
+                                                           REGULAR_USEAPPROVALREQUESTID,
+                                                           REGULAR_USEUSERNAME,
                                                            REGULAR_EDITPUBLISHER,
                                                            REGULAR_VIEWPUBLISHER,
                                                            REGULAR_EDITVALIDATOR,
@@ -124,7 +134,6 @@ public abstract class AccessRulesConstants {
                                                            REGULAR_RAFUNCTIONALITY, 
                                                            REGULAR_EDITENDENTITYPROFILES,
                                                            REGULAR_VIEWENDENTITYPROFILES,
-                                                           REGULAR_EDITUSERDATASOURCES,                                                           
                                                            REGULAR_VIEWENDENTITY,
                                                            REGULAR_CREATEENDENTITY, 
                                                            REGULAR_EDITENDENTITY, 
@@ -133,9 +142,11 @@ public abstract class AccessRulesConstants {
                                                            REGULAR_VIEWENDENTITYHISTORY,
                                                            REGULAR_APPROVEENDENTITY,
                                                            REGULAR_VIEWAPPROVALS,
+                                                           REGULAR_KEYRECOVERY,
                                                            StandardRules.SYSTEMFUNCTIONALITY.resource(),
                                                            SERVICES_EDIT,
                                                            SERVICES_VIEW,
+                                                           SERVICES_DB_MAINTENANCE,
                                                            StandardRules.EDITROLES.resource(),
                                                            StandardRules.VIEWROLES.resource(),
                                                            StandardRules.SYSTEMCONFIGURATION_EDIT.resource(),

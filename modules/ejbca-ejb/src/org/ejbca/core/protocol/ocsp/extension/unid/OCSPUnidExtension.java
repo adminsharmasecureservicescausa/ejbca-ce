@@ -34,10 +34,13 @@ import org.cesecore.certificates.ocsp.extension.OCSPExtension;
 import org.cesecore.certificates.ocsp.extension.OCSPExtensionType;
 import org.cesecore.keybind.InternalKeyBinding;
 import org.cesecore.keybind.InternalKeyBindingTrustEntry;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.ejb.unidfnr.UnidfnrSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.model.util.EjbLocalHelper;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
 
 /** ASN.1 OCSP extension used to map a UNID to a Fnr, OID for this extension is 2.16.578.1.16.3.2
  * 
@@ -97,7 +100,9 @@ public class OCSPUnidExtension implements OCSPExtension {
         }
         
         // The Unid is in the DN component serialNumber
-        serialNumber = CertTools.getPartFromDN(cert.getSubjectDN().getName(), "SN");
+        serialNumber = DnComponents.getPartFromDN(cert.getSubjectX500Principal().getName(), "SN") != null
+                ? DnComponents.getPartFromDN(cert.getSubjectX500Principal().getName(), "SN")
+                : DnComponents.getPartFromDN(cert.getSubjectX500Principal().getName(), "SERIALNUMBER");
         if (serialNumber != null) {
             if (log.isDebugEnabled()) {
                 log.debug("Found serialNumber: " + serialNumber);
@@ -111,7 +116,8 @@ public class OCSPUnidExtension implements OCSPExtension {
             }
             fnr = unidfnrSession.fetchUnidFnrData(serialNumber);
         } else {
-            String errMsg = intres.getLocalizedMessage("ocsp.errorunidnosnindn", cert.getSubjectDN().getName());
+            String errMsg = intres.getLocalizedMessage("ocsp.errorunidnosnindn",
+                    LogRedactionUtils.getSubjectDnLogSafe(cert.getSubjectX500Principal().getName()));
             log.error(errMsg);
             errCode = UnidFnrOCSPExtensionCode.ERROR_NO_SERIAL_IN_DN.getValue();
             return null;

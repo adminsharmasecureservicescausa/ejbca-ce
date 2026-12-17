@@ -17,13 +17,15 @@ import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.DataInputStream;
 import java.io.EOFException;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.StreamCorruptedException;
 import java.math.BigInteger;
-import java.security.cert.Certificate;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -33,9 +35,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.bouncycastle.cert.ocsp.OCSPRespBuilder;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
-import org.cesecore.util.FileTools;
 import org.cesecore.util.LookAheadObjectInputStream;
 import org.ejbca.core.protocol.ocsp.OCSPUnidClient;
 import org.ejbca.core.protocol.ocsp.extension.unid.OCSPUnidResponse;
@@ -44,12 +43,22 @@ import org.ejbca.util.PerformanceTest.Command;
 import org.ejbca.util.PerformanceTest.CommandFactory;
 import org.ejbca.util.PerformanceTest.NrOfThreadsAndNrOfTests;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.FileTools;
+
 /**
  * Used to stress test the OCSP interface
  *
  * @version $Id$
  */
 public class Ocsp extends ClientToolBox {
+
+    private static final String NONCE_LENGTH_ENV_VAR = "CLIENTTOOLBOX_OCSP_NONCE_LENGTH";
+    /** Recommended minimum length per RFC-9654 */
+    private static final int DEFAULT_NONCE_LENGTH = 32;
+    private int nonceLength;
+
     private class StressTest {
         final PerformanceTest performanceTest;
         final String ocspurl;
@@ -65,6 +74,7 @@ public class Ocsp extends ClientToolBox {
                 super();
             }
 
+            @Override
             public Command[] getCommands() throws Exception {
                 return new Command[] { new Lookup() };
             }
@@ -141,12 +151,13 @@ public class Ocsp extends ClientToolBox {
 
             Lookup() throws Exception {
                 this.client = OCSPUnidClient.getOCSPUnidClient(StressTest.this.keyStoreFileName, StressTest.this.keyStorePassword,
-                        StressTest.this.ocspurl, StressTest.this.keyStoreFileName != null, StressTest.this.getFnr);
+                        StressTest.this.ocspurl, Ocsp.this.nonceLength, StressTest.this.keyStoreFileName != null, StressTest.this.getFnr);
             }
 
+            @Override
             public boolean doIt() throws Exception {
                 final BigInteger currentSerialNumber = StressTest.this.serialNrs.getRandom();
-                final OCSPUnidResponse response = this.client.lookup(currentSerialNumber, StressTest.this.cacert, StressTest.this.useGet);
+                final OCSPUnidResponse response = this.client.lookupWithSerialNumbers(List.of(currentSerialNumber), StressTest.this.cacert, StressTest.this.useGet);
                 if (response.getErrorCode() != OCSPUnidResponse.ERROR_NO_ERROR) {
                     StressTest.this.performanceTest.getLog().error(
                             "Error querying OCSP server for " + currentSerialNumber + " . Error code is: " + response.getErrorCode());
@@ -160,6 +171,7 @@ public class Ocsp extends ClientToolBox {
                 return true;
             }
 
+            @Override
             public String getJobTimeDescription() {
                 return "OCSP lookup";
             }
@@ -170,7 +182,7 @@ public class Ocsp extends ClientToolBox {
                 System.out
                         .println("Usage: OCSP stress <OCSP URL> <Certificate serial number file> <ca cert file> <number of threads> <wait time between requests> [<POST | GET | FNR | FNRGET | FNRPOST>] [<request signing keystore file>] [<request signing password>]");
                 System.out
-                        .println("Certificate serial number file is creates using the WS stress command: ./ejbcawsracli.sh stress... or could also be a text file with one serial number on each row. Start with '0x' if hex.");
+                        .println("Certificate serial number file is the \"result.ser\" created using the WS stress command: ./ejbcaClientToolBox.sh EjbcaWsRaCli stress... or could also be a text file with one serial number on each row. Start with '0x' if hex.");
                 System.out.println("If the directory \"./" + OCSPUnidClient.requestDirectory
                         + "\" exists then a file for each request will be stored in this directory.");
                 System.out.println();
@@ -216,6 +228,23 @@ public class Ocsp extends ClientToolBox {
         return CertTools.getCertfromByteArray(bytes, X509Certificate.class);
     }
 
+    static List<X509Certificate> getCertsFromPemFiles(String folderName) throws CertificateException, IOException {
+        List<X509Certificate> certs = new ArrayList<>();
+        File folder = new File(folderName);
+
+        if (folder.exists() && folder.isDirectory()) {
+            File[] files = folder.listFiles();
+
+            if (files != null) {
+                for (File file: files) {
+                    certs.add(getCertFromPemFile(file.getAbsolutePath()));
+                }
+            }
+        }
+
+        return certs;
+    }
+
     /* (non-Javadoc)
      * @see org.ejbca.ui.cli.ClientToolBox#execute(java.lang.String[])
      */
@@ -223,7 +252,7 @@ public class Ocsp extends ClientToolBox {
     protected void execute(String[] args) {
         try {
             CryptoProviderTools.installBCProvider();
-
+            initializeNonceLength();
             final String ksfilename;
             final String kspwd;
             final String ocspUrlFromCLI;
@@ -244,6 +273,15 @@ public class Ocsp extends ClientToolBox {
                 if (args.length == 7) {
                     useGet = "GET".equalsIgnoreCase(args[6]);
                 }
+            } else if (args.length >= 5) {
+                ksfilename = null;
+                kspwd = null;
+                ocspUrlFromCLI = args[2].equals("null") ? null : args[2];
+                certfilename = args[3];
+                cacertfilename = args[4];
+                if (args.length == 6) {
+                    useGet = "GET".equalsIgnoreCase(args[5]);
+                }
             } else if (args.length >= 4) {
                 ksfilename = null;
                 kspwd = null;
@@ -254,12 +292,12 @@ public class Ocsp extends ClientToolBox {
                     useGet = "GET".equalsIgnoreCase(args[4]);
                 }
             } else {
-                System.out
-                        .println("Usage 1: OCSP <KeyStoreFilename> <KeyStorePassword> <OCSPUrl | null> <CertificateFileName | HexEncodedCertificateSerialNumber> <CA-CertificateFileName>  [<POST | GET>]");
-                System.out
-                        .println("Usage 2: OCSP <OCSPUrl | null> <CertificateFileName | HexEncodedCertificateSerialNumber> <CA-CertificateFileName> [<POST | GET>]");
+                System.out.println("Usage 1: OCSP <KeyStoreFilename> <KeyStorePassword> <OCSPUrl | null> <CertificateFileName | HexEncodedCertificateSerialNumber> <CA-CertificateFileName>  [<POST | GET>]");
+                System.out.println("Usage 2: OCSP multiple <OCSPUrl | null> <CertificateFileName | HexEncodedCertificateSerialNumber> <CA-CertificateFileName> [<POST | GET>]");
+                System.out.println("Usage 2: OCSP <OCSPUrl | null> <CertificateFileName | HexEncodedCertificateSerialNumber> <CA-CertificateFileName> [<POST | GET>]");
                 System.out.println("Usage 3: OCSP stress ...");
-                System.out.println("Keystore should be a PKCS12. GET requests will not use a nonce.");
+                System.out.println("Keystore should be a PKCS12. Only POST requests use a nonce, by default 32 bytes.");
+                System.out.println("Nonce length is overrideable by environment variable "+ NONCE_LENGTH_ENV_VAR +"");
                 System.out
                         .println("OCSPUrl is like: http://127.0.0.1:8080/ejbca/publicweb/status/ocsp or https://127.0.0.1:8443/ejbca/publicweb/status/ocsp");
                 System.out.println("OCSP response status is: GOOD=" + OCSPUnidResponse.OCSP_GOOD + ", REVOKED=" + OCSPUnidResponse.OCSP_REVOKED
@@ -276,30 +314,50 @@ public class Ocsp extends ClientToolBox {
                 try {
                     serial = new BigInteger(certfilename, 16);
                     if (ocspUrlFromCLI == null) {
-                        System.out.println("OCSP URL is reqired if a serial number is used.");
+                        System.out.println("OCSP URL is required if a serial number is used.");
                         System.exit(-1); // NOPMD, it's not a JEE app
                     }
                     final OCSPUnidClient client = OCSPUnidClient
-                            .getOCSPUnidClient(ksfilename, kspwd, ocspUrlFromCLI, signRequest, ksfilename != null);
-                    response = client.lookup(new BigInteger(certfilename, 16), getCertFromPemFile(cacertfilename), useGet);
+                            .getOCSPUnidClient(ksfilename, kspwd, ocspUrlFromCLI, nonceLength, signRequest, ksfilename != null);
+                    response = client.lookupWithSerialNumbers(List.of(new BigInteger(certfilename, 16)), getCertFromPemFile(cacertfilename), useGet);
                 } catch (NumberFormatException e) {
                     // Not a hex serial number
                     System.out.println("The input that looked like a serial number was not one, try to read it as a file.");
                 }
             }
             if (serial == null) {
-                // It's not a certificate serial number, so treat it as a filename
-                final Certificate userCert = getCertFromPemFile(certfilename);
-                String ocspUrl = ocspUrlFromCLI;
-                if (ocspUrl == null) {
-                    ocspUrl = CertTools.getAuthorityInformationAccessOcspUrl(userCert);
+
+                if (Files.isDirectory(Path.of(certfilename))) {
+                    // It's not a certificate serial number, so treat it as a filename
+                    String ocspUrl = ocspUrlFromCLI;
+                    final List<X509Certificate> userCerts = getCertsFromPemFiles(certfilename);
+
                     if (ocspUrl == null) {
-                        System.out.println("OCSP URL is required since none was found in the certificate.");
-                        System.exit(-1); // NOPMD, it's not a JEE app
+                        ocspUrl = CertTools.getAuthorityInformationAccessOcspUrl(userCerts.get(0));
+                        if (ocspUrl == null) {
+                            System.out.println("OCSP URL is required since none was found in the certificate.");
+                            System.exit(-1); // NOPMD, it's not a JEE app
+                        }
                     }
+                    final OCSPUnidClient client = OCSPUnidClient.getOCSPUnidClient(ksfilename, kspwd, ocspUrl, nonceLength, signRequest, true);
+                    response = client.lookupWithCertificates(userCerts, getCertFromPemFile(cacertfilename), useGet);
+
+                } else {
+                    // It's not a certificate serial number, so treat it as a filename
+                    String ocspUrl = ocspUrlFromCLI;
+                    final X509Certificate userCert = getCertFromPemFile(certfilename);
+                    if (ocspUrl == null) {
+                        ocspUrl = CertTools.getAuthorityInformationAccessOcspUrl(userCert);
+                        if (ocspUrl == null) {
+                            System.out.println("OCSP URL is required since none was found in the certificate.");
+                            System.exit(-1); // NOPMD, it's not a JEE app
+                        }
+                    }
+                    final OCSPUnidClient client = OCSPUnidClient.getOCSPUnidClient(ksfilename, kspwd, ocspUrl, nonceLength, signRequest, true);
+                    response = client.lookupWithCertificates(List.of(userCert), getCertFromPemFile(cacertfilename), useGet);
                 }
-                final OCSPUnidClient client = OCSPUnidClient.getOCSPUnidClient(ksfilename, kspwd, ocspUrl, signRequest, true);
-                response = client.lookup(userCert, getCertFromPemFile(cacertfilename), useGet);
+
+
             }
             if (response.getErrorCode() != OCSPUnidResponse.ERROR_NO_ERROR) {
                 System.out.println("Error querying OCSP server.");
@@ -355,11 +413,20 @@ public class Ocsp extends ClientToolBox {
         }
     }
 
+    private void initializeNonceLength() {
+        final String envVar = System.getenv(NONCE_LENGTH_ENV_VAR);
+        if (envVar != null) {
+            nonceLength = Integer.parseInt(envVar);
+        } else {
+            nonceLength = DEFAULT_NONCE_LENGTH;
+        }
+    }
+
     /**
      * @param args command line arguments
      */
     public static void main(String[] args) {
-        final List<String> lArgs = new ArrayList<String>();
+        final List<String> lArgs = new ArrayList<>();
         lArgs.add("dummy");
         for (int i = 0; i < args.length; i++) { // remove first argument
             lArgs.add(args[i]);

@@ -38,8 +38,9 @@ import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
+import org.bouncycastle.asn1.ASN1BitString;
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1EncodableVector;
 import org.bouncycastle.asn1.ASN1Encoding;
@@ -80,33 +81,60 @@ import org.bouncycastle.asn1.crmf.CertTemplate;
 import org.bouncycastle.asn1.crmf.POPOPrivKey;
 import org.bouncycastle.asn1.crmf.POPOSigningKey;
 import org.bouncycastle.asn1.crmf.ProofOfPossession;
+import org.bouncycastle.asn1.pkcs.PBKDF2Params;
+import org.bouncycastle.asn1.pkcs.PBMAC1Params;
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
+import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.ExtensionsGenerator;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.ReasonFlags;
+import org.bouncycastle.cert.cmp.CMPException;
+import org.bouncycastle.cert.cmp.GeneralPKIMessage;
+import org.bouncycastle.cert.cmp.ProtectedPKIMessage;
+import org.bouncycastle.cms.CMSSignedGenerator;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.operator.ContentVerifierProvider;
+import org.bouncycastle.operator.DefaultSignatureAlgorithmIdentifierFinder;
+import org.bouncycastle.operator.MacCalculator;
+import org.bouncycastle.operator.OperatorCreationException;
+import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
+import org.bouncycastle.pkcs.jcajce.JcePBMac1CalculatorBuilder;
 import org.bouncycastle.util.encoders.Hex;
 import org.cesecore.certificates.certificate.request.FailInfo;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.util.Base64;
-import org.cesecore.util.StringTools;
+import org.cesecore.config.CesecoreConfiguration;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.model.InternalEjbcaResources;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.crypto.algorithm.SignatureParameter;
 
 /**
  * Helper class to create different standard parts of CMP messages
- * 
- * @version $Id$
+ *
  */
 public class CmpMessageHelper {
+
     private static Logger LOG = Logger.getLogger(CmpMessageHelper.class);
     private static final InternalEjbcaResources INTRES = InternalEjbcaResources.getInstance();
-    private static final SecureRandom secureRandom = new SecureRandom();
+    private static final SecureRandom secureRandom = RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm());
 
     private static final String CMP_ERRORGENERAL = "cmp.errorgeneral";
     public static final int MAX_LEVEL_OF_NESTING = 15;
+
+    // Default values for passwordBasedMac message protection
+    public static final int DEFAULT_PASSWORD_BASED_MAC_ITERATION_COUNT = 1024;
+
+    // Default values for PBMAC1 message protection, from https://github.com/siemens/LightweightCmpRa/tree/main/doc/config
+    public static final int DEFAULT_PBMAC1_ITERATION_COUNT = 10000;
+    public static final int DEFAULT_PBMAC1_DERIVED_KEY_LENGTH = 4096;
 
     /** Array that converts our error codes from FailInfo to CMP BITString error codes. FailInfo use plain integer codes, which are
      * the same as positions in the CMP bit string
@@ -123,7 +151,7 @@ public class CmpMessageHelper {
     /** Returns the PKIFailureInfo that is the correct format for CMP, i.e. a DERBitString as specified in PKIFailureInfo.
      * @see org.bouncycastle.asn1.cmp.PKIFailureInfo
      * @see org.cesecore.certificates.certificate.request.FailInfo
-     * 
+     *
      * @param failInfo
      * @return PKIFailureInfo for use in CMP error messages
      */
@@ -147,8 +175,28 @@ public class CmpMessageHelper {
         return pkiHeader;
     }
 
-    public static byte[] signPKIMessage(PKIMessage pkiMessage, Collection<Certificate> signCertChain, PrivateKey signKey, String digestAlg, 
-    		String provider) throws InvalidKeyException, NoSuchProviderException, NoSuchAlgorithmException, SecurityException, SignatureException,
+    /**
+     * Creates signature protection on a CMP message based on lots of parameters
+     *
+     * @param pkiMessage       the CMP message to sign
+     * @param signCertChain    the signer certificate chain to be included as extraCerts in the CMP (response) message
+     * @param signKey          the key to sign message with
+     * @param signAlg          the default signature algorithm used with signKey
+     * @param requestDigestAlg if the request has come in with a different signature algorithm for example SHA256WithRSA
+     *                         and signAlg is SHA384WithRSA, the message signature is downgraded to SHA256WithRSA to make sure the client can handle it
+     * @param provider         the signature provider to use for signing, BC for software keys and another provider for HSM keys (P11, Azure, etc)
+     * @param signatureParameter An additional parameter to specify the response signature algorithm, e.g. whether to use PSS
+     * @return returns the ASN.1 encoded signed CMP message, ready to send to the server, or back to the client
+     * @throws InvalidKeyException
+     * @throws NoSuchProviderException
+     * @throws NoSuchAlgorithmException
+     * @throws SecurityException
+     * @throws SignatureException
+     * @throws CertificateEncodingException
+     */
+    public static byte[] signPKIMessage(PKIMessage pkiMessage, Collection<Certificate> signCertChain,
+            PrivateKey signKey, String signAlg, String requestDigestAlg, String provider, SignatureParameter signatureParameter)
+    		        throws InvalidKeyException, NoSuchProviderException, NoSuchAlgorithmException, SecurityException, SignatureException,
             CertificateEncodingException {
         if (LOG.isTraceEnabled()) {
             LOG.trace(">signPKIMessage()");
@@ -158,39 +206,53 @@ public class CmpMessageHelper {
             extraCertsList.add(CMPCertificate.getInstance(((X509Certificate)certificate).getEncoded()));
         }
         final CMPCertificate[] extraCerts = extraCertsList.toArray(new CMPCertificate[signCertChain.size()]);
-        final PKIMessage signedPkiMessage = buildCertBasedPKIProtection(pkiMessage, extraCerts, signKey, digestAlg, provider);
+
+        // Select which signature algorithm we should use for the response, based on the digest algorithm and key type.
+        // If we have an algorithm requested from the sender, take that into account
+        String responseSignatureAlgo = signAlg;
+        if (requestDigestAlg != null) {
+            final String fromDigest = AlgorithmTools.getAlgorithmNameFromDigestAndKey(requestDigestAlg, signKey.getAlgorithm(), signatureParameter);
+            if (fromDigest != null) {
+                responseSignatureAlgo = fromDigest;
+            }
+        }
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("Signature algorithm: " + responseSignatureAlgo + ", from signAlg " + signAlg + ", request digest " + requestDigestAlg + " and key algorithm: " + signKey.getAlgorithm());
+        }
+        final PKIMessage signedPkiMessage = buildCertBasedPKIProtection(pkiMessage, extraCerts, signKey, responseSignatureAlgo, provider);
         if (LOG.isTraceEnabled()) {
             LOG.trace("<signPKIMessage()");
         }
-        // Return response as byte array 
+        // Return response as byte array
         return pkiMessageToByteArray(signedPkiMessage);
     }
 
-    public static PKIMessage buildCertBasedPKIProtection(PKIMessage pkiMessage, CMPCertificate[] extraCerts, PrivateKey key, String digestAlg,
+    public static PKIMessage buildCertBasedPKIProtection(PKIMessage pkiMessage, CMPCertificate[] extraCerts, PrivateKey key, String signAlg,
             String provider) throws NoSuchProviderException, NoSuchAlgorithmException, SecurityException, SignatureException, InvalidKeyException {
-        // Select which signature algorithm we should use for the response, based on the digest algorithm and key type.
-        ASN1ObjectIdentifier oid = AlgorithmTools.getSignAlgOidFromDigestAndKey(digestAlg, key.getAlgorithm());
-        if (LOG.isDebugEnabled()) {
-            LOG.debug("Selected signature alg oid: " + oid.getId()+", key algorithm: "+key.getAlgorithm());
-        }
+        PKIHeaderBuilder headerBuilder = getHeaderBuilder(pkiMessage.getHeader());
         // According to PKCS#1 AlgorithmIdentifier for RSA-PKCS#1 has null Parameters, this means a DER Null (asn.1 encoding of null), not Java null.
         // For the RSA signature algorithms specified above RFC3447 states "...the parameters MUST be present and MUST be NULL."
-        PKIHeaderBuilder headerBuilder = getHeaderBuilder(pkiMessage.getHeader());
-        AlgorithmIdentifier pAlg = null;
-        if ("RSA".equalsIgnoreCase(key.getAlgorithm())) {
-            pAlg = new AlgorithmIdentifier(oid, DERNull.INSTANCE);
-        } else {
-            pAlg = new AlgorithmIdentifier(oid);
+        // The DefaultSignatureAlgorithmIdentifierFinder handles all that, including PKCS#1 and MGF1 parameters for RSA-PSS
+        DefaultSignatureAlgorithmIdentifierFinder finder = new DefaultSignatureAlgorithmIdentifierFinder();
+        AlgorithmIdentifier pAlg = finder.find(signAlg);
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("Selected signature alg oid: " + pAlg.getAlgorithm().getId() + ", from signAlg " + signAlg + " and key algorithm: "+key.getAlgorithm());
         }
         headerBuilder.setProtectionAlg(pAlg);
-        // Most PKCS#11 providers don't like to be fed an OID as signature algorithm, so 
+        // Most PKCS#11 providers don't like to be fed an OID as signature algorithm, so
         // we use BC classes to translate it into a signature algorithm name instead
         PKIHeader head = headerBuilder.build();
-        String signatureAlgorithmName = AlgorithmTools.getAlgorithmNameFromOID(oid);
         if (LOG.isDebugEnabled()) {
-            LOG.debug("Signing CMP message with signature alg: " + signatureAlgorithmName);
+            LOG.debug("Signing CMP message with signature alg: " + signAlg);
         }
-        Signature sig = Signature.getInstance(signatureAlgorithmName, provider);
+        final String prov;
+        if (BouncyCastleProvider.PROVIDER_NAME.equals(provider)) {
+            // Ability to use the PQC provider
+            prov = CryptoProviderTools.getProviderNameFromAlg(signAlg);
+        } else {
+            prov = provider;
+        }
+        Signature sig = Signature.getInstance(signAlg, prov);
         sig.initSign(key);
         sig.update(getProtectedBytes(head, pkiMessage.getBody()));
         final PKIMessage protectedPkiMessage;
@@ -208,7 +270,7 @@ public class CmpMessageHelper {
         builder.setFreeText(head.getFreeText());
         builder.setGeneralInfo(head.getGeneralInfo());
         builder.setMessageTime(head.getMessageTime());
-        builder.setRecipKID((DEROctetString) head.getRecipKID());
+        builder.setRecipKID(head.getRecipKID());
         builder.setRecipNonce(head.getRecipNonce());
         builder.setSenderKID(head.getSenderKID());
         builder.setSenderNonce(head.getSenderNonce());
@@ -217,16 +279,16 @@ public class CmpMessageHelper {
     }
 
     /** verifies signature protection on CMP PKI messages
-     *  
+     *
      * @param pKIMessage the CMP message to verify signature on, if protected by signature protection
      * @param pubKey the public key used to verify the signature
      * @return true if verification is ok or false if verification fails
      * @throws NoSuchAlgorithmException message is signed by an unknown algorithm
      * @throws InvalidKeyException pubKey is not valid for signature verification
      * @throws SignatureException if the passed-in signature is improperly encoded or of the wrong type, if this signature algorithm is unable to process the input data provided, etc.
+     * @throws IllegalStateException something goes wrong during the creating of the MAC protection
      */
-    public static boolean verifyCertBasedPKIProtection(PKIMessage pKIMessage, PublicKey pubKey) throws NoSuchAlgorithmException,
-             InvalidKeyException, SignatureException {
+    public static boolean verifyCertBasedPKIProtection(PKIMessage pKIMessage, PublicKey pubKey) throws SignatureException, IllegalStateException {
         if(pKIMessage.getProtection() == null) {
             throw new SignatureException("Message was not signed.");
         }
@@ -234,25 +296,80 @@ public class CmpMessageHelper {
         if(sigAlg == null) {
             throw new SignatureException("No signature algorithm was provided.");
         }
-      
+
         if (LOG.isDebugEnabled()) {
             LOG.debug("Verifying signature with algorithm: " + sigAlg.getAlgorithm().getId());
         }
-        Signature sig;
-        try {
-            sig = Signature.getInstance(sigAlg.getAlgorithm().getId(), BouncyCastleProvider.PROVIDER_NAME);
-        } catch (NoSuchProviderException e) {
-            throw new IllegalStateException("BouncyCastle provider not installed.", e);
-        }
-        sig.initVerify(pubKey);
-        sig.update(getProtectedBytes(pKIMessage));
-        boolean result = sig.verify(pKIMessage.getProtection().getBytes());
+        boolean result = verifySignature(pKIMessage, pubKey);
         if (LOG.isDebugEnabled()) {
             LOG.debug("Verification result: " + result);
         }
         return result;
     }
-        
+
+    /**
+     * Adds password based MAC using the protection standard PBMAC1 defined in PKCS#5 RFC 8018.
+     * The usage of PBMAC1 for protecting CMP messages in currently in draft (CMP Lightweight Profile).
+     * @param msg the message to protect
+     * @param keyId key ID String
+     * @param raSecret password used to protect the message
+     * @param macAlgId OID for the mac algorithm to use, e.g. 1.2.840.113549.2.9 hmacWithSHA256
+     * @param iterationCount number of iterations when deriving symmetric key from password
+     * @param dkLen length of the derived symmetric key
+     * @param prf psuedo random function used when deriving symmetric key
+     * @return new PKIMessage with protection
+     */
+    public static PKIMessage protectPKIMessageWithPBMAC1(final PKIMessage msg, final String keyId, final String raSecret, final String macAlgId,
+            final int iterationCount, final int dkLen, final String prf) throws IllegalStateException {
+        if (LOG.isTraceEnabled()) {
+            LOG.trace(">protectPKIMessageWithPBMAC1()");
+        }
+        if (raSecret == null) {
+            throw new NullPointerException("raSecret (password) used for protection cannot be null");
+        }
+        if (msg == null) {
+            throw new NullPointerException("PKI message (msg) to protect cannot be null");
+        }
+        // Create the password based protection of the message
+        PKIHeaderBuilder head = getHeaderBuilder(msg.getHeader());
+        if (keyId != null) {
+            // Only add senderKeyId of the client used it, it's not needed to create the actual protection
+            byte[] keyIdBytes = keyId.getBytes(StandardCharsets.UTF_8);
+            head.setSenderKID(new DEROctetString(keyIdBytes));
+        }
+        AlgorithmIdentifier macAlg = new AlgorithmIdentifier(new ASN1ObjectIdentifier(macAlgId));
+        AlgorithmIdentifier prfAlg = new AlgorithmIdentifier(new ASN1ObjectIdentifier(prf));
+        char[] password = raSecret.toCharArray();
+        byte[] saltBytes = createSenderNonce(); // generate random nonce as salt
+        // Create the new protected return message
+        PBMAC1Params pbMac1Params = new PBMAC1Params(
+                new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBKDF2, new PBKDF2Params(saltBytes, iterationCount, dkLen, prfAlg)), macAlg);
+        AlgorithmIdentifier protectionAlg = new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBMAC1, pbMac1Params);
+        head.setProtectionAlg(protectionAlg);
+        PKIHeader pkiHeader = head.build();
+        // Do the mac
+        final byte[] protectedBytes = getProtectedBytes(pkiHeader, msg.getBody());
+        if (protectedBytes == null) {
+            throw new IllegalStateException("Protected bytes should not be null");
+        }
+        MacCalculator mac;
+        byte[] out = null;
+        try {
+            mac = new JcePBMac1CalculatorBuilder(pbMac1Params).setProvider(BouncyCastleProvider.PROVIDER_NAME).build(password);
+            mac.getOutputStream().write(protectedBytes, 0, protectedBytes.length);
+            out = mac.getMac();
+            DERBitString bs = new DERBitString(out);
+            if (LOG.isTraceEnabled()) {
+                LOG.trace("<protectPKIMessageWithPBMAC1()");
+            }
+            // Return response
+            return new PKIMessage(pkiHeader, msg.getBody(), bs, msg.getExtraCerts());
+        } catch (IOException | OperatorCreationException e) {
+            LOG.error(e.getLocalizedMessage(), e);
+            throw new IllegalStateException(e);
+        }
+    }
+
     public static byte[] protectPKIMessageWithPBE(PKIMessage msg, String keyId, String raSecret, String digestAlgId, String macAlgId,
             int iterationCount) throws NoSuchAlgorithmException, NoSuchProviderException, InvalidKeyException {
         if (LOG.isTraceEnabled()) {
@@ -271,7 +388,7 @@ public class CmpMessageHelper {
         ASN1Integer iteration = new ASN1Integer(iterationCount);
         // HMAC/SHA1
         AlgorithmIdentifier macAlg = new AlgorithmIdentifier(new ASN1ObjectIdentifier(macAlgId));
-        // We need some random bytes for the nonce
+        // We need some random bytes for the salt
         byte[] saltbytes = createSenderNonce();
         DEROctetString derSalt = new DEROctetString(saltbytes);
 
@@ -309,11 +426,11 @@ public class CmpMessageHelper {
         if (LOG.isTraceEnabled()) {
             LOG.trace("<protectPKIMessageWithPBE()");
         }
-        // Return response as byte array 
+        // Return response as byte array
         return pkiMessageToByteArray(new PKIMessage(pkiHeader, msg.getBody(), bs, msg.getExtraCerts()));
     }
 
-    /** @return response as byte array */ 
+    /** @return response as byte array */
     public static byte[] pkiMessageToByteArray(final PKIMessage pkiMessage) {
         try {
             return pkiMessage.getEncoded();
@@ -322,9 +439,9 @@ public class CmpMessageHelper {
         }
     }
 
-    /** 
+    /**
      * Creates a 16 bytes random sender nonce.
-     * 
+     *
      * @return byte array of length 16
      */
     public static byte[] createSenderNonce() {
@@ -337,7 +454,7 @@ public class CmpMessageHelper {
     public static ResponseMessage createUnprotectedErrorMessage(BaseCmpMessage cmpRequestMessage, FailInfo failInfo, String failText) {
         return createUnprotectedErrorMessage(cmpRequestMessage.getHeader(), failInfo, failText);
     }
-    
+
     /**
      * Create a standard unprotected error message with PKIStatus.rejection and PKIFailureInfo.badRequest.
      * The generated message should be sent as a response to an unparsable CMP request only, since the sender nonce
@@ -351,14 +468,14 @@ public class CmpMessageHelper {
                 setMessageTime(new ASN1GeneralizedTime(new Date())).
                 build();
         final ErrorMsgContent errorMessage = new ErrorMsgContent(
-                new PKIStatusInfo(PKIStatus.rejection, 
-                        new PKIFreeText(errorDescription), 
-                        new PKIFailureInfo(PKIFailureInfo.badRequest))); 
+                new PKIStatusInfo(PKIStatus.rejection,
+                        new PKIFreeText(errorDescription),
+                        new PKIFailureInfo(PKIFailureInfo.badRequest)));
         final PKIBody pkiBody = new PKIBody(PKIBody.TYPE_ERROR, errorMessage);
         final PKIMessage pkiResponse = new PKIMessage(pkiHeader, pkiBody);
         return CmpMessageHelper.pkiMessageToByteArray(pkiResponse);
     }
-    
+
     /**
      * Create an unsigned RFC 4210 error message as described in section 5.3.21 based on a PKIHeader obtained from
      * a previous CMP client request message.
@@ -368,14 +485,14 @@ public class CmpMessageHelper {
      * @return An <code>org.cesecore.certificates.certificate.request.ResponseMessage</code> data structure containing the error
      */
     public static ResponseMessage createUnprotectedErrorMessage(PKIHeader pkiHeader, FailInfo failInfo, String failText) {
-        final CmpErrorResponseMessage resp = new CmpErrorResponseMessage(); 
+        final CmpErrorResponseMessage resp = new CmpErrorResponseMessage();
         try {
             if (pkiHeader == null) {
                 pkiHeader = new PKIHeader(PKIHeader.CMP_2000, PKIHeader.NULL_NAME, PKIHeader.NULL_NAME);
             }
             // Create a failure message
             if (LOG.isDebugEnabled()) {
-                LOG.debug("Creating an unprotected error message with failInfo=" + failInfo + ", failText=" + failText);
+                LOG.debug("Creating an unprotected error message with failInfo=" + failInfo + ", failText=" + LogRedactionUtils.getRedactedMessage(failText));
             }
             resp.setSenderNonce(new String(Base64.encode(createSenderNonce())));
             // Sender nonce is optional and might not always be included
@@ -393,21 +510,21 @@ public class CmpMessageHelper {
             resp.setFailInfo(failInfo);
             resp.setFailText(failText);
             resp.create();
-        } catch (InvalidKeyException | NoSuchAlgorithmException | NoSuchProviderException e) {
+        } catch (InvalidKeyException | NoSuchAlgorithmException | NoSuchProviderException | IllegalStateException e) {
             LOG.error("Exception during CMP processing: ", e);
-        } 
+        }
         return resp;
     }
-    
+
     /**
      * creates a simple error message in response to msg.
-     * 
+     *
      * The protection parameters can be null to create an unprotected message
-     * 
+     *
      * @return IResponseMessage that can be sent to user
      */
     public static CmpErrorResponseMessage createErrorMessage(BaseCmpMessage msg, FailInfo failInfo, String failText, int requestId, int requestType,
-            CmpPbeVerifyer verifyer, String keyId, String responseProt) {
+            CmpMessageProtectionVerifyer verifyer, String keyId, String responseProt) {
         final CmpErrorResponseMessage cresp = new CmpErrorResponseMessage();
         cresp.setRecipientNonce(msg.getSenderNonce());
         cresp.setSenderNonce(new String(Base64.encode(createSenderNonce())));
@@ -424,13 +541,24 @@ public class CmpMessageHelper {
         cresp.setRequestId(requestId);
         cresp.setRequestType(requestType);
         // Set all protection parameters, this is another message than if we generated a cert above
-        if (verifyer != null) {
-            final String pbeDigestAlg = verifyer.getOwfOid();
-            final String pbeMacAlg = verifyer.getMacOid();
-            final int pbeIterationCount = verifyer.getIterationCount();
-            final String raAuthSecret = verifyer.getLastUsedRaSecret();
-            if (StringUtils.equals(responseProt, "pbe") && (pbeDigestAlg != null) && (pbeMacAlg != null) && (raAuthSecret != null)) {
+        if (verifyer != null && Strings.CS.equals(responseProt, "pbe") && verifyer instanceof CmpPbeVerifyer) {
+            CmpPbeVerifyer pbeVerifyer = (CmpPbeVerifyer) verifyer;
+            final String pbeDigestAlg = pbeVerifyer.getOwfOid();
+            final String pbeMacAlg = pbeVerifyer.getMacOid();
+            final int pbeIterationCount = pbeVerifyer.getIterationCount();
+            final String raAuthSecret = pbeVerifyer.getLastUsedRaSecret();
+            if ((pbeDigestAlg != null) && (pbeMacAlg != null) && (raAuthSecret != null)) {
                 cresp.setPbeParameters(keyId, raAuthSecret, pbeDigestAlg, pbeMacAlg, pbeIterationCount);
+            }
+        } else if (verifyer != null && Strings.CS.equals(responseProt, "pbe") && verifyer instanceof CmpPbmac1Verifyer) {
+            CmpPbmac1Verifyer pbmac1Verifyer = (CmpPbmac1Verifyer) verifyer;
+            final String pbmac1PrfAlg = pbmac1Verifyer.getPrfOid();
+            final String pbmac1MacAlg = pbmac1Verifyer.getMacOid();
+            final int pbmac1IterationCount = pbmac1Verifyer.getIterationCount();
+            final int pbmac1DkLen = pbmac1Verifyer.getDkLen();
+            final String raAuthSecret = pbmac1Verifyer.getLastUsedRaSecret();
+            if ((pbmac1PrfAlg != null) && (pbmac1MacAlg != null) && (raAuthSecret != null)) {
+                cresp.setPbmac1Parameters(keyId, raAuthSecret, pbmac1PrfAlg, pbmac1MacAlg, pbmac1IterationCount, pbmac1DkLen);
             }
         }
         try {
@@ -438,8 +566,48 @@ public class CmpMessageHelper {
             cresp.create();
         } catch (InvalidKeyException | NoSuchAlgorithmException | NoSuchProviderException e) {
             LOG.error(INTRES.getLocalizedMessage(CMP_ERRORGENERAL), e);
-        } 
+        }
         return cresp;
+    }
+
+    public static CmpErrorResponseMessage createSignedErrorMessage(PKIHeader pkiHeader, FailInfo failInfo, String failText, List<Certificate> signCaChain,
+            PrivateKey privateKey, String signAlg, String provider ) throws InvalidKeyException, NoSuchAlgorithmException, NoSuchProviderException {
+        final CmpErrorResponseMessage errorMessage = new CmpErrorResponseMessage();
+            if (pkiHeader == null) {
+                pkiHeader = new PKIHeader(PKIHeader.CMP_2000, PKIHeader.NULL_NAME, PKIHeader.NULL_NAME);
+            }
+            // Create a failure message
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Creating a signed error message with failInfo=" + failInfo +
+                                ", failText=" + LogRedactionUtils.getRedactedMessage(failText));
+            }
+            errorMessage.setSenderNonce(new String(Base64.encode(createSenderNonce())));
+            // Sender nonce is optional and might not always be included
+            if (pkiHeader.getSenderNonce() != null) {
+                errorMessage.setRecipientNonce(new String(Base64.encode(pkiHeader.getSenderNonce().getOctets())));
+            }
+            //Get sender:
+            X509Certificate cacert = (X509Certificate) signCaChain.iterator().next();
+            errorMessage.setSender(new GeneralName(X500Name.getInstance(cacert.getSubjectX500Principal().getEncoded())));
+            errorMessage.setRecipient(pkiHeader.getSender());
+            if (pkiHeader.getTransactionID() != null) {
+                errorMessage.setTransactionId(new String(Base64.encode(pkiHeader.getTransactionID().getOctets())));
+            } else {
+                // Choose a random transaction ID if the client did not provide one
+                errorMessage.setTransactionId(new String(Base64.encode(createSenderNonce())));
+            }
+            final AlgorithmIdentifier protectionAlgorithm = pkiHeader.getProtectionAlg();
+            if (protectionAlgorithm != null) {
+                // We don't need a default digest algorithm, if setPreferredDigestAlg is null, the sender cert's algorithm will be used
+                errorMessage.setPreferredDigestAlg(AlgorithmTools.getDigestFromSigAlg(protectionAlgorithm.getAlgorithm().getId(), null));
+            } else {
+                errorMessage.setPreferredDigestAlg(CMSSignedGenerator.DIGEST_SHA256);
+            }
+            errorMessage.setFailInfo(failInfo);
+            errorMessage.setFailText(failText);
+            errorMessage.setSignKeyInfo(signCaChain, privateKey, signAlg, provider);
+            errorMessage.create();
+        return errorMessage;
     }
 
     /**
@@ -452,7 +620,15 @@ public class CmpMessageHelper {
         }
         CertResponse[] certResponses = { new CertResponse(new ASN1Integer(requestId), pkiStatusInfo) };
         CertRepMessage certRepMessage = new CertRepMessage(null, certResponses);
-        int respType = requestType + 1; // 1 = intitialization response, 3 = certification response etc
+
+        int respType;
+
+        if (requestType == PKIBody.TYPE_P10_CERT_REQ) {
+            respType = PKIBody.TYPE_CERT_REP;
+        } else {
+            respType = requestType + 1; // 1 = intitialization response, 3 = certification response etc
+        }
+
         if (LOG.isDebugEnabled()) {
             LOG.debug("Creating response body of type " + respType);
         }
@@ -460,9 +636,9 @@ public class CmpMessageHelper {
     }
 
     /**
-     * Converts the header and the body of a PKIMessage to an ASN1Encodable and 
+     * Converts the header and the body of a PKIMessage to an ASN1Encodable and
      * returns the as a byte array
-     * 
+     *
      * @param msg
      * @return the PKIMessage's header and body in byte array
      */
@@ -471,9 +647,9 @@ public class CmpMessageHelper {
     }
 
     /**
-     * Converts the header and the body of a PKIMessage to an ASN1Encodable and 
+     * Converts the header and the body of a PKIMessage to an ASN1Encodable and
      * returns the as a byte array
-     *  
+     *
      * @param header
      * @param body
      * @return the PKIMessage's header and body in byte array
@@ -495,9 +671,22 @@ public class CmpMessageHelper {
         return res;
     }
 
+    public static boolean verifySignature(final PKIMessage msg, final PublicKey publicKey) throws SignatureException {
+        try {
+            GeneralPKIMessage generalMsg = new GeneralPKIMessage(msg);
+            ProtectedPKIMessage protectedMsg = new ProtectedPKIMessage(generalMsg);
+            JcaContentVerifierProviderBuilder verifierBuilder = new JcaContentVerifierProviderBuilder();
+            verifierBuilder.setProvider(BouncyCastleProvider.PROVIDER_NAME);
+            ContentVerifierProvider verifierProvider = verifierBuilder.build(publicKey);
+            return protectedMsg.verify(verifierProvider);
+        } catch (CMPException | OperatorCreationException e) {
+            throw new SignatureException("Signature verification failed", e);
+        }
+    }
+
     /**
      * Parses a CRMF request created with novosec library classes and return a bouncycastle CertReqMsg object
-     * 
+     *
      * @param messages
      * @return
      */
@@ -519,9 +708,9 @@ public class CmpMessageHelper {
         //
         // The bouncycastle parser expects an implicit tag, so to it, it looks like the sequence is containing a single element.
         //--------------------------------------
-        // A comment from bouncycastle that might not effect anything here but maybe effect something else in the future: 
-        //         What's happened is the novosec generator has explicitly tagged the PopoSigningKey structure, it should be 
-        //         implicitly tagged (this isn't true if it's a POPOPrivKey, but that's because it's a CHOICE item so the tag 
+        // A comment from bouncycastle that might not effect anything here but maybe effect something else in the future:
+        //         What's happened is the novosec generator has explicitly tagged the PopoSigningKey structure, it should be
+        //         implicitly tagged (this isn't true if it's a POPOPrivKey, but that's because it's a CHOICE item so the tag
         //         has to be preserved, but that is a different story).
 
         // Reconstructing the CertRequest
@@ -540,7 +729,7 @@ public class CmpMessageHelper {
             pp = new ProofOfPossession();
             break;
         case 1:
-            o5 = POPOSigningKey.getInstance(o4.getObject());
+            o5 = POPOSigningKey.getInstance(o4.getBaseObject().toASN1Primitive());
             pp = new ProofOfPossession((POPOSigningKey) o5);
             break;
         case 2:
@@ -591,7 +780,7 @@ public class CmpMessageHelper {
         for (int i = 1; i < seqSize; i++) {
             final ASN1Encodable o4 = ASN1Sequence.getInstance(o2).getObjectAt(i);
             if (o4 instanceof DERBitString) {
-                reasonbits = new ReasonFlags(DERBitString.getInstance(o4));
+                reasonbits = new ReasonFlags(DERBitString.convert(ASN1BitString.getInstance(o4)));
             } else if (o4 instanceof DERGeneralizedTime) {
                 DERGeneralizedTime.getInstance(o4); // bad since time, not used in the bouncycastle class
             } else if (o4 instanceof DERSequence) {
@@ -615,7 +804,7 @@ public class CmpMessageHelper {
         }
 
         //The constructor RevDetails(certTemplate, crlEntryDetails) only sets 'crlEntryDetails' and ignores 'certTemplate'
-        //This is a reported bug in bouncycastle. For now, the only way to have both of them set is to create a ASN1/DERSequence 
+        //This is a reported bug in bouncycastle. For now, the only way to have both of them set is to create a ASN1/DERSequence
         ASN1EncodableVector seq = new ASN1EncodableVector();
         seq.add(ct);
         seq.add(crlEntryDetails);
@@ -669,7 +858,7 @@ public class CmpMessageHelper {
                 return pkiMessage;
             }
         } catch (RuntimeException e) {
-            // BC library will throw an IllegalArgumentException if the underlying ASN.1 could not be parsed. 
+            // BC library will throw an IllegalArgumentException if the underlying ASN.1 could not be parsed.
             if (LOG.isDebugEnabled()) {
                 LOG.debug(INTRES.getLocalizedMessage("cmp.errornotcmpmessage"), e);
             }

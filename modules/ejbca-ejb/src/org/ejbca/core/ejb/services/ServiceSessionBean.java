@@ -13,7 +13,8 @@
 
 package org.ejbca.core.ejb.services;
 
-import org.apache.commons.lang.StringUtils;
+import com.google.common.base.Splitter;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.log.InternalSecurityEventsLoggerSessionLocal;
@@ -28,7 +29,7 @@ import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLoc
 import org.cesecore.certificates.crl.CrlCreateSessionLocal;
 import org.cesecore.certificates.crl.CrlStoreSessionLocal;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
+import org.cesecore.keybind.InternalKeyBindingDataSessionLocal;
 import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
 import org.cesecore.util.ProfileID;
@@ -55,7 +56,6 @@ import org.ejbca.core.ejb.ra.EndEntityManagementSessionLocal;
 import org.ejbca.core.ejb.ra.KeyStoreCreateSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.AdminPreferenceSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
-import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.core.model.services.BaseWorker;
 import org.ejbca.core.model.services.IInterval;
@@ -66,20 +66,21 @@ import org.ejbca.core.model.services.ServiceExecutionResult;
 import org.ejbca.core.model.services.ServiceExistsException;
 import org.ejbca.core.protocol.cmp.CmpMessageDispatcherSessionLocal;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.Resource;
-import javax.ejb.EJB;
-import javax.ejb.EJBException;
-import javax.ejb.FinderException;
-import javax.ejb.SessionContext;
-import javax.ejb.Stateless;
-import javax.ejb.Timeout;
-import javax.ejb.Timer;
-import javax.ejb.TimerConfig;
-import javax.ejb.TimerService;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import jakarta.ejb.EJB;
+import jakarta.ejb.EJBException;
+import jakarta.ejb.FinderException;
+import jakarta.ejb.SessionContext;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.Timeout;
+import jakarta.ejb.Timer;
+import jakarta.ejb.TimerConfig;
+import jakarta.ejb.TimerService;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 import java.io.Serializable;
+import java.lang.reflect.InvocationTargetException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
@@ -97,16 +98,12 @@ import java.util.Map;
  * Session bean that handles adding and editing services as displayed in EJBCA. This bean manages the service configuration as stored in the database,
  * and executes services at timeouts triggered by the timeoutHandler.
  * 
- * @version $Id$
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "ServiceSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRemote {
 
     private static final Logger log = Logger.getLogger(ServiceSessionBean.class);
-
-    /** Internal localization of logs and errors */
-    private static final InternalEjbcaResources intres = InternalEjbcaResources.getInstance();
 
     /**
      * Constant indicating the Id of the "service loader" service. Used in a clustered environment to periodically load available services
@@ -184,16 +181,27 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
     @EJB
     private InternalKeyBindingMgmtSessionLocal internalKeyBindingMgmtSession;
     @EJB
+    private InternalKeyBindingDataSessionLocal internalKeyBindingDataSession;
+    @EJB
     private OcspResponseGeneratorSessionLocal ocspGeneratorResponseSessionLocal;
     @EJB
     private OcspDataSessionLocal ocspDataSessionLocal;
     @EJB
     private RevocationSessionLocal revocationSession;
 
+
+    /** Maps timer IDs to next run timestamp. Used to prevent repeated scheduling of the same timer. */
+    private Map<Integer,Long> reservedTimers = new HashMap<>();
+
     @PostConstruct
     public void ejbCreate() {
         timerService = sessionContext.getTimerService();
         serviceSession = sessionContext.getBusinessObject(ServiceSessionLocal.class);
+    }
+
+    @Override
+    public void refreshServiceData(String name) {
+        serviceDataSession.refreshServiceData(name);
     }
 
     @Override
@@ -214,13 +222,13 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
         }
         boolean success = addServiceInternal(admin, id, name, serviceConfiguration);
         if (success) {
-            final String msg = intres.getLocalizedMessage("services.serviceadded", name);
-            final Map<String, Object> details = new LinkedHashMap<String, Object>();
+            final String msg = "Service " + name  + " added.";
+            final Map<String, Object> details = new LinkedHashMap<>();
             details.put("msg", msg);
             auditSession.log(EjbcaEventTypes.SERVICE_ADD, EventStatus.SUCCESS, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA,
                     admin.toString(), null, null, null, details);
         } else {
-            final String msg = intres.getLocalizedMessage("services.erroraddingservice", name);
+            final String msg = "Error adding service " + name;
             log.info(msg);
             throw new ServiceExistsException(msg);
         }
@@ -237,7 +245,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
                 }
             }
         } else {
-            final String msg = intres.getLocalizedMessage("services.notauthorizedtoadd", name);
+            final String msg = "Error, not authorized to add service : " + name;
             log.info(msg);
         }
         return success;
@@ -259,13 +267,13 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
             servicedata = (ServiceConfiguration) htp.getServiceConfiguration().clone();
             if (isAuthorizedToEditService(admin)) {
                 addServiceInternal(admin, findFreeServiceId(), newname, servicedata);
-                final String msg = intres.getLocalizedMessage("services.servicecloned", newname, oldname);
-                final Map<String, Object> details = new LinkedHashMap<String, Object>();
+                final String msg = "New service " +  newname + ", used service " + oldname + " as template.";
+                final Map<String, Object> details = new LinkedHashMap<>();
                 details.put("msg", msg);
                 auditSession.log(EjbcaEventTypes.SERVICE_ADD, EventStatus.SUCCESS, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA,
                         admin.toString(), null, null, null, details);
             } else {
-                final String msg = intres.getLocalizedMessage("services.notauthorizedtoedit", oldname);
+                final String msg = "Error, not authorized to service : " + oldname;
                 log.info(msg);
             }
         } catch (CloneNotSupportedException e) {
@@ -294,19 +302,19 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
                     serviceSession.cancelTimer(htp.getId());
                 }
                 serviceDataSession.removeServiceData(htp.getId());
-                final String msg = intres.getLocalizedMessage("services.serviceremoved", name);
-                final Map<String, Object> details = new LinkedHashMap<String, Object>();
+                final String msg = "Service " + name + " removed.";
+                final Map<String, Object> details = new LinkedHashMap<>();
                 details.put("msg", msg);
                 auditSession.log(EjbcaEventTypes.SERVICE_REMOVE, EventStatus.SUCCESS, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA,
                         admin.toString(), null, null, null, details);
                 retval = true;
             } else {
-                final String msg = intres.getLocalizedMessage("services.notauthorizedtoedit", name);
+                final String msg = "Error, not authorized to service : " + name;
                 log.info(msg);
             }
         } catch (Exception e) {
-            final String msg = intres.getLocalizedMessage("services.errorremovingservice", name);
-            final Map<String, Object> details = new LinkedHashMap<String, Object>();
+            final String msg = "Error removing service " + name + ".";
+            final Map<String, Object> details = new LinkedHashMap<>();
             details.put("msg", msg);
             details.put("error", e.getMessage());
             auditSession.log(EjbcaEventTypes.SERVICE_REMOVE, EventStatus.FAILURE, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA,
@@ -329,19 +337,19 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
                     htp.setName(newname);
                     success = true;
                 } else {
-                    final String msg = intres.getLocalizedMessage("services.notauthorizedtoedit", oldname);
+                    final String msg = "Error, not authorized to service : " + oldname;
                     log.info(msg);
                 }
             }
         }
         if (success) {
-            final String msg = intres.getLocalizedMessage("services.servicerenamed", oldname, newname);
-            final Map<String, Object> details = new LinkedHashMap<String, Object>();
+            final String msg = "Service " + oldname + " renamed to " + newname + ".";
+            final Map<String, Object> details = new LinkedHashMap<>();
             details.put("msg", msg);
             auditSession.log(EjbcaEventTypes.SERVICE_RENAME, EventStatus.SUCCESS, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA,
                     admin.toString(), null, null, null, details);
         } else {
-            final String msg = intres.getLocalizedMessage("services.errorrenamingservice", oldname, newname);
+            final String msg = "Error renaming Service " + oldname + " to " + newname + ".";
             log.info(msg);
             throw new ServiceExistsException(msg);
         }
@@ -350,7 +358,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
 
     @Override
     public Collection<Integer> getVisibleServiceIds() {
-        Collection<Integer> allVisibleServiceIds = new ArrayList<Integer>();
+        Collection<Integer> allVisibleServiceIds = new ArrayList<>();
             Collection<Integer> allServiceIds = getServiceIdToNameMap().keySet();
             for (int id : allServiceIds) {
                 // Remove hidden services here..
@@ -408,7 +416,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
                     }
                 }
             } else {
-                final String msg = intres.getLocalizedMessage("services.notauthorizedtoedit", name);
+                final String msg = "Error, not authorized to service : " + name;
                 log.info(msg);
             }
         } else {
@@ -452,7 +460,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
     @Override
     @Timeout
     // Glassfish 2.1.1:
-    // "Timeout method ....timeoutHandler(javax.ejb.Timer)must have TX attribute of TX_REQUIRES_NEW or TX_REQUIRED or TX_NOT_SUPPORTED"
+    // "Timeout method ....timeoutHandler(jakarta.ejb.Timer)must have TX attribute of TX_REQUIRES_NEW or TX_REQUIRED or TX_NOT_SUPPORTED"
     // JBoss 5.1.0.GA: We cannot mix timer updates with our EJBCA DataSource transactions.
     @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
     public void timeoutHandler(Timer timer) {
@@ -478,7 +486,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
                 addTimer(30 * 1000, timerInfo);
             }
             if (serviceName == null) {
-                final String msg = intres.getLocalizedMessage("services.servicenotfound", timerInfo);
+                final String msg = "Service with id " + timerInfo + " not found.";
                 log.info(msg);
             } else {
                 // Get interval of worker
@@ -493,7 +501,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
                 // Reschedule timer
                 IWorker worker = null;
                 if (serviceInterval != IInterval.DONT_EXECUTE) {
-                    Timer nextTrigger = addTimer(serviceInterval * 1000, timerInfo);
+                    Timer nextTrigger = addTimer(serviceInterval * 1000, timerInfo, true);
                     try {
                         // Try to acquire lock / see if this node should run
                         worker = serviceSession.getWorkerIfItShouldRun(timerInfo, nextTrigger.getNextTimeout().getTime());
@@ -537,7 +545,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
                             if (serviceName != null) {
                                 o = serviceName;
                             }
-                            final String msg = intres.getLocalizedMessage("services.servicerunonothernode", o);
+                            final String msg = "Service " + o + " has been executed on another node in the cluster, waiting.";
                             log.debug(msg);
                         }
                     }
@@ -557,7 +565,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
     @TransactionAttribute(TransactionAttributeType.REQUIRES_NEW)
     @Override
     public boolean canWorkerRun(final IWorker worker) {
-        Map<Class<?>, Object> ejbs = new HashMap<Class<?>, Object>();
+        Map<Class<?>, Object> ejbs = new HashMap<>();
         ejbs.put(ApprovalSessionLocal.class, approvalSession);
         ejbs.put(ApprovalProfileSessionLocal.class, approvalProfileSession);
         ejbs.put(EndEntityAuthenticationSessionLocal.class, authenticationSession);
@@ -587,6 +595,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
         ejbs.put(ImportCrlSessionLocal.class, importCrlSession);
         ejbs.put(KeyStoreCreateSessionLocal.class, keyStoreCreateSession);
         ejbs.put(InternalKeyBindingMgmtSessionLocal.class, internalKeyBindingMgmtSession);
+        ejbs.put(InternalKeyBindingDataSessionLocal.class, internalKeyBindingDataSession);
         ejbs.put(OcspResponseGeneratorSessionLocal.class, ocspGeneratorResponseSessionLocal);
         ejbs.put(OcspDataSessionLocal.class, ocspDataSessionLocal);
         ejbs.put(RevocationSessionLocal.class, revocationSession);
@@ -594,7 +603,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
             if (worker != null) {
                 worker.canWorkerRun(ejbs);
             }
-        } catch (ServiceExecutionFailedException e) {
+        } catch (RuntimeException | ServiceExecutionFailedException e) {
             //Worker was found to be in an error state
             log.error("Worker execution has been postponed.", e);
             return false;
@@ -613,12 +622,51 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
         timerConfig.setInfo(serviceId);
         timerService.createSingleActionTimer(1, timerConfig);
     }
+    
+    @Override
+    public void runServiceNoTimer(int serviceId) throws ServiceExecutionFailedException {
+        final long runTime = System.currentTimeMillis();
+        IWorker worker = getWorkerAndRunService(serviceId, runTime);
+        if (!canWorkerRun(worker)) {
+            if (log.isDebugEnabled()) {
+                log.debug("Service was deemed unable to run, timer interval left unchanged");
+            }
+            throw new ServiceExecutionFailedException("Service could not run.");
+        }
+        String serviceName = getServiceName(serviceId);
+        ServiceExecutionResult result = executeServiceInNoTransactionOrThrowException(worker, serviceName);
+        if (!result.getResult().equals(ServiceExecutionResult.Result.SUCCESS)) {
+            if (log.isDebugEnabled()) {
+                log.debug("The service " + serviceName + " could not execute or resulted in no action: " + result.getMessage());
+            }
+            throw new ServiceExecutionFailedException(result.getResult().toString());
+        } else {
+            if (log.isDebugEnabled()) {
+                log.debug("The service " + serviceName + " executed with the following result: " + result.getResult());
+            }            
+        }
+    }
 
+    @TransactionAttribute(TransactionAttributeType.REQUIRES_NEW)
+    @Override
+    public IWorker getWorkerAndRunService(final Integer serviceId, final long nextTimeout) {
+        IWorker worker = null;
+        ServiceData serviceData = serviceDataSession.findById(serviceId);
+        ServiceConfiguration serviceConfiguration = serviceData.getServiceConfiguration();
+        worker = getWorker(serviceConfiguration, getServiceName(serviceId), serviceData.getRunTimeStamp(), nextTimeout);
+        long oldRunTimeStamp = serviceData.getRunTimeStamp();
+        long oldNextRunTimeStamp = serviceData.getNextRunTimeStamp();
+        final Date runDateCheck = new Date(nextTimeout); 
+        serviceDataSession.updateTimestamps(serviceId, oldRunTimeStamp, oldNextRunTimeStamp, runDateCheck.getTime(), oldNextRunTimeStamp);
+        return worker;
+    }
+    
     @TransactionAttribute(TransactionAttributeType.REQUIRES_NEW)
     @Override
     public IWorker getWorkerIfItShouldRun(final Integer serviceId, final long nextTimeout) {
         return getWorkerIfItShouldRun(serviceId, nextTimeout, false);
     }
+    
     @TransactionAttribute(TransactionAttributeType.REQUIRES_NEW)
     @Override
     public IWorker getWorkerIfItShouldRun(final Integer serviceId, final long nextTimeout, final boolean testRunOnOtherNode) {
@@ -721,7 +769,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
         try {
             // Awkward way of letting POJOs get interfaces, but shows dependencies on the EJB level for all used classes. Injection wont work, since
             // we have circular dependencies!
-            Map<Class<?>, Object> ejbs = new HashMap<Class<?>, Object>();
+            Map<Class<?>, Object> ejbs = new HashMap<>();
             ejbs.put(ApprovalSessionLocal.class, approvalSession);
             ejbs.put(ApprovalProfileSessionLocal.class, approvalProfileSession);
             ejbs.put(EndEntityAuthenticationSessionLocal.class, authenticationSession);
@@ -751,18 +799,65 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
             ejbs.put(ImportCrlSessionLocal.class, importCrlSession);
             ejbs.put(KeyStoreCreateSessionLocal.class, keyStoreCreateSession);
             ejbs.put(InternalKeyBindingMgmtSessionLocal.class, internalKeyBindingMgmtSession);
+            ejbs.put(InternalKeyBindingDataSessionLocal.class, internalKeyBindingDataSession);
             ejbs.put(OcspResponseGeneratorSessionLocal.class, ocspGeneratorResponseSessionLocal);
             ejbs.put(OcspDataSessionLocal.class, ocspDataSessionLocal);
             ejbs.put(RevocationSessionLocal.class, revocationSession);
             ServiceExecutionResult result = worker.work(ejbs);
-            final String msg = intres.getLocalizedMessage("services.serviceexecuted", serviceName, result.getResult().getOutput(), result.getMessage());
+            final String msg = "Service " + serviceName + " executed with the following result: " + result.getResult().getOutput() + "." + result.getMessage();
             log.info(msg);
         } catch (ServiceExecutionFailedException e) {
-            final String msg = intres.getLocalizedMessage("services.serviceexecutionfailed", serviceName);
+            final String msg = "Service " + serviceName + " execution failed.";
             log.info(msg, e);
         }
     }
 
+    @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
+    @Override
+    public ServiceExecutionResult executeServiceInNoTransactionOrThrowException(IWorker worker, String serviceName) throws ServiceExecutionFailedException {
+        log.info("Attempting to run service: " + serviceName);
+            // Awkward way of letting POJOs get interfaces, but shows dependencies on the EJB level for all used classes. Injection wont work, since
+            // we have circular dependencies!
+            Map<Class<?>, Object> ejbs = new HashMap<>();
+            ejbs.put(ApprovalSessionLocal.class, approvalSession);
+            ejbs.put(ApprovalProfileSessionLocal.class, approvalProfileSession);
+            ejbs.put(EndEntityAuthenticationSessionLocal.class, authenticationSession);
+            ejbs.put(AuthorizationSessionLocal.class, authorizationSession);
+            ejbs.put(CAAdminSessionLocal.class, caAdminSession);
+            ejbs.put(CaSessionLocal.class, caSession);
+            ejbs.put(CertificateProfileSessionLocal.class, certificateProfileSession);
+            ejbs.put(CertificateStoreSessionLocal.class, certificateStoreSession);
+            ejbs.put(CrlCreateSessionLocal.class, crlCreateSession);
+            ejbs.put(CrlStoreSessionLocal.class, crlStoreSession);
+            ejbs.put(EndEntityProfileSessionLocal.class, endEntityProfileSession);
+            ejbs.put(SecurityEventsLoggerSessionLocal.class, auditSession);
+            ejbs.put(InternalSecurityEventsLoggerSessionLocal.class, internalAuditSession);
+            ejbs.put(KeyRecoverySessionLocal.class, keyRecoverySession);
+            ejbs.put(AdminPreferenceSessionLocal.class, raAdminSession);
+            ejbs.put(GlobalConfigurationSessionLocal.class, globalConfigurationSession);
+            ejbs.put(SignSessionLocal.class, signSession);
+            ejbs.put(EndEntityManagementSessionLocal.class, endEntityManagementSession);
+            ejbs.put(PublisherQueueSessionLocal.class, publisherQueueSession);
+            ejbs.put(PublisherSessionLocal.class, publisherSession);
+            ejbs.put(CertificateRequestSessionLocal.class, certificateRequestSession);
+            ejbs.put(EndEntityAccessSessionLocal.class, endEntityAccessSession);
+            ejbs.put(WebAuthenticationProviderSessionLocal.class, webAuthenticationSession);
+            ejbs.put(PublishingCrlSessionLocal.class, publishingCrlSession);
+            ejbs.put(CryptoTokenManagementSessionLocal.class, cryptoTokenSession);
+            ejbs.put(CmpMessageDispatcherSessionLocal.class, cmpMsgDispatcherSession);
+            ejbs.put(ImportCrlSessionLocal.class, importCrlSession);
+            ejbs.put(KeyStoreCreateSessionLocal.class, keyStoreCreateSession);
+            ejbs.put(InternalKeyBindingMgmtSessionLocal.class, internalKeyBindingMgmtSession);
+            ejbs.put(InternalKeyBindingDataSessionLocal.class, internalKeyBindingDataSession);
+            ejbs.put(OcspResponseGeneratorSessionLocal.class, ocspGeneratorResponseSessionLocal);
+            ejbs.put(OcspDataSessionLocal.class, ocspDataSessionLocal);
+            ejbs.put(RevocationSessionLocal.class, revocationSession);
+            ServiceExecutionResult result = worker.work(ejbs);            
+            final String msg = "Service " + serviceName + " executed with the following result: " + result.getResult().getOutput() + "." + result.getMessage();
+            log.info(msg);
+            return result;
+    }
+    
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public void changeService(AuthenticationToken admin, String name, ServiceConfiguration serviceConfiguration, boolean noLogging) {
@@ -774,24 +869,29 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
             if (oldservice != null) {
                 final Map<Object, Object> diff = oldservice.getServiceConfiguration().diff(serviceConfiguration);
                 if (serviceDataSession.updateServiceConfiguration(name, serviceConfiguration)) {
-                    final String msg = intres.getLocalizedMessage("services.serviceedited", name);
+                    final String msg = "Service " + name + " edited.";
                     if (noLogging) {
                         log.info(msg);
                     } else {
-                        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+                        final Map<String, Object> details = new LinkedHashMap<>();
                         details.put("msg", msg);
                         for (Map.Entry<Object, Object> entry : diff.entrySet()) {
-                            details.put(entry.getKey().toString(), entry.getValue().toString());
+                            // For some reason the fields to be masked (appKey and proxyPass) are logged here, even if they are unchanged.
+                            if ("changed:WORKERPROPERTIES".equals(entry.getKey().toString())) {
+                                details.put("changed:WORKERPROPERTIES", maskSensitiveData(entry));
+                            } else {
+                                details.put(entry.getKey().toString(), entry.getValue().toString()); 
+                            }
                         }
                         auditSession.log(EjbcaEventTypes.SERVICE_EDIT, EventStatus.SUCCESS, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA,
                                 admin.toString(), null, null, null, details);
                     }
                 } else {
-                    String msg = intres.getLocalizedMessage("services.serviceedited", name);
+                    String msg = "Service " + name + " edited.";
                     if (noLogging) {
                         log.error(msg);
                     } else {
-                        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+                        final Map<String, Object> details = new LinkedHashMap<>();
                         details.put("msg", msg);
                         auditSession.log(EjbcaEventTypes.SERVICE_EDIT, EventStatus.FAILURE, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA,
                                 admin.toString(), null, null, null, details);
@@ -801,7 +901,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
                 log.error("Can not find service to change: " + name);
             }
         } else {
-            String msg = intres.getLocalizedMessage("services.notauthorizedtoedit", name);
+            String msg = "Error, not authorized to service : " + name;
             log.info(msg);
         }
         log.trace("<changeService()");
@@ -814,7 +914,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
         // Get all services
         Collection<Timer> currentTimers = timerService.getTimers();
         Iterator<Timer> iter = currentTimers.iterator();
-        HashSet<Serializable> existingTimers = new HashSet<Serializable>();
+        HashSet<Serializable> existingTimers = new HashSet<>();
         while (iter.hasNext()) {
             Timer timer = iter.next();
             try {
@@ -841,7 +941,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
     @TransactionAttribute(TransactionAttributeType.REQUIRES_NEW)
     @Override
     public Map<Integer, Long> getNewServiceTimeouts(HashSet<Serializable> existingTimers) {
-        Map<Integer, Long> ret = new HashMap<Integer, Long>();
+        Map<Integer, Long> ret = new HashMap<>();
         HashMap<Integer, String> idToNameMap = getServiceIdToNameMap();
         Collection<Integer> allServices = idToNameMap.keySet();
         Iterator<Integer> iter2 = allServices.iterator();
@@ -891,11 +991,31 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
      */
     // We don't want the appserver to persist/update the timer in the same transaction if they are stored in different non XA DataSources. This method
     // should not be run from within a transaction.
-    private Timer addTimer(long interval, Integer id) {
+    private Timer addTimer(long interval, Integer id, boolean force) {
         if (log.isDebugEnabled()) {
             log.debug("addTimer: " + id);
-        } 
-        return timerService.createSingleActionTimer(interval, new TimerConfig(id, false));
+        }
+        final boolean readyToRun = reserveTimerInterval(interval, id);
+        if (readyToRun || force) {
+            return timerService.createSingleActionTimer(interval, new TimerConfig(id, false));
+        } else {
+            return null;
+        }
+    }
+
+    private void addTimer(long interval, Integer id) {
+        addTimer(interval, id, false);
+    }
+
+    private synchronized boolean reserveTimerInterval(final long interval, final Integer timerId) {
+        final long wantedTimeout = System.currentTimeMillis() + interval;
+        final Long existingTimeout = reservedTimers.get(timerId);
+        if (existingTimeout != null && existingTimeout >= wantedTimeout) {
+            return false;
+        } else {
+            reservedTimers.put(timerId, wantedTimeout);
+            return true;
+        }
     }
 
     /**
@@ -944,12 +1064,12 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
         try {
             String clazz = serviceConfiguration.getWorkerClassPath();
             if (StringUtils.isNotEmpty(clazz)) {
-                worker = (IWorker) Thread.currentThread().getContextClassLoader().loadClass(clazz).newInstance();
+                worker = (IWorker) Thread.currentThread().getContextClassLoader().loadClass(clazz).getDeclaredConstructor().newInstance();
                 worker.init(intAdmin, serviceConfiguration, serviceName, runTimeStamp, nextRunTimeStamp);
             } else {
                 log.info("Worker has empty classpath for service " + serviceName);
             }
-        } catch (ClassNotFoundException | InstantiationException | IllegalAccessException e) {
+        } catch (ClassNotFoundException | InstantiationException | IllegalAccessException | IllegalArgumentException | InvocationTargetException | NoSuchMethodException | SecurityException e) {
             // Only display a real error if it is a worker that we are actually
             // using
             if (serviceConfiguration.isActive()) {
@@ -1017,7 +1137,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public HashMap<Integer, String> getServiceIdToNameMap() {
-        HashMap<Integer, String> returnval = new HashMap<Integer, String>();
+        HashMap<Integer, String> returnval = new HashMap<>();
         Collection<ServiceData> result = serviceDataSession.findAll();
         for(ServiceData next : result) {
             returnval.put(next.getId(), next.getName());
@@ -1028,7 +1148,7 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public List<String> getServicesUsingCertificateProfile(Integer certificateProfileId) {
-        List<String> result = new ArrayList<String>();
+        List<String> result = new ArrayList<>();
         //Since the service types are embedded in the data objects there is no more elegant way to to this.
         List<ServiceData> allServices = serviceDataSession.findAll();
         for (ServiceData service : allServices) {
@@ -1087,6 +1207,46 @@ public class ServiceSessionBean implements ServiceSessionLocal, ServiceSessionRe
             log.error("Hostname could not be determined", e);
         }
         return hostname;
+    }
+    
+    /**
+     * The method masks sensitive data.
+     * 
+     * Depending on the properties given by the user it might happen, that the map cannot be parsed.
+     * In this case the original map as String is returned.
+     * 
+     * This implementation masks
+     * - org.ejbca.intune.IntuneRevocationWorker fields appKey, proxyPass.
+     * 
+     * @param entry the map entry including the worker properties to be masked.
+     * 
+     * @return the string of the given entry or the new map to be logged.
+     */
+    private String maskSensitiveData(final Map.Entry<Object,Object> entry) {
+        try {
+            String s = new String(entry.getValue().toString()).trim();
+            if (s.startsWith("{")) {
+                s = s.substring(1, s.length());
+            }
+            if (s.endsWith("}")) {
+                s = s.substring(0, s.length() - 1);
+            }
+            // The map by the splitter is an immutable map.
+            final Map<String,String> map = Splitter.on(", ").withKeyValueSeparator("=").split(s);
+            final Map<String,String> newMap = new HashMap<>();
+            for (String key : map.keySet()) {
+                if ("appKey".equals(key) || "proxyPass".equals(key)) {
+                    newMap.put(key, "******");
+                } else {
+                    newMap.put(key, map.get(key));
+                }
+            }
+            return newMap.toString();
+        } catch (Exception e) {
+            // If the map cannot be parsed with the splitter, e.g. the user uses ', ' in some field.
+            log.warn("Failed to parse worker properties: " + e.getMessage());
+        }
+        return entry.getValue().toString();
     }
 
 }

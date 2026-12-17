@@ -13,6 +13,26 @@
 
 package org.ejbca.core.ejb;
 
+import java.io.ByteArrayInputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.security.CodeSource;
+import java.security.SecureRandom;
+import java.security.Security;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.logging.LogManager;
+
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.cesecore.audit.AuditDevicesConfig;
@@ -33,11 +53,12 @@ import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLoc
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.config.CesecoreConfiguration;
+import org.cesecore.config.ConfigurationHolder;
+import org.cesecore.config.GlobalCesecoreConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.keys.token.CryptoTokenFactory;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
+import org.cesecore.keys.token.CryptoTokenSessionLocal;
+import org.cesecore.util.Log4jLogRedactionRedactHandler;
 import org.ejbca.config.EjbcaConfiguration;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.ejb.audit.enums.EjbcaEventTypes;
@@ -45,7 +66,6 @@ import org.ejbca.core.ejb.audit.enums.EjbcaModuleTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaServiceTypes;
 import org.ejbca.core.ejb.authorization.AuthorizationSystemSessionLocal;
 import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionLocal;
-import org.ejbca.core.ejb.ocsp.OcspKeyRenewalSessionLocal;
 import org.ejbca.core.ejb.ocsp.OcspResponseCleanupSessionLocal;
 import org.ejbca.core.ejb.ocsp.OcspResponseGeneratorSessionLocal;
 import org.ejbca.core.ejb.ra.EndEntityAccessSessionLocal;
@@ -57,35 +77,26 @@ import org.ejbca.core.ejb.upgrade.UpgradeSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
+import org.ejbca.core.protocol.scep.ScepKeyRenewalSessionLocal;
 import org.ejbca.util.DatabaseIndexUtil;
 import org.ejbca.util.JDBCUtil;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.PreDestroy;
-import javax.ejb.ConcurrencyManagement;
-import javax.ejb.ConcurrencyManagementType;
-import javax.ejb.EJB;
-import javax.ejb.Singleton;
-import javax.ejb.Startup;
-import javax.ejb.TransactionManagement;
-import javax.ejb.TransactionManagementType;
-import java.io.ByteArrayInputStream;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
-import java.security.CodeSource;
-import java.security.SecureRandom;
-import java.security.Security;
-import java.security.cert.CertificateException;
-import java.security.cert.CertificateFactory;
-import java.security.cert.X509Certificate;
-import java.util.Arrays;
-import java.util.Date;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.Set;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.crypto.provider.CryptoProviderConfigurationCache;
+import com.keyfactor.util.string.StringConfigurationCache;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import jakarta.ejb.ConcurrencyManagement;
+import jakarta.ejb.ConcurrencyManagementType;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Singleton;
+import jakarta.ejb.Startup;
+import jakarta.ejb.TransactionManagement;
+import jakarta.ejb.TransactionManagementType;
 
 /**
  * Singleton used to start services and perform upgrade tasks at startup.
@@ -98,7 +109,7 @@ public class StartupSingletonBean {
 
     private static final Logger log = Logger.getLogger(StartupSingletonBean.class);
     private final AuthenticationToken authenticationToken = new AlwaysAllowLocalAuthenticationToken("Application internal");
-    
+
     @EJB
     private AuthorizationSessionLocal authorizationSession;
     @EJB
@@ -122,8 +133,6 @@ public class StartupSingletonBean {
     @EJB
     private SecurityEventsLoggerSessionLocal logSession;
     @EJB
-    private OcspKeyRenewalSessionLocal ocspKeyRenewalSession;
-    @EJB
     private OcspResponseGeneratorSessionLocal ocspResponseGeneratorSession;
     @EJB
     private UpgradeSessionLocal upgradeSession;
@@ -131,6 +140,12 @@ public class StartupSingletonBean {
     private ServiceSessionLocal serviceSession;
     @EJB
     private OcspResponseCleanupSessionLocal ocspResponseCleanupSession;
+    @EJB
+    private ScepKeyRenewalSessionLocal scepKeyRenewalSession;
+    @EJB
+    private CryptoTokenSessionLocal cryptoTokenSession;
+    @EJB
+    private EnterpriseEditionEjbBridgeSessionLocal enterpriseEditionEjbBridgeSession;
 
     @PreDestroy
     private void shutdown() {
@@ -139,29 +154,46 @@ public class StartupSingletonBean {
         // Make a log row that EJBCA is stopping
         //final Map<String, Object> details = new LinkedHashMap<String, Object>();
         //details.put("msg", iMsg);
-        //logSession.log(EjbcaEventTypes.EJBCA_STOPPING, EventStatus.SUCCESS, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA, authenticationToken.toString(), null, null, null, details);                
+        //logSession.log(EjbcaEventTypes.EJBCA_STOPPING, EventStatus.SUCCESS, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA, authenticationToken.toString(), null, null, null, details);
     }
 
-    
+
+    /**
+     * Verifies that no HSM crypto tokens are configured when running EJBCA Community Edition.
+     * HSM and hardware security module support is an Enterprise Edition feature only.
+     * If any unsupported token types are found in the database, startup is aborted.
+     * The set of CE-supported crypto types is defined in {@code CryptoTokenSessionBean}.
+     *
+     * @throws IllegalStateException if running Community Edition and HSM crypto tokens are present in the database
+     */
+    private void checkHsmTokensNotUsedInCommunityEdition() {
+        if (!enterpriseEditionEjbBridgeSession.isRunningEnterprise() && cryptoTokenSession.hasNonCeSupportedTokenTypes()) {
+            final String msg = "EJBCA Community Edition does not support HSM crypto tokens. "
+                    + "Remove all HSM crypto tokens before starting EJBCA Community Edition.";
+            log.error(msg);
+            throw new IllegalStateException(msg);
+        }
+    }
+
     /** Checks that a class is loaded by a classloader that is local to the ejbca.ear deployment.
      * This check is probably JBoss / WildFly specific but not certain. We want to check this so we can detect if JBoss / WildFly bundles jars that we use so we risk having a version conflict.
-     * 
+     *
      * A classloader that is from the main/core JBoss/WildFly modules is typically printed like:
      * <code>
-     * org.bouncycastle.jcajce.provider.asymmetric.x509.X509CertificateObject(6034186b).ClassLoader=ModuleClassLoader for Module "org.bouncycastle" from local module loader @649d209a 
-     * </code> 
+     * org.bouncycastle.jcajce.provider.asymmetric.x509.X509CertificateObject(6034186b).ClassLoader=ModuleClassLoader for Module "org.bouncycastle" from local module loader @649d209a
+     * </code>
      * while a classloader from the ejbca.ear space is printed like:
      * <code>
      * org.bouncycastle.jcajce.provider.asymmetric.x509.X509CertificateObject(362bcba0).ClassLoader=ModuleClassLoader for Module "deployment.ejbca.ear" from Service Module Loader
      * </code>
-     * 
+     *
      * @param clazz the class that we want to check which classloader it comes from. For example org.bouncycastle.jcajce.provider.asymmetric.x509.X509CertificateObject.class
      */
     private static void checkClassLoaderIsEJBCA(Class<? extends X509Certificate> clazz) {
         StringBuffer results = new StringBuffer();
         ClassLoader cl = clazz.getClassLoader();
         results.append("\n" + clazz.getName() + "(" + Integer.toHexString(clazz.hashCode()) + ").ClassLoader=" + cl);
-        // We want classes (that we check here) to be loaded from the EJBCA application classloader, and not by the 
+        // We want classes (that we check here) to be loaded from the EJBCA application classloader, and not by the
         // JBoss/WildFly main classloader
         if (results.indexOf("ejbca.ear") == -1) {
             CodeSource clazzCS = clazz.getProtectionDomain().getCodeSource();
@@ -170,7 +202,7 @@ public class StartupSingletonBean {
             } else {
                 results.append("\n++++Null CodeSource");
             }
-            log.error("BouncyCastle is not loaded by an EJBCA classloader, version conflict is likely: "+clazz.getName()+": "+results.toString());            
+            log.error("BouncyCastle is not loaded by an EJBCA classloader, version conflict is likely: "+clazz.getName()+": "+results.toString());
         } else {
             log.info("BouncyCastle provider is from our ejbca.ear classloader.");
         }
@@ -193,8 +225,11 @@ public class StartupSingletonBean {
     @PostConstruct
     private void startup() {
         //
-        // Run all "safe" initializations first, 
+        // Run all "safe" initializations first,
         // i.e. those that does not depend on other running beans, components etc
+        LogManager.getLogManager().getLogger("com.keyfactor").addHandler(new Log4jLogRedactionRedactHandler());
+        LogManager.getLogManager().getLogger("org.ejbca").addHandler(new Log4jLogRedactionRedactHandler());
+        LogManager.getLogManager().getLogger("org.cesecore").addHandler(new Log4jLogRedactionRedactHandler());
 
         // Log a startup message
         String iMsg = InternalEjbcaResources.getInstance().getLocalizedMessage("startservice.startup", GlobalConfiguration.EJBCA_VERSION);
@@ -209,16 +244,35 @@ public class StartupSingletonBean {
         CryptoProviderTools.removeBCProvider();
         CryptoProviderTools.installBCProvider();
 
+        GlobalCesecoreConfiguration globalCesecoreConfiguration = (GlobalCesecoreConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCesecoreConfiguration.CESECORE_CONFIGURATION_ID);
+        
+        // Register forbidden characters
+        StringConfigurationCache.INSTANCE.setForbiddenCharacters(globalCesecoreConfiguration.getForbiddenCharacters());
+        
+        //Register password encryption count
+        final String encryptionCount = ConfigurationHolder.getString("password.encryption.count");
+        if (StringUtils.isNumeric(encryptionCount)) {
+            StringConfigurationCache.INSTANCE.setPasswordEncryptionCount(Integer.valueOf(encryptionCount) );
+        }
+
+        //Register encryption key
+        StringConfigurationCache.INSTANCE.setEncryptionKey(ConfigurationHolder.getString("password.encryption.key").toCharArray());
+
+        final String disableHashingSignMechanisms = ConfigurationHolder.getString("pkcs11.disableHashingSignMechanisms");
+        CryptoProviderConfigurationCache.INSTANCE.setP11disableHashingSignMechanisms(disableHashingSignMechanisms==null || Boolean.parseBoolean(disableHashingSignMechanisms.trim()));
+
+        CryptoProviderConfigurationCache.INSTANCE.setKeystoreCacheEnabled(Boolean.parseBoolean(ConfigurationHolder.getString("cryptotoken.keystorecache")));
+
         // Run java seed collector, that can take a little time the first time it is run
         log.debug(">startup initializing random seed, can take a little time...");
-        SecureRandom rand = new SecureRandom();
+        SecureRandom rand = RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm());
         rand.nextInt();
         log.debug(">startup finished initializing random seed");
-        
+
         //
         // Start services that requires calling other beans or components
         //
-        
+
         // We really need BC to be installed. This is an attempt to fix a bug where the ServiceSessionBean
         // crashes from not finding the BC-provider.
         int waitTime = 0;
@@ -243,16 +297,18 @@ public class StartupSingletonBean {
             throw new IllegalStateException(e1.getMessage());
         }
 
-        /* 
+        /*
          * Trigger ServiceLoader for AuthenticationTokens at startup, since this is a critical function it makes
          * debugging nicer if the available tokens are shown at startup
          */
         log.info("Registered AuthenticationTokens " + AccessMatchValueReverseLookupRegistry.INSTANCE.getAllTokenTypes().toString());
         // We have to read CAs into cache (and upgrade them) early, because the log system may use CAs for signing logs
-        
+
         log.debug(">startup CryptoTokenFactory just to load those classes that are available");
         CryptoTokenFactory.instance();
-        
+
+        checkHsmTokensNotUsedInCommunityEdition();
+
         authorizationSession.scheduleBackgroundRefresh();
         // Load CAs at startup to improve impression of speed the first time a CA is accessed, it takes a little time to load it.
         log.debug(">startup loading CAs into cache");
@@ -265,7 +321,7 @@ public class StartupSingletonBean {
         // Make a log row that EJBCA is starting
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", iMsg);
-        logSession.log(EjbcaEventTypes.EJBCA_STARTING, EventStatus.SUCCESS, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA, authenticationToken.toString(), null, getHostName(), null, details);               
+        logSession.log(EjbcaEventTypes.EJBCA_STARTING, EventStatus.SUCCESS, EjbcaModuleTypes.SERVICE, EjbcaServiceTypes.EJBCA, authenticationToken.toString(), null, getHostName(), null, details);
 
         // Log the type of security audit configuration that we have enabled.
         log.debug(">startup security audit device configuration");
@@ -279,7 +335,7 @@ public class StartupSingletonBean {
                 final String msg = InternalEjbcaResources.getInstance().getLocalizedMessage("startservices.noprotectedauditdevices");
                 final Map<String, Object> logdetails = new LinkedHashMap<>();
                 logdetails.put("msg", msg);
-                logSession.log(EventTypes.LOG_MANAGEMENT_CHANGE, EventStatus.VOID, ModuleTypes.SECURITY_AUDIT, ServiceTypes.CORE, authenticationToken.toString(), null, null, null, logdetails);                
+                logSession.log(EventTypes.LOG_MANAGEMENT_CHANGE, EventStatus.VOID, ModuleTypes.SECURITY_AUDIT, ServiceTypes.CORE, authenticationToken.toString(), null, null, null, logdetails);
             }
         }
 
@@ -293,7 +349,7 @@ public class StartupSingletonBean {
         } catch (Exception e) {
             log.error("Error init ServiceSession: ", e);
         }
-        
+
         // Load Certificate profiles at startup to upgrade them if needed
         log.debug(">startup loading CertificateProfile to check for upgrades");
         try {
@@ -301,16 +357,16 @@ public class StartupSingletonBean {
         } catch (Exception e) {
             log.error("Error initializing certificate profiles: ", e);
         }
-        
+
         // Load EndEntity profiles at startup to upgrade them if needed
         // And add this node to list of nodes
         log.debug(">startup loading EndEntityProfile to check for upgrades");
         try {
-            endEntityProfileSession.initializeAndUpgradeProfiles();         
+            endEntityProfileSession.initializeAndUpgradeProfiles();
         } catch (Exception e) {
             log.error("Error initializing end entity profiles: ", e);
         }
-        
+
         if (EjbcaConfiguration.getIsNodeTrackingEnabled()) {
             // Add this node's hostname to list of nodes
             log.debug(">startup checking if this node is in the list of nodes");
@@ -327,9 +383,11 @@ public class StartupSingletonBean {
                 }
             } catch (Exception e) {
                 log.error("Error adding host to node list in global configuration: ", e);
-            } 
+            }
         }
 
+        log.debug(">startup loading node level redaction settings");
+        globalConfigurationSession.getCachedConfiguration(GlobalCesecoreConfiguration.CESECORE_CONFIGURATION_ID);
         log.debug(">startup checking for unique issuerDN,serialNumber index");
         // Call the check for unique index, since first invocation will perform the database
         // operation and avoid a performance hit for the first request where this is checked.
@@ -342,8 +400,8 @@ public class StartupSingletonBean {
         } else {
             certificateStoreSession.setUniqueCertificateSerialNumberIndex(unique);
         }
-        
-        log.debug(">startup performing (automatic) upgrades, if needed"); 
+
+        log.debug(">startup performing (automatic) upgrades, if needed");
         // Perform (automatic) upgrades, if needed
         upgradeSession.performPreUpgrade(isFreshInstallation);
         upgradeSession.performUpgrade();
@@ -353,9 +411,6 @@ public class StartupSingletonBean {
         // Start CA certificate cache reload
         log.debug(">startup start CA certificate cache reload");
         certificateStoreSession.initTimers();
-        // Start legacy background service for renewal of OCSP signers via EJBCA WS calls to CA
-        log.debug(">startup start OCSP renewal background service");
-        ocspKeyRenewalSession.startTimer();
         // Verify that the EJB CLI user (if present) cannot be used to generate certificates
         log.debug(">startup verifying that EJBCA CLI user can not be used to generate a certificate");
         final String cliUsername = EjbcaConfiguration.getCliDefaultUser();
@@ -380,18 +435,22 @@ public class StartupSingletonBean {
         log.debug(">startup start OCSP clean up job");
         ocspResponseCleanupSession.start();
 
+        // Start the SCEP key renewal job, if SCEP is enabled
+        log.debug(">startup start SCEP keys renewal job job");
+        scepKeyRenewalSession.start();
+
         log.debug(">startup completed");
     }
-    
 
-    /** Method that checks if we have an integrity protected security audit device configured, and in that case logs the configuration startup 
-     * 
-     * @param admin an authentication token used to log the configuration management startup (logged as a change as audit is configured during startup from properties file) 
+
+    /** Method that checks if we have an integrity protected security audit device configured, and in that case logs the configuration startup
+     *
+     * @param admin an authentication token used to log the configuration management startup (logged as a change as audit is configured during startup from properties file)
      * @param loggerIds the configured loggers among which we look for the protected device
      * @return true if there is an integrity protected audit device and is was configured during startup (and audit log of this config was made)
      */
     private boolean checkForProtectedAudit(AuthenticationToken admin, final Set<String> loggerIds) {
-        boolean ret = false;                                            
+        boolean ret = false;
         // See if we have IntegrityProtectedDevice configured, due to class loading constraints we can not use IntegrityProtectedDevice.class.getSimpleName().
         // This is admin-gui and does not have access to that class
         final String integrityProtectedName = "IntegrityProtectedDevice";
@@ -411,9 +470,9 @@ public class StartupSingletonBean {
                     // create method ProtectedDataConfiguration.getKeyId(String)
                     Method getKeyId = c.getMethod("getKeyId", String.class);
                     // create method ProtectedDataConfiguration.getProtectVersion(int)
-                    Method getProtectVersion = c.getMethod("getProtectVersion", Integer.TYPE);
+                    Method getProtectVersion = c.getMethod("getProtectVersion", Integer.class);
                     // create method ProtectedDataConfiguration.getKeyLabel(int)
-                    Method getKeyLabel = c.getMethod("getKeyLabel", Integer.TYPE);
+                    Method getKeyLabel = c.getMethod("getKeyLabel", Integer.class);
                     // Call ProtectedDataConfiguration.instance().getKeyId
                     final String auditTableName = AuditRecordData.class.getSimpleName();
                     final Integer keyid = (Integer)getKeyId.invoke(config, auditTableName);
@@ -427,7 +486,7 @@ public class StartupSingletonBean {
                             logdetails.put("protectVersion", protectVersion);
                             logdetails.put("keyLabel", keyLabel);
                             logSession.log(EventTypes.LOG_MANAGEMENT_CHANGE, EventStatus.SUCCESS, ModuleTypes.SECURITY_AUDIT, ServiceTypes.CORE, admin.toString(), null, null, null, logdetails);
-                            ret = true;                                            
+                            ret = true;
                         } else {
                             log.debug("No database integrity protection enabled for AuditRecordData.");
                         }
@@ -451,19 +510,19 @@ public class StartupSingletonBean {
         }
         return ret;
     }
-    
+
     /**
      * @return The host's name or null if it could not be determined.
      */
     private String getHostName() {
         String hostname = null;
         try {
-            InetAddress addr = InetAddress.getLocalHost();    
+            InetAddress addr = InetAddress.getLocalHost();
             // Get hostname
             hostname = addr.getHostName();
         } catch (UnknownHostException e) {
             log.error("Hostname could not be determined", e);
         }
         return hostname;
-    }    
+    }
 }

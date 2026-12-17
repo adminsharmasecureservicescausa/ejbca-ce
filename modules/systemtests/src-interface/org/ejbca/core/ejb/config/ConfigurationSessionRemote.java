@@ -14,7 +14,7 @@ package org.ejbca.core.ejb.config;
 
 import java.util.Properties;
 
-import javax.ejb.Remote;
+import jakarta.ejb.Remote;
 
 /**
  * @version $Id$
@@ -59,4 +59,11 @@ public interface ConfigurationSessionRemote {
 
     /** @return all currently used properties */
     Properties getAllProperties();
+    
+    /**
+     * Allows changing the timeout for the peer connection pool for tests. 
+     * 
+     * @param timeout the desired timeout
+     */
+    void setPeerConnectorPoolTimeout(final int timeout);
 }

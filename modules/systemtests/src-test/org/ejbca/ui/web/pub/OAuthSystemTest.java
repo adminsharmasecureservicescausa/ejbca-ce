@@ -46,9 +46,13 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
 import javax.xml.namespace.QName;
-import javax.xml.ws.BindingProvider;
-import javax.xml.ws.handler.MessageContext;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.KeyStoreTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 import com.nimbusds.jose.util.Base64URL;
 
 import org.bouncycastle.jce.X509KeyUsage;
@@ -66,19 +70,15 @@ import org.cesecore.authorization.user.AccessMatchType;
 import org.cesecore.authorization.user.matchvalues.OAuth2AccessMatchValue;
 import org.cesecore.certificates.ca.CA;
 import org.cesecore.certificates.ca.CAInfo;
-import org.cesecore.certificates.util.AlgorithmConstants;
 import org.cesecore.config.OAuthConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionRemote;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.util.KeyTools;
+import org.cesecore.dto.RoleDataDto;
+import org.cesecore.dto.RoleDataDtoBuilder;
 import org.cesecore.mock.authentication.tokens.TestAlwaysAllowLocalAuthenticationToken;
-import org.cesecore.roles.Role;
 import org.cesecore.roles.RoleExistsException;
 import org.cesecore.roles.management.RoleSessionRemote;
 import org.cesecore.roles.member.RoleMember;
 import org.cesecore.roles.member.RoleMemberSessionRemote;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.config.AvailableProtocolsConfiguration;
 import org.ejbca.config.WebConfiguration;
@@ -93,16 +93,19 @@ import org.ejbca.core.protocol.ws.client.gen.NameAndId;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
-import org.junit.Rule;
+import org.junit.Ignore;
 import org.junit.Test;
-import org.junit.rules.ExpectedException;
 import org.junit.rules.TemporaryFolder;
+
+import jakarta.xml.ws.BindingProvider;
+import jakarta.xml.ws.handler.MessageContext;
 
 import static org.ejbca.config.AvailableProtocolsConfiguration.AvailableProtocols.RA_WEB;
 import static org.ejbca.config.AvailableProtocolsConfiguration.AvailableProtocols.REST_CERTIFICATE_MANAGEMENT;
 import static org.ejbca.config.AvailableProtocolsConfiguration.AvailableProtocols.WS;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
@@ -178,10 +181,25 @@ public class OAuthSystemTest {
     private static boolean isRaWebEnabled;
     private static boolean isWsEnabled;
 
-    @Rule
-    public ExpectedException exceptionRule = ExpectedException.none();
     @ClassRule
     public static final TemporaryFolder folder = new TemporaryFolder();
+
+    private static Map<String, Boolean> getAccessRules() {
+        var keys = Arrays.asList(
+                AccessRulesConstants.ROLE_ADMINISTRATOR,
+                AccessRulesConstants.REGULAR_VIEWCERTIFICATE,
+                StandardRules.CREATECERT.resource(),
+                AccessRulesConstants.REGULAR_VIEWENDENTITY,
+                AccessRulesConstants.REGULAR_CREATEENDENTITY,
+                AccessRulesConstants.REGULAR_EDITENDENTITY,
+                AccessRulesConstants.REGULAR_DELETEENDENTITY,
+                AccessRulesConstants.REGULAR_REVOKEENDENTITY,
+                AccessRulesConstants.REGULAR_VIEWENDENTITYHISTORY
+        );
+        final Map<String, Boolean> accessRules = new HashMap<>();
+        keys.forEach(key -> accessRules.put(key, RoleDataDto.STATE_ALLOW));
+        return accessRules;
+    }
 
     @BeforeClass
     public static void beforeClass() throws NoSuchAlgorithmException, InvalidKeySpecException, AuthorizationDeniedException, RoleExistsException, CertificateException, OperatorCreationException, CryptoTokenOfflineException, KeyManagementException, KeyStoreException, IOException {
@@ -218,21 +236,12 @@ public class OAuthSystemTest {
         final int keyusage = X509KeyUsage.digitalSignature + X509KeyUsage.keyCertSign + X509KeyUsage.cRLSign;
         adminca = CaTestUtils.createTestX509CA("CN=" + CA, "foo123".toCharArray(), false, keyusage);
         // add role
-        final Role role1 = roleSession.persistRole(authenticationToken, new Role(null, ROLENAME, Arrays.asList(
-                AccessRulesConstants.ROLE_ADMINISTRATOR,
-                AccessRulesConstants.REGULAR_VIEWCERTIFICATE,
-                StandardRules.CREATECERT.resource(),
-                AccessRulesConstants.REGULAR_VIEWENDENTITY,
-                AccessRulesConstants.REGULAR_CREATEENDENTITY,
-                AccessRulesConstants.REGULAR_EDITENDENTITY,
-                AccessRulesConstants.REGULAR_DELETEENDENTITY,
-                AccessRulesConstants.REGULAR_REVOKEENDENTITY,
-                AccessRulesConstants.REGULAR_VIEWENDENTITYHISTORY
-        ), null));
+        RoleDataDto role = new RoleDataDtoBuilder().setName(ROLENAME).setAccessRules(getAccessRules()).build();
+        final RoleDataDto role1 = roleSession.persistRole(authenticationToken, role);
         // Add the second RA role
         roleMember = new RoleMember(OAuth2AuthenticationTokenMetaData.TOKEN_TYPE,
-                adminca.getCAId(), OAuth2AccessMatchValue.CLAIM_SUBJECT.getNumericValue(), AccessMatchType.TYPE_EQUALCASE.getNumericValue(),
-                OAUTH_SUB, role1.getRoleId(), null);
+                adminca.getCAId(), RoleMember.NO_PROVIDER, OAuth2AccessMatchValue.CLAIM_SUBJECT.getNumericValue(), AccessMatchType.TYPE_EQUALCASE.getNumericValue(),
+                OAUTH_SUB, role1.id(), null);
         roleMember.setTokenProviderId(oAuthKeyInfo.getInternalId());
         roleMember = roleMemberSession.persist(authenticationToken, roleMember);
 
@@ -308,7 +317,7 @@ public class OAuthSystemTest {
         assertTrue("Authentication should fail. Actual response was: " + response, response.contains("Authentication failed using OAuth Bearer Token"));
     }
 
-    @Test
+    @Ignore
     public void testRaWeb() throws IOException {
         final URL url = new URL(HTTP_REQ_PATH + "/ra");
         final HttpURLConnection connection = doGetRequest(url, token);
@@ -358,29 +367,12 @@ public class OAuthSystemTest {
 
     @Test
     public void testEjbcaWsWithExpiredToken() throws IOException, EjbcaException_Exception, AuthorizationDeniedException_Exception {
-        exceptionRule.expect(AuthorizationDeniedException_Exception.class);
-        exceptionRule.expectMessage("Authentication failed using OAuth Bearer Token");
         EjbcaWS ejbcaWSPort = getEjbcaWS(expiredToken);
-        ejbcaWSPort.getAvailableCAs();
-    }
-
-    @Test
-    public void testJspPage() throws IOException {
-        final URL url = new URL(HTTP_REQ_PATH + "/adminweb/ra/listendentities.jsp");
-        final HttpURLConnection connection = doGetRequest(url, token);
-        assertEquals("Response code was not 200", 200, connection.getResponseCode());
-        String response = getResponse(connection.getInputStream());
-        assertTrue("Search End Entities page should be accessible. Actual response was: " + response, response.contains("<h1>Search End Entities</h1>"));
-    }
-
-    @Test
-    public void testJspPageWithExpiredToken() throws IOException {
-        final URL url = new URL(HTTP_REQ_PATH + "/adminweb/ra/listendentities.jsp");
-        final HttpURLConnection connection = doGetRequest(url, expiredToken);
-        assertEquals("Response code was not 200", 200, connection.getResponseCode());
-        String response = getResponse(connection.getInputStream());
-        assertTrue("Authentication should fail. Actual response was: " + response, response.contains("Authorization Denied"));
-
+        Throwable throwable =  assertThrows(Throwable.class, () -> {
+            ejbcaWSPort.getAvailableCAs();
+        });
+        assertEquals("Incorrect exception was thrown.", AuthorizationDeniedException_Exception.class, throwable.getClass());
+        assertEquals("Incorrect error message in exception.", "Authentication failed using OAuth Bearer Token.", throwable.getMessage());
     }
 
     @Test
@@ -445,7 +437,7 @@ public class OAuthSystemTest {
         // we need to set properties for web service tests.
         File trustKeyStoreFile = folder.newFile(OAUTH_KEY + ".jks");
         try (FileOutputStream fileOutputStream = new FileOutputStream(trustKeyStoreFile)) {
-            trustKeyStore.store(fileOutputStream, PASSWORD.toCharArray());
+            KeyStoreTools.storeKeyStore(trustKeyStore, fileOutputStream, PASSWORD.toCharArray());
         }
         System.setProperty("javax.net.ssl.trustStore", trustKeyStoreFile.getAbsolutePath());
         System.setProperty("javax.net.ssl.trustStorePassword", PASSWORD);

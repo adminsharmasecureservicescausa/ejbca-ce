@@ -14,8 +14,9 @@ package org.cesecore.certificates.ca;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.certificates.certificate.CertificateWrapper;
 import org.cesecore.keybind.InternalKeyBindingNonceConflictException;
+
+import com.keyfactor.util.certificate.CertificateWrapper;
 
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
@@ -58,6 +59,8 @@ signature
  */
 public interface CaSession {
 
+    
+    
     /** Adds a CA to the database 
      * 
      * @param admin AuthenticationToken of admin
@@ -83,11 +86,18 @@ public interface CaSession {
     void editCA(final AuthenticationToken admin, final CAInfo cainfo) throws CADoesntExistsException, AuthorizationDeniedException, InternalKeyBindingNonceConflictException, CaMsCompatibilityIrreversibleException;
 
     /**
-     * Method returning id's of all CA's in system.
+     * Method returning id's of all CAs in system.
      * 
-     * @return a List (Integer) of CA id's
+     * @return a List (Integer) of CA ids
      */
     List<Integer> getAllCaIds();
+
+    /**
+     * Method returning id's of all CAs in system after refreshing cache.
+     *
+     * @return a List (Integer) of CA ids
+     */
+    List<Integer> getAllCaIdsWithoutCache();
 
     /**
      * Method returning id's of all CA's available to the system that the
@@ -120,6 +130,22 @@ public interface CaSession {
       * @see #getAuthorizedCaNames
       */
      TreeMap<String,Integer> getAuthorizedCaNamesToIds(AuthenticationToken admin);
+
+    /**
+     * Like {@link #getAuthorizedCaNames(AuthenticationToken)}, but returns a TreeMap which includes the CA Id as well and forces the cache to be updated.
+     * @param admin AuthenticationToken of admin
+     * @return a Collection<String> of available CA names
+     * @see #getAuthorizedCaNames
+     */
+    TreeMap<String,Integer> getAuthorizedCaNamesToIdsWithoutCache(AuthenticationToken admin);
+
+     /**
+      * Like {@link #getAuthorizedCaIds(AuthenticationToken)}, but returns a TreeMap which includes the CA Name as well.
+      * @param admin AuthenticationToken of admin
+      * @return a Collection<String> of available CA names
+      * @see #getAuthorizedCaIds
+      */
+     TreeMap<Integer,String> getAuthorizedCaIdsToNames(AuthenticationToken admin);
      
      /**
       * Method returning info objects for all CA's available to the system that the administrator is authorized to. 
@@ -203,8 +229,16 @@ public interface CaSession {
      * @throws AuthorizationDeniedException if the client does not fulfill the authorization requirements specified above.
      * @throws CADoesntExistsException if the CA with the CA name given as input does not exist.
      */
-    Collection<CertificateWrapper> getCaChain(AuthenticationToken authenticationToken, String caName)
+    List<CertificateWrapper> getCaChain(AuthenticationToken authenticationToken, String caName)
             throws AuthorizationDeniedException, CADoesntExistsException;
+    
+    /**
+     * Retrieves a certificate chain. 
+     *
+     * @param caid  is the issuerdn.hashCode()
+     * @return Collection of Certificate, the certificate chain, never null.
+     */
+    List<Certificate> getCertificateChain(int caid);
     
     /**
      * Method used to remove a CA from the system. You should first check that

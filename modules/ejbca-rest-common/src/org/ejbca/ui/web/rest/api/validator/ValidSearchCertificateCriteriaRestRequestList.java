@@ -18,10 +18,10 @@ import static org.ejbca.ui.web.rest.api.io.request.SearchCertificateCriteriaRest
 import static org.ejbca.ui.web.rest.api.io.request.SearchCertificateCriteriaRestRequest.CriteriaProperty;
 import static org.ejbca.ui.web.rest.api.io.request.SearchCertificateCriteriaRestRequest.CriteriaOperation;
 
-import javax.validation.Constraint;
-import javax.validation.ConstraintValidator;
-import javax.validation.ConstraintValidatorContext;
-import javax.validation.Payload;
+import jakarta.validation.Constraint;
+import jakarta.validation.ConstraintValidator;
+import jakarta.validation.ConstraintValidatorContext;
+import jakarta.validation.Payload;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
@@ -84,6 +84,7 @@ public @interface ValidSearchCertificateCriteriaRestRequestList {
             }
             // Count criteria properties
             int queryCount = 0;
+            int stringPropertyCount = 0;
             int statusCount = 0;
             int issuedDateBeforeCount = 0;
             int issuedDateAfterCount = 0;
@@ -99,6 +100,13 @@ public @interface ValidSearchCertificateCriteriaRestRequestList {
                     switch (criteriaProperty) {
                         case QUERY:
                             queryCount++;
+                            break;
+                        case USERNAME:
+                        case SUBJECT_DN:
+                        case SUBJECT_ALT_NAME:
+                        case SERIAL_NUMBER:
+                        case EXTERNAL_ACCOUNT_BINDING_ID:
+                            stringPropertyCount++;
                             break;
                         case STATUS:
                             statusCount++;
@@ -122,6 +130,12 @@ public @interface ValidSearchCertificateCriteriaRestRequestList {
             }
             if(queryCount > 1) {
                 ValidationHelper.addConstraintViolation(constraintValidatorContext, "{ValidSearchCertificateCriteriaRestRequestList.invalid.multipleQueries}");
+                return false;
+            }
+            // Introdued in 8.2.1. Same rule as for QUERY but creating a new since we need a new error message and can't change 
+            // ValidSearchCertificateCriteriaRestRequestList.invalid.multipleQueries. This would be an API breakage.
+            if(stringPropertyCount + queryCount > 1) {
+                ValidationHelper.addConstraintViolation(constraintValidatorContext, "{ValidSearchCertificateCriteriaRestRequestList.invalid.multipleStringCriteria}");
                 return false;
             }
             if(statusCount > CertificateStatus.values().length) {

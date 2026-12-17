@@ -16,22 +16,24 @@
 		<path refid="lib.bouncycastle.classpath"/>
 		<path refid="lib.log4j.classpath"/> 
 		<path refid="lib.commons-lang.classpath"/>
+		<path refid="lib.commons-text.classpath"/>
 		<path refid="lib.commons-config.classpath"/>
-		<path refid="lib.commons-collections.classpath"/>
+		<path refid="lib.commons-collections4.classpath"/>
 		<path refid="lib.commons-logging.classpath"/>
 		<path refid="lib.commons-io.classpath"/>
 		<path refid="lib.servlet.classpath"/>
 		<path refid="lib.ldap.classpath"/>
-		<path refid="lib.batik.classpath"/>
 		<path refid="lib.jee.classpath"/>
-		<path refid="lib.mail.classpath"/>
 		<path refid="lib.swagger.classpath"/>
 		<path refid="lib.json-simple.classpath"/>
 		<path refid="lib.hc.classpath"/>
 		<path refid="lib.adsddl.classpath"/>
+		<path refid="lib.jakarta.xml.ws-api.classpath"/>
 		<path location="${mod.cesecore-entity.lib}"/>
         <path location="${mod.cesecore-common.lib}"/>
         <path location="${mod.cesecore-ejb-interface.lib}"/>
+		<path refid="lib.x509-common-util.classpath" />
+		<path refid="lib.nimbus-jose-jwt.classpath"/> <!-- For parsing JWK keys in OAuthTools -->
 	</path>
 	
 	<!-- The buildservicemanifest needs additional classes in order to run. 
@@ -60,6 +62,8 @@
         <path location="${mod.cesecore-ejb.lib}"/>
 		<path location="${mod.edition-specific-interface.lib}"/>
 		<path location="${mod.edition-specific-ejb.lib}"/>
+		<path refid="lib.cryptotokens.classpath"/>
+        <path refid="lib.mockito.classpath"/>
 	</path>
 	
 	<path id="test.classpath">
@@ -71,6 +75,7 @@
 		<path refid="lib.xmlpull.classpath"/>
 		<path refid="lib.junit.classpath"/>
 		<path refid="lib.nimbus-jose-jwt.classpath"/>
+        <path refid="lib.slf4japi.classpath"/>
 	</path>
 
 	<target name="build-common" description="Build the ejbca-common JAR" depends="compile-common">
@@ -96,50 +101,50 @@
         	 classpathref="compile-common.classpath"/>
 	</target>
 	
-	<target name="test-common" depends="compile-tests" description="Run tests for this module, use -Dtest.includep11=true to include P11 tests">
+	<target name="test:unit" depends="compile-tests" description="Run unit tests for this module, use -Dtest.includep11=true to include P11 tests">
 		<antcall target="showtime" inheritall="true" inheritrefs="true"/>
     	<echo message="pkcs11-exclude=${p11exclude}"/>
 		<echo message=" ** Running unit tests in parallel chunks. Console output will be a bit scrambled.. **"/>
 		<parallel>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="org/ejbca/core/model/ra/*Test.class" />
+				<param name="test-subprocess.include-pattern" value="org/ejbca/core/model/ra/*UnitTest.class" />
 				<param name="test-subprocess.exclude-pattern" value="" />
 			</antcall>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="org/ejbca/core/model/**/*Test.class" />
-				<param name="test-subprocess.exclude-pattern" value="org/ejbca/core/model/ra/*Test.class" />
+				<param name="test-subprocess.include-pattern" value="org/ejbca/core/model/**/*UnitTest.class" />
+				<param name="test-subprocess.exclude-pattern" value="org/ejbca/core/model/ra/*UnitTest.class" />
 			</antcall>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="org/ejbca/util/**/*Test.class" />
+				<param name="test-subprocess.include-pattern" value="org/ejbca/util/**/*UnitTest.class" />
 				<param name="test-subprocess.exclude-pattern" value="" />
 			</antcall>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="org/cesecore/certificates/ca/**/*Test.class" />
+				<param name="test-subprocess.include-pattern" value="org/cesecore/certificates/ca/**/*UnitTest.class" />
 				<param name="test-subprocess.exclude-pattern" value="${p11exclude}" />
 			</antcall>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="org/cesecore/certificates/util/**/*Test.class" />
+				<param name="test-subprocess.include-pattern" value="org/cesecore/certificates/util/**/*UnitTest.class" />
 				<param name="test-subprocess.exclude-pattern" value="" />
 			</antcall>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="org/cesecore/certificates/**/*Test.class" />
-				<param name="test-subprocess.exclude-pattern" value="org/cesecore/certificates/ca/**/*Test.class org/cesecore/certificates/util/**/*Test.class" />
+				<param name="test-subprocess.include-pattern" value="org/cesecore/certificates/**/*UnitTest.class" />
+				<param name="test-subprocess.exclude-pattern" value="org/cesecore/certificates/ca/**/*UnitTest.class org/cesecore/certificates/util/**/*UnitTest.class" />
 			</antcall>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="org/cesecore/util/**/*Test.class" />
+				<param name="test-subprocess.include-pattern" value="org/cesecore/util/**/*UnitTest.class" />
 				<param name="test-subprocess.exclude-pattern" value="" />
 			</antcall>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="org/cesecore/keys/**/*Test.class" />
+				<param name="test-subprocess.include-pattern" value="org/cesecore/keys/**/*UnitTest.class" />
 				<param name="test-subprocess.exclude-pattern" value="${p11exclude}" />
 			</antcall>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="org/ejbca/core/protocol/**/*Test.class" />
+				<param name="test-subprocess.include-pattern" value="org/ejbca/core/protocol/**/*UnitTest.class" />
 				<param name="test-subprocess.exclude-pattern" value="" />
 			</antcall>
 			<antcall target="test-subprocess" inheritall="true" inheritrefs="true">
-				<param name="test-subprocess.include-pattern" value="**/*Test.class" />
-				<param name="test-subprocess.exclude-pattern" value="org/ejbca/core/model/**/*Test.class org/ejbca/util/**/*Test.class org/cesecore/certificates/**/*Test.class org/cesecore/util/**/*Test.class org/ejbca/core/protocol/**/*Test.class org/cesecore/keys/**/*Test.class ${p11exclude}" />
+				<param name="test-subprocess.include-pattern" value="**/*UnitTest.class" />
+				<param name="test-subprocess.exclude-pattern" value="org/ejbca/core/model/**/*UnitTest.class org/ejbca/util/**/*UnitTest.class org/cesecore/certificates/**/*UnitTest.class org/cesecore/util/**/*UnitTest.class org/ejbca/core/protocol/**/*UnitTest.class org/cesecore/keys/**/*UnitTest.class ${p11exclude}" />
 			</antcall>
 		</parallel>
 		<antcall target="showtime" inheritall="true" inheritrefs="true"/>
@@ -159,7 +164,7 @@
 		</target>
 
 	<target name="runone" depends="compile-tests">
-		<fail message="'test.runone' is not set. Example -Dtest.runone=ApprovalExecutorUtilTest . You can also use -Dtest.showoutput=true to send test output to console." unless="test.runone" />
+		<fail message="'test.runone' is not set. Example -Dtest.runone=FooBarUnitTest . You can also use -Dtest.showoutput=true to send test output to console." unless="test.runone" />
 		<junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}">
 			<classpath>
 				<path refid="test.classpath"/>
@@ -183,7 +188,6 @@
 		<copy file="${log4j.test.file}" tofile="${ejbca-common.build-test.dir}/log4j.xml" failonerror="true"/>
 		<copy todir="${ejbca-common.build-test.dir}" failonerror="true">
 			<fileset dir="${ejbca.home}/src" includes="intresources/**"/>
-			<fileset dir="${ejbca.home}" includes="conf/extendedkeyusage.properties"/>
 		</copy>
 		<!-- systemtests.properties needs to be in the classpath, if it exists for targeting non-default environment-->
 		<copy file="${systemtests.properties.file}" todir="${ejbca-common.build-test.dir}" failonerror="false"/>

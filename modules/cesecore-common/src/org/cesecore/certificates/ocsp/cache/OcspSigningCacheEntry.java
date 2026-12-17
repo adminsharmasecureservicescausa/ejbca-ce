@@ -12,7 +12,18 @@
  *************************************************************************/
 package org.cesecore.certificates.ocsp.cache;
 
-import java.security.Principal;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.SHA1DigestCalculator;
+import org.apache.log4j.Logger;
+import org.bouncycastle.cert.ocsp.CertificateID;
+import org.bouncycastle.cert.ocsp.OCSPException;
+import org.bouncycastle.cert.ocsp.RespID;
+import org.bouncycastle.cert.ocsp.jcajce.JcaRespID;
+import org.cesecore.certificates.certificate.CertificateStatus;
+import org.cesecore.certificates.util.cert.CertificateUtils;
+import org.cesecore.config.GlobalOcspConfiguration;
+import org.cesecore.keybind.impl.OcspKeyBinding;
+
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -23,21 +34,9 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 
-import org.apache.log4j.Logger;
-import org.bouncycastle.cert.ocsp.CertificateID;
-import org.bouncycastle.cert.ocsp.OCSPException;
-import org.bouncycastle.cert.ocsp.RespID;
-import org.bouncycastle.cert.ocsp.jcajce.JcaRespID;
-import org.cesecore.certificates.certificate.CertificateStatus;
-import org.cesecore.certificates.ocsp.SHA1DigestCalculator;
-import org.cesecore.config.OcspConfiguration;
-import org.cesecore.keybind.impl.OcspKeyBinding;
-import org.cesecore.util.CertTools;
-
 /**
  * Hold information needed for creating an OCSP response without database lookups.
  * 
- * @version $Id$
  */
 public class OcspSigningCacheEntry {
 
@@ -61,21 +60,27 @@ public class OcspSigningCacheEntry {
     private final X509Certificate[] responseCertChain;
     private final boolean signingCertificateForOcspSigning;
     
-    // we flatten the CertificateIds SHA1 and SHA256 for simpler lookup
+    // only relevant if CA itself signs the OCSP response
+    private String crlSigningAlgorithm;
+    
+    // we flatten the CertificateIds SHA(1/256/384/512) for simpler lookup
+    // references to each CA X509Certificate is stored for each hash mechanism
+    // CertificateID is used to maintain similar convention to top level OCSP signing cache
     private Set<CertificateID> signedBehalfOfCaIds;
     private Map<CertificateID, X509Certificate> signedBehalfOfCaCerticates;
     private Map<CertificateID, CertificateStatus> signedBehalfOfCaStatus;
     
     /*
-     * reverse look up table for faster operation, expected OCSP request frequency is lot higher than cache reloads
-     * we need 2 maps for SHA1 and SHA256, see OcspSigningCache.getCertificateIDFromCertificate for reference
+     * reverse look up table for faster operation,
+     * there are multiple CertificateID for each issuer based on each hashing mechanism
+     * but we need this only for internal resolution, so any CertificateID is good
      */
-    private Map<Principal, CertificateID> issuerNameToCertIdMap1;
-    private Map<Principal, CertificateID> issuerNameToCertIdMap2;
+    private Map<String, CertificateID> issuerNameToCertIdMap;
 
     public OcspSigningCacheEntry(X509Certificate issuerCaCertificate, CertificateStatus issuerCaCertificateStatus,
             List<X509Certificate> signingCaCertificateChain, X509Certificate ocspSigningCertificate, PrivateKey privateKey,
-            String signatureProviderName, OcspKeyBinding ocspKeyBinding, OcspKeyBinding.ResponderIdType responderIdType) {
+            String signatureProviderName, OcspKeyBinding ocspKeyBinding, OcspKeyBinding.ResponderIdType responderIdType,
+            final GlobalOcspConfiguration globalOcspConfiguration) {
         this.caCertificateChain = signingCaCertificateChain;
         this.ocspSigningCertificate = ocspSigningCertificate;
         if (ocspSigningCertificate == null) {
@@ -98,7 +103,7 @@ public class OcspSigningCacheEntry {
         this.signatureProviderName = signatureProviderName;
         this.ocspKeyBinding = ocspKeyBinding;
         this.issuerCaCertificate = issuerCaCertificate;
-        this.certificateID = OcspSigningCache.getCertificateIDFromCertificate(issuerCaCertificate);
+        this.certificateID = CertificateUtils.getIdFromCertificate(issuerCaCertificate);
         this.issuerCaCertificateStatus = issuerCaCertificateStatus;
         this.responderIdType = responderIdType;
         if (signingCertificate==null) {
@@ -125,12 +130,13 @@ public class OcspSigningCacheEntry {
                 signingCertificateForOcspSigning = CertTools.isOCSPCert(signingCertificate);
             }
             signingCertificateIssuerDn = CertTools.getIssuerDN(signingCertificate);
-            signingCertificateIssuerDnRaw = signingCertificate.getIssuerDN().getName();
+            signingCertificateIssuerDnRaw = signingCertificate.getIssuerX500Principal().getName();
         }
         if (fullCertificateChain==null) {
             responseCertChain = null;
         } else {
-            responseCertChain = getResponseCertChain(fullCertificateChain.toArray(new X509Certificate[0]));
+            responseCertChain = getResponseCertChain(fullCertificateChain.toArray(new X509Certificate[0]),
+                    globalOcspConfiguration.getIncludeSigningCertificate(), globalOcspConfiguration.getIncludeCertificateChain());
         }
         
         // on behalf of CA entries
@@ -138,8 +144,7 @@ public class OcspSigningCacheEntry {
         signedBehalfOfCaCerticates = new HashMap<>();
         signedBehalfOfCaStatus = new HashMap<>();
         
-        issuerNameToCertIdMap1 = new HashMap<>();
-        issuerNameToCertIdMap2 = new HashMap<>();
+        issuerNameToCertIdMap = new HashMap<>();        
     }
 
     /** @return certificate of the CA that we want to respond for */
@@ -217,12 +222,15 @@ public class OcspSigningCacheEntry {
      *   certificate chain  will then be an empty array.
      *   
      * @param certChain
+     * @param globalIncludeSignCert set to indicate that including signing certificate in response is set globally
+     * @param globalIncludeCertificateChain set to indicate that including certificate chain in response is set globally
+     * 
      * @return the certificate chain that will be included in the OCSP response
      */
-    private X509Certificate[] getResponseCertChain(X509Certificate[] certChain) {
+    private X509Certificate[] getResponseCertChain(final X509Certificate[] certChain, final boolean globalIncludeSignCert, final boolean globalIncludeCertificateChain) {
         X509Certificate[] chain;
-        boolean includeSignCert = OcspConfiguration.getIncludeSignCert();
-        boolean includeChain = OcspConfiguration.getIncludeCertChain();
+        boolean includeSignCert = globalIncludeSignCert;
+        boolean includeChain = globalIncludeCertificateChain;
         // If we have an OcspKeyBinding we use this configuration to override the default
         if (isUsingSeparateOcspSigningCertificate()) {
             includeSignCert = getOcspKeyBinding().getIncludeSignCert();
@@ -265,39 +273,30 @@ public class OcspSigningCacheEntry {
     }
     
     public void refreshInternalMappings() {
-        issuerNameToCertIdMap1.clear();
-        issuerNameToCertIdMap2.clear();
-        Principal issuerDn;
+        issuerNameToCertIdMap.clear();
         for(Entry<CertificateID, X509Certificate> entry: signedBehalfOfCaCerticates.entrySet()) {
-            issuerDn = entry.getValue().getIssuerDN();
-            if(issuerNameToCertIdMap1.containsKey(issuerDn)) {
-                issuerNameToCertIdMap1.put(issuerDn, entry.getKey());
-            } else {
-                issuerNameToCertIdMap2.put(issuerDn, entry.getKey());
-            }
+            issuerNameToCertIdMap.put(CertTools.getSubjectDN(entry.getValue()), entry.getKey());
         }
-    }
-    
-    public boolean shouldSignBehalfOf(CertificateID certId) {
-        return this.signedBehalfOfCaIds.contains(certId);
     }
     
     public X509Certificate getSignBehalfOfCaCertificate(CertificateID certId) {
         return this.signedBehalfOfCaCerticates.get(certId); 
     }
     
-    public CertificateID getSignBehalfOfCaCertId(X509Certificate issuedCertificate) {
-        Principal issuer = issuedCertificate.getIssuerDN();
-        CertificateID certId = this.issuerNameToCertIdMap1.get(issuer);
-        if(certId!=null) {
-            return certId;
-        } else {
-            return this.issuerNameToCertIdMap2.get(issuer);
-        }
+    public CertificateID getSignBehalfOfCaCertId(String issuerDN) {
+        return this.issuerNameToCertIdMap.get(issuerDN);
     }
 
     public Map<CertificateID, CertificateStatus> getSignedBehalfOfCaStatus() {
         return signedBehalfOfCaStatus;
+    }
+
+    public String getCrlSigningAlgorithm() {
+        return crlSigningAlgorithm;
+    }
+
+    public void setCrlSigningAlgorithm(String crlSigningAlgorithm) {
+        this.crlSigningAlgorithm = crlSigningAlgorithm;
     }
 
 }

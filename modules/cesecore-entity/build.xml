@@ -12,6 +12,7 @@
 	<property name="cesecore-entity.src-test.dir" location="${cesecore-entity.dir}/src-test" />
 
 	<path id="compile.classpath">
+		<path refid="lib.javassist.classpath"/>
 		<path refid="lib.jee.classpath" />
 		<path refid="lib.jpa.classpath" />
 		<path refid="lib.cert-cvc.classpath" />
@@ -20,8 +21,10 @@
 		<path refid="lib.commons-logging.classpath" />
 		<path refid="lib.commons-lang.classpath" />
 		<path refid="lib.commons-config.classpath" />
-		<path refid="lib.commons-collections.classpath" />
+		<path refid="lib.jakarta.xml.ws-api.classpath"/>
 		<path location="${cesecore-entity.dir}/../cesecore-common/dist/cesecore-common.jar" />
+		<path refid="lib.x509-common-util.classpath" />
+		<path refid="lib.cryptotokens.classpath"/>
 	</path>
 
 	<path id="test.classpath">
@@ -75,7 +78,7 @@
 		<copy file="${systemtests.properties.file}" todir="${cesecore-entity.build-test.dir}" failonerror="false" />
 	</target>
 
-	<target name="test" depends="compile-tests" description="Run tests for this module">
+	<target name="test:unit" depends="compile-tests" description="Run unit tests for this module">
 		<antcall target="showtime" inheritall="true" inheritrefs="true"/>
 		<junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}" dir="${cesecore-entity.dir}">
 			<classpath>
@@ -83,7 +86,7 @@
 			</classpath>
 			<formatter type="xml" />
 			<batchtest fork="yes" todir="${reports.dir}">
-				<fileset dir="${cesecore-entity.build-test.dir}" includes="**/*Test.class">
+				<fileset dir="${cesecore-entity.build-test.dir}" includes="**/*UnitTest.class">
 				</fileset>
 			</batchtest>
 			<jvmarg line="${tests.jvmargs}"/>

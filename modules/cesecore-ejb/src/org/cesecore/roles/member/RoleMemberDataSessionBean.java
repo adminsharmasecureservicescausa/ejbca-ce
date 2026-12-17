@@ -13,35 +13,36 @@
 package org.cesecore.roles.member;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.TypedQuery;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.TypedQuery;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.AuthenticationFailedException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.authentication.tokens.OAuth2AuthenticationToken;
 import org.cesecore.authorization.cache.AccessTreeUpdateSessionLocal;
 import org.cesecore.authorization.user.AccessMatchType;
 import org.cesecore.authorization.user.AccessUserAspect;
+import org.cesecore.authorization.user.AccessUserAspectImpl;
 import org.cesecore.config.CesecoreConfiguration;
-import org.cesecore.jndi.JndiConstants;
+import org.cesecore.config.OAuthConfiguration;
+import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.util.ProfileID;
 
 /**
- * @see RoleMemberSessionDataLocal
+ * @see RoleMemberDataSessionLocal
  *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "RoleMemberDataSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class RoleMemberDataSessionBean implements RoleMemberDataSessionLocal, RoleMemberDataSessionRemote {
 
@@ -49,6 +50,9 @@ public class RoleMemberDataSessionBean implements RoleMemberDataSessionLocal, Ro
 
     @EJB
     private AccessTreeUpdateSessionLocal accessTreeUpdateSession;
+
+    @EJB
+    private GlobalConfigurationSessionLocal globalConfigurationSession;
 
     @PersistenceContext(unitName = CesecoreConfiguration.PERSISTENCE_UNIT)
     private EntityManager entityManager;
@@ -216,7 +220,8 @@ public class RoleMemberDataSessionBean implements RoleMemberDataSessionLocal, Ro
             query = entityManager.createQuery("SELECT a FROM RoleMemberData a WHERE a.tokenType=:tokenType AND a.roleId<>0", RoleMemberData.class)
                     .setParameter("tokenType", tokenType);
             }
-            for (RoleMemberData roleMemberData : query.getResultList()) {
+            final var resultList = query.getResultList();
+            for (RoleMemberData roleMemberData : resultList) {
                 result.add(roleMemberData.asValueObject());
             }
             if (!result.isEmpty()) {
@@ -231,106 +236,67 @@ public class RoleMemberDataSessionBean implements RoleMemberDataSessionLocal, Ro
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public Set<Integer> getRoleIdsMatchingAuthenticationTokenOrFail(final AuthenticationToken authenticationToken) throws AuthenticationFailedException {
-        final Set<Integer> ret = new HashSet<>();
+        final Set<Integer> roleIds = new HashSet<>();
         if (authenticationToken!=null) {
-            for (final RoleMember roleMemberData : getRoleMembersForAuthenticationToken(authenticationToken)) {
-                if (authenticationToken.matches(convertToAccessUserAspect(roleMemberData))) {
-                    ret.add(roleMemberData.getRoleId());
+            if (authenticationToken instanceof OAuth2AuthenticationToken oAuthToken) {
+                OAuthConfiguration oAuthConfiguration = getOAuthConfiguration();
+                final List<RoleMember> roleMembers = getRoleMembersForAuthenticationToken(authenticationToken);
+                for (final RoleMember roleMemberData : roleMembers) {
+                    if (oAuthToken.matches(convertToAccessUserAspect(roleMemberData), oAuthConfiguration)) {
+                        roleIds.add(roleMemberData.getRoleId());
+                    }
+                }
+            } else {
+
+                final List<RoleMember> roleMembers = getRoleMembersForAuthenticationToken(authenticationToken);
+                for (final RoleMember roleMemberData : roleMembers) {
+                    if (authenticationToken.matches(convertToAccessUserAspect(roleMemberData))) {
+                        roleIds.add(roleMemberData.getRoleId());
+                    }
                 }
             }
         }
-        return ret;
+        return roleIds;
+    }
+
+    public OAuthConfiguration getOAuthConfiguration() {
+        return (OAuthConfiguration) globalConfigurationSession
+                .getCachedConfiguration(OAuthConfiguration.OAUTH_CONFIGURATION_ID);
     }
     
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public Set<RoleMember> getRoleMembersMatchingAuthenticationToken(final AuthenticationToken authenticationToken) {
         final Set<RoleMember> ret = new HashSet<>();
-        if (authenticationToken!=null) {
-            for (final RoleMember roleMember : getRoleMembersForAuthenticationToken(authenticationToken)) {
-                try {
-                    if (authenticationToken.matches(convertToAccessUserAspect(roleMember))) {
-                        ret.add(roleMember);
+        if (authenticationToken != null) {
+            if (authenticationToken instanceof OAuth2AuthenticationToken oAuthToken) {
+                OAuthConfiguration oAuthConfiguration = getOAuthConfiguration();
+                for (final RoleMember roleMember : getRoleMembersForAuthenticationToken(authenticationToken)) {
+                    try {
+                        if (oAuthToken.matches(convertToAccessUserAspect(roleMember), oAuthConfiguration)) {
+                            ret.add(roleMember);
+                        }
+                    } catch (AuthenticationFailedException e) {
+                        log.debug(e.getMessage(), e);
                     }
-                } catch (AuthenticationFailedException e) {
-                    log.debug(e.getMessage(), e);
+                }
+            } else {
+                for (final RoleMember roleMember : getRoleMembersForAuthenticationToken(authenticationToken)) {
+                    try {
+                        if (authenticationToken.matches(convertToAccessUserAspect(roleMember))) {
+                            ret.add(roleMember);
+                        }
+                    } catch (AuthenticationFailedException e) {
+                        log.debug(e.getMessage(), e);
+                    }
                 }
             }
         }
         return ret;
     }
-    
-    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
-    @Override
-    @Deprecated
-    public Map<Integer,Integer> getRoleIdsAndTokenMatchKeysMatchingAuthenticationToken(final AuthenticationToken authenticationToken) throws AuthenticationFailedException {
-        final Map<Integer,Integer> ret = new HashMap<>();
-        for (final RoleMember roleMember : getRoleMembersForAuthenticationToken(authenticationToken)) {
-            if (authenticationToken.matches(convertToAccessUserAspect(roleMember))) {
-                ret.put(roleMember.getRoleId(), roleMember.getTokenMatchKey());
-            }
-        }
-        return ret;
-    }
-    
-    // TODO: Remove this once there is a better way to match tokens
+        
     private AccessUserAspect convertToAccessUserAspect(final RoleMember roleMember) {
-        return new AccessUserAspect() {
-            private static final long serialVersionUID = 1L;
-
-            @Override
-            public int getMatchWith() {
-                return roleMember.getTokenMatchKey();
-            }
-
-            @Override
-            public void setMatchWith(Integer matchWith) { }
-
-            @Override
-            public int getMatchType() {
-                return roleMember.getTokenMatchOperator();
-            }
-
-            @Override
-            public void setMatchType(Integer matchType) { }
-
-            @Override
-            public AccessMatchType getMatchTypeAsType() {
-                return AccessMatchType.matchFromDatabase(roleMember.getTokenMatchOperator());
-            }
-
-            @Override
-            public void setMatchTypeAsValue(AccessMatchType matchType) { }
-
-            @Override
-            public String getMatchValue() {
-                return roleMember.getTokenMatchValue();
-            }
-
-            @Override
-            public void setMatchValue(String matchValue) { }
-
-            @Override
-            public Integer getCaId() {
-                return roleMember.getTokenIssuerId();
-            }
-
-            @Override
-            public void setCaId(Integer caId) { }
-
-            @Override
-            public Integer getOauthProviderId() {
-                return roleMember.getTokenProviderId();
-            }
-
-            @Override
-            public String getTokenType() {
-                return (roleMember == null ? null : roleMember.getTokenType());
-            }
-
-            @Override
-            public void setTokenType(String tokenType) { }
-        };
+        return new AccessUserAspectImpl(roleMember); 
     }
     
     @Override

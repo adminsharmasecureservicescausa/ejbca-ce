@@ -22,24 +22,24 @@ import java.util.Locale;
 import java.util.MissingResourceException;
 import java.util.ResourceBundle;
 
-import javax.ejb.EJB;
-import javax.faces.application.Application;
-import javax.faces.application.FacesMessage;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ManagedProperty;
-import javax.faces.bean.SessionScoped;
-import javax.faces.context.FacesContext;
+import jakarta.ejb.EJB;
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.application.Application;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.context.FacesContext;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
 
 import org.apache.log4j.Logger;
-import org.cesecore.ErrorCode;
 import org.ejbca.core.ejb.ra.raadmin.AdminPreferenceSessionLocal;
+
+import com.keyfactor.ErrorCode;
 
 /**
  * JSF Managed Bean for handling localization of clients.
  * 
- * @version $Id$
  */
-@ManagedBean
+@Named
 @SessionScoped
 public class RaLocaleBean implements Serializable {
 
@@ -55,7 +55,7 @@ public class RaLocaleBean implements Serializable {
     @EJB
     private AdminPreferenceSessionLocal adminPreferenceSession;
     
-    @ManagedProperty(value="#{raAuthenticationBean}")
+    @Inject
     private RaAuthenticationBean raAuthenticationBean;
     
     public void setRaAuthenticationBean(RaAuthenticationBean raAuthenticationBean) {
@@ -224,4 +224,5 @@ public class RaLocaleBean implements Serializable {
     public FacesMessage getFacesMessage(final String messageKey, final Object...params){
         return new FacesMessage(getMessage(messageKey, params));
     }
+
 }

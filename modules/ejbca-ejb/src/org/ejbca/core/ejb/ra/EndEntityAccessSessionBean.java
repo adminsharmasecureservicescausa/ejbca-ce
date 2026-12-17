@@ -22,16 +22,10 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.TypedQuery;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -43,16 +37,12 @@ import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.certificates.certificate.CertificateWrapper;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.config.GlobalCesecoreConfiguration;
+import org.cesecore.config.GlobalEndEntityProfileConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.EJBTools;
-import org.cesecore.util.StringTools;
-import org.ejbca.config.GlobalConfiguration;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
@@ -65,12 +55,34 @@ import org.ejbca.util.query.IllegalQueryException;
 import org.ejbca.util.query.Query;
 import org.ejbca.util.query.UserMatch;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.CertificateWrapper;
+import com.keyfactor.util.certificate.DnComponents;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.TypedQuery;
+import jakarta.transaction.TransactionSynchronizationRegistry;
+
 /**
- * 
+ * An {@link EndEntityInformation} Data Access Object (DAO).
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "EndEntityAccessSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.SUPPORTS)
 public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, EndEntityAccessSessionRemote {
+
+    private static final String USER_DATA_NATIVE_QUERY = "SELECT username, subjectDN, cAId, subjectAltName, cardNumber, subjectEmail, "
+            + "status, type, clearPassword, passwordHash, timeCreated, timeModified, endEntityProfileId, certificateProfileId, "
+            + "tokenType, extendedInformationData, hardTokenIssuerId, keyStorePassword, rowVersion, rowProtection "
+            + "FROM UserData";
 
     /** Columns in the database used in select. */
     private static final String USERDATA_CREATED_COL = "timeCreated";
@@ -81,6 +93,8 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
 
     @PersistenceContext(unitName = "ejbca")
     private EntityManager entityManager;
+    @Resource
+    private TransactionSynchronizationRegistry registry;
 
     @EJB
     private AuthorizationSessionLocal authorizationSession;
@@ -92,7 +106,15 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
     private GlobalConfigurationSessionLocal globalConfigurationSession;
     @EJB
     private CertificateStoreSessionLocal certificateStoreSession;
-    
+
+    private PerTransactionData perTransactionData;
+
+    @PostConstruct
+    public void postConstruct() {
+        perTransactionData = new PerTransactionData(registry);
+    }
+
+    @SuppressWarnings("deprecation")
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public AbstractMap.SimpleEntry<String, SupportedPasswordHashAlgorithm> getPasswordAndHashAlgorithmForUser(String username)
@@ -101,41 +123,37 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         if (user == null) {
             throw new NotFoundException("End Entity of name " + username + " not found in database");
         } else {
-            return new AbstractMap.SimpleEntry<String, SupportedPasswordHashAlgorithm>(user.getPasswordHash(), user.findHashAlgorithm());
+            return new AbstractMap.SimpleEntry<>(user.getPasswordHash(), user.findHashAlgorithm());
         }
     }
+
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public List<EndEntityInformation> findUserBySubjectDN(final AuthenticationToken admin, final String subjectdn)
             throws AuthorizationDeniedException {
         if (log.isTraceEnabled()) {
-            log.trace(">findUserBySubjectDN(" + subjectdn + ")");
+            log.trace(">findUserBySubjectDN(" + LogRedactionUtils.getSubjectDnLogSafe(subjectdn)+ ")");
         }
         // String used in SQL so strip it
-        final String dn = CertTools.stringToBCDNString(StringTools.strip(subjectdn));
+        final String dn = DnComponents.stringToBCDNString(StringTools.strip(subjectdn));
         if (log.isDebugEnabled()) {
-            log.debug("Looking for users with subjectdn: " + dn);
+            log.debug("Looking for users with subjectdn: " + LogRedactionUtils.getSubjectDnLogSafe(dn));
         }
         final TypedQuery<UserData> query = entityManager.createQuery("SELECT a FROM UserData a WHERE a.subjectDN=:subjectDN", UserData.class);
         query.setParameter("subjectDN", dn);
         final List<UserData> dataList =  query.getResultList();
-        
-        if (dataList.size() == 0) {
-            if (log.isDebugEnabled()) {
-                log.debug("Cannot find user with subjectdn: " + dn);
-            }
+
+        if (dataList.isEmpty() && log.isDebugEnabled()) {
+            log.debug("Cannot find user with subjectdn: " + LogRedactionUtils.getSubjectDnLogSafe(dn));
         }
-        final List<EndEntityInformation> result = new ArrayList<EndEntityInformation>();
-        for (UserData data : dataList) {
-            result.add(convertUserDataToEndEntityInformation(admin, data, null));
-        }
+        final List<EndEntityInformation> result = getEndEntityInformation(admin, dataList);
         if (log.isTraceEnabled()) {
-            log.trace("<findUserBySubjectDN(" + subjectdn + ")");
+            log.trace("<findUserBySubjectDN(" + LogRedactionUtils.getSubjectDnLogSafe(subjectdn) + ")");
         }
         return result;
     }
-    
+
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public List<String> findSubjectDNsByCaIdAndNotUsername(final int caId, final String username,
@@ -147,36 +165,41 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         query.setParameter("serial", "%SN="+ serialnumber + "%");
         return query.getResultList();
     }
-    
+
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public List<EndEntityInformation> findUserBySubjectAndIssuerDN(final AuthenticationToken admin, final String subjectdn, final String issuerdn)
             throws AuthorizationDeniedException {
         if (log.isTraceEnabled()) {
-            log.trace(">findUserBySubjectAndIssuerDN(" + subjectdn + ", " + issuerdn + ")");
+            log.trace(">findUserBySubjectAndIssuerDN(" + LogRedactionUtils.getSubjectDnLogSafe(subjectdn) + ", " + issuerdn + ")");
         }
         // String used in SQL so strip it
-        final String dn = CertTools.stringToBCDNString(StringTools.strip(subjectdn));
-        final String issuerDN = CertTools.stringToBCDNString(StringTools.strip(issuerdn));
+        final String dn = DnComponents.stringToBCDNString(StringTools.strip(subjectdn));
+        final String issuerDN = DnComponents.stringToBCDNString(StringTools.strip(issuerdn));
         if (log.isDebugEnabled()) {
-            log.debug("Looking for users with subjectdn: " + dn + ", issuerdn : " + issuerDN);
+            log.debug("Looking for users with subjectdn: " + LogRedactionUtils.getSubjectDnLogSafe(dn) + ", issuerdn : " + issuerDN);
         }
-        
+
         final TypedQuery<UserData> query = entityManager.createQuery("SELECT a FROM UserData a WHERE a.subjectDN=:subjectDN AND a.caId=:caId", UserData.class);
         query.setParameter("subjectDN", dn);
         query.setParameter("caId", issuerDN.hashCode());
         final List<UserData> dataList = query.getResultList();
-        if (dataList.size() == 0) {
-            if (log.isDebugEnabled()) {
-                log.debug("Cannot find user with subjectdn: " + dn + ", issuerdn : " + issuerDN);
-            }
+        if (dataList.isEmpty() && log.isDebugEnabled()) {
+            log.debug("Cannot find user with subjectdn: " + LogRedactionUtils.getSubjectDnLogSafe(dn) + ", issuerdn : " + issuerDN);
         }
-        final List<EndEntityInformation> result = new ArrayList<EndEntityInformation>();
-        for (UserData data : dataList) {
-            result.add(convertUserDataToEndEntityInformation(admin, data, null));
-        }
+        final List<EndEntityInformation> result = getEndEntityInformation(admin, dataList);
         if (log.isTraceEnabled()) {
-            log.trace("<findUserBySubjectAndIssuerDN(" + subjectdn + ", " + issuerDN + ")");
+            log.trace("<findUserBySubjectAndIssuerDN(" + LogRedactionUtils.getSubjectDnLogSafe(subjectdn) + ", " + issuerDN + ")");
+        }
+        return result;
+    }
+
+    private List<EndEntityInformation> getEndEntityInformation(AuthenticationToken admin, List<UserData> dataList)
+            throws AuthorizationDeniedException {
+        final List<EndEntityInformation> result = new ArrayList<>();
+        for (UserData data : dataList) {
+            result.add(convertUserDataToEndEntityInformation(admin, data, null,
+                    authorizedToEndEntityProfile(admin, data.getEndEntityProfileId(), AccessRulesConstants.VIEW_END_ENTITY)));
         }
         return result;
     }
@@ -194,50 +217,64 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public EndEntityInformation findUser(final AuthenticationToken admin, final String username) throws AuthorizationDeniedException {
+        final String trimmedUsername = StringTools.trim(username);
         if (log.isTraceEnabled()) {
-            log.trace(">findUser(" + username + ")");
-        }        
-        final UserData data = findByUsername(username);
+            log.trace(">findUser(" + trimmedUsername + ")");
+        }
+        final UserData data = findByUsername(trimmedUsername);
         if (data == null) {
             if (log.isDebugEnabled()) {
-                log.debug("Cannot find user with username='" + username + "'");
+                log.debug("Cannot find user with username='" + trimmedUsername + "'");
             }
+            return null;
         }
-        final EndEntityInformation ret = convertUserDataToEndEntityInformation(admin, data, username);
+        final EndEntityInformation ret = convertUserDataToEndEntityInformation(admin, data, trimmedUsername,
+                authorizedToEndEntityProfile(admin, data.getEndEntityProfileId(), AccessRulesConstants.VIEW_END_ENTITY));
         if (log.isTraceEnabled()) {
-            log.trace("<findUser(" + username + "): " + (ret == null ? "null" : ret.getDN()));
-        }
-        return ret;
-    }
-    
-    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
-    @Override
-    public EndEntityInformation findUserWithoutViewEndEntityAccessRule(final AuthenticationToken admin, final String username) throws AuthorizationDeniedException {
-        if (log.isTraceEnabled()) {
-            log.trace(">findUserWithoutViewEndEntityAccessRule(" + username + ")");
-        }        
-        final UserData data = findByUsername(username);
-        if (data == null) {
-            if (log.isDebugEnabled()) {
-                log.debug("Cannot find user with username='" + username + "'");
-            }
-        }
-        final EndEntityInformation ret = convertUserDataToEndEntityInformationWithoutViewEndEntityAccessRule(admin, data, username);
-        if (log.isTraceEnabled()) {
-            log.trace("<findUserWithoutViewEndEntityAccessRule(" + username + "): " + (ret == null ? "null" : ret.getDN()));
+            log.trace("<findUser(" + trimmedUsername + "): " + (ret == null ? "null" : ret.getLogSafeSubjectDn()));
         }
         return ret;
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
-    public UserData findByUsername(String username) {
+    public EndEntityInformation findUserWithoutViewEndEntityAccessRule(final AuthenticationToken admin, final String username) throws AuthorizationDeniedException {
+        if (log.isTraceEnabled()) {
+            log.trace(">findUserWithoutViewEndEntityAccessRule(" + username + ")");
+        }
+        final UserData data = findByUsername(username);
+        if (data == null) {
+            if (log.isDebugEnabled()) {
+                log.debug("Cannot find user with username='" + username + "'");
+            }
+            return null;
+        }
+        final EndEntityInformation ret = convertUserDataToEndEntityInformation(admin, data, username,
+                authorizedToEndEntityProfileForRaWebCertificateCreation(admin, data.getEndEntityProfileId()));
+        if (log.isTraceEnabled()) {
+            log.trace("<findUserWithoutViewEndEntityAccessRule(" + username + "): " + (ret == null ? "null" : ret.getLogSafeSubjectDn()));
+        }
+        return ret;
+    }
+
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    @Override
+    public UserData findByUsername(final String username) {
         if (username == null) {
             return null;
         }
-        return entityManager.find(UserData.class, username);
+        if (perTransactionData.isInTransaction()) {
+            final UserData pendingUser = perTransactionData.getPendingUserData(username); // Pending addition in the current transaction
+            if (pendingUser != null) {
+                if (log.isDebugEnabled()) {
+                    log.debug("User '" + username + "' is a pending addition / has a pending modification.");
+                }
+                return pendingUser;
+            }
+        }
+        return entityManager.find(UserData.class, StringTools.trim(username));
     }
-    
+
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public List<EndEntityInformation> findUserByEmail(AuthenticationToken admin, String email) throws AuthorizationDeniedException {
@@ -247,28 +284,28 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         if (log.isDebugEnabled()) {
             log.debug("Looking for user with email: " + email);
         }
-        
+
         final TypedQuery<UserData> query = entityManager.createQuery("SELECT a FROM UserData a WHERE a.subjectEmail=:subjectEmail", UserData.class);
         query.setParameter("subjectEmail", email);
         final List<UserData> result =  query.getResultList();
-        if (result.size() == 0) {
-            if (log.isDebugEnabled()) {
-                log.debug("Cannot find user with Email='" + email + "'");
-            }
+        if (result.isEmpty() && log.isDebugEnabled()) {
+            log.debug("Cannot find user with Email='" + email + "'");
         }
-        final List<EndEntityInformation> returnval = new ArrayList<EndEntityInformation>();
+        final List<EndEntityInformation> returnval = new ArrayList<>();
         for (final UserData data : result) {
-            if (((GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID))
-                    .getEnableEndEntityProfileLimitations()) {
+            boolean isAuthorizedToEndEntityProfile = authorizedToEndEntityProfile(admin,
+                    data.getEndEntityProfileId(), AccessRulesConstants.VIEW_END_ENTITY);
+
+            if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
                 // Check if administrator is authorized to view user.
-                if (!authorizedToEndEntityProfile(admin, data.getEndEntityProfileId(), AccessRulesConstants.VIEW_END_ENTITY)) {
+                if (!isAuthorizedToEndEntityProfile) {
                     continue;
                 }
             }
             if (!authorizedToCA(admin, data.getCaId())) {
                 continue;
             }
-            returnval.add(convertUserDataToEndEntityInformation(admin, data, null));
+            returnval.add(convertUserDataToEndEntityInformation(admin, data, null, isAuthorizedToEndEntityProfile));
 
         }
         if (log.isTraceEnabled()) {
@@ -277,85 +314,40 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         return returnval;
     }
 
-    /** 
-     * @return the userdata value object if admin is authorized. Does not leak username if auth fails. 
-     * 
+    /**
+     * @return the userdata value object if admin is authorized. Does not leak username if auth fails.
+     *
      * @throws AuthorizationDeniedException if the admin was not authorized to the end entity profile or issuing CA
      */
     private EndEntityInformation convertUserDataToEndEntityInformation(final AuthenticationToken admin, final UserData data,
-            final String requestedUsername) throws AuthorizationDeniedException {
-        if (data != null) {
-            if (((GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID))
-                    .getEnableEndEntityProfileLimitations()) {
-                // Check if administrator is authorized to view user.
-                if (!authorizedToEndEntityProfile(admin, data.getEndEntityProfileId(), AccessRulesConstants.VIEW_END_ENTITY)) {
-                    if (requestedUsername == null) {
-                        final String msg = intres.getLocalizedMessage("ra.errorauthprofile", Integer.valueOf(data.getEndEntityProfileId()),
-                                admin.toString());
-                        throw new AuthorizationDeniedException(msg);
-                    } else {
-                        final String msg = intres.getLocalizedMessage("ra.errorauthprofileexist", Integer.valueOf(data.getEndEntityProfileId()),
-                                requestedUsername, admin.toString());
-                        throw new AuthorizationDeniedException(msg);
-                    }
-                }
+        final String requestedUsername, boolean authorizationPrecondition) throws AuthorizationDeniedException {
+        if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations() && (!authorizationPrecondition)) {
+            final String msg;
+            if (requestedUsername == null) {
+                msg = intres.getLocalizedMessage("ra.errorauthprofile", data.getEndEntityProfileId(), admin.toString());
+            } else {
+                msg = intres.getLocalizedMessage("ra.errorauthprofileexist", data.getEndEntityProfileId(),
+                        requestedUsername, admin.toString());
             }
-            if (!authorizedToCA(admin, data.getCaId())) {
-                if (requestedUsername == null) {
-                    final String msg = intres.getLocalizedMessage("ra.errorauthca", Integer.valueOf(data.getCaId()), admin.toString());
-                    throw new AuthorizationDeniedException(msg);
-                } else {
-                    final String msg = intres.getLocalizedMessage("ra.errorauthcaexist", Integer.valueOf(data.getCaId()), requestedUsername,
-                            admin.toString());
-                    throw new AuthorizationDeniedException(msg);
-                }
-            }
-            return data.toEndEntityInformation();
+            throw new AuthorizationDeniedException(msg);
+
         }
-        return null;
-    }
-    
-    /** 
-     * @return the userdata value object if user is authorized. Does not leak username if auth fails. Does not require the view end entity access rule.
-     * 
-     * @throws AuthorizationDeniedException if the admin was not authorized to the end entity profile or issuing CA
-     */
-    private EndEntityInformation convertUserDataToEndEntityInformationWithoutViewEndEntityAccessRule(final AuthenticationToken admin, final UserData data,
-            final String requestedUsername) throws AuthorizationDeniedException {
-        if (data != null) {
-            if (((GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID))
-                    .getEnableEndEntityProfileLimitations()) {
-                // Check if administrator is authorized to view user.
-                if (!authorizedToEndEntityProfileForRaWebCertificateCreation(admin, data.getEndEntityProfileId())) {
-                    if (requestedUsername == null) {
-                        final String msg = intres.getLocalizedMessage("ra.errorauthprofile", Integer.valueOf(data.getEndEntityProfileId()),
-                                admin.toString());
-                        throw new AuthorizationDeniedException(msg);
-                    } else {
-                        final String msg = intres.getLocalizedMessage("ra.errorauthprofileexist", Integer.valueOf(data.getEndEntityProfileId()),
-                                requestedUsername, admin.toString());
-                        throw new AuthorizationDeniedException(msg);
-                    }
-                }
+        if (!authorizedToCA(admin, data.getCaId())) {
+            final String msg;
+            if (requestedUsername == null) {
+                msg = intres.getLocalizedMessage("ra.errorauthca", data.getCaId(), admin.toString());
+            } else {
+                msg = intres.getLocalizedMessage("ra.errorauthcaexist", data.getCaId(), requestedUsername,
+                        admin.toString());
             }
-            if (!authorizedToCA(admin, data.getCaId())) {
-                if (requestedUsername == null) {
-                    final String msg = intres.getLocalizedMessage("ra.errorauthca", Integer.valueOf(data.getCaId()), admin.toString());
-                    throw new AuthorizationDeniedException(msg);
-                } else {
-                    final String msg = intres.getLocalizedMessage("ra.errorauthcaexist", Integer.valueOf(data.getCaId()), requestedUsername,
-                            admin.toString());
-                    throw new AuthorizationDeniedException(msg);
-                }
-            }
-            return data.toEndEntityInformation();
+            throw new AuthorizationDeniedException(msg);
         }
-        return null;
+        return data.toEndEntityInformation();
     }
 
-    private boolean authorizedToEndEntityProfile(AuthenticationToken admin, int profileid, String rights) {
+    private boolean authorizedToEndEntityProfile(AuthenticationToken admin, int profileId, String rights) {
         boolean returnval = false;
-        if (profileid == EndEntityConstants.EMPTY_END_ENTITY_PROFILE
+        if (profileId == EndEntityConstants.EMPTY_END_ENTITY_PROFILE
                 && (rights.equals(AccessRulesConstants.CREATE_END_ENTITY) || rights.equals(AccessRulesConstants.EDIT_END_ENTITY))) {
             if (authorizationSession.isAuthorizedNoLogging(admin, StandardRules.ROLE_ROOT.resource())) {
                 returnval = true;
@@ -363,30 +355,20 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
                 log.info("Admin " + admin.toString() + " was not authorized to resource " + StandardRules.ROLE_ROOT);
             }
         } else {
-            returnval = authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + profileid + rights,
+            returnval = authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + profileId + rights,
                     AccessRulesConstants.REGULAR_RAFUNCTIONALITY + rights);
         }
         return returnval;
     }
-    
+
     private boolean authorizedToEndEntityProfileForRaWebCertificateCreation(AuthenticationToken admin, int profileid) {
-        boolean returnval = false;
-        if (profileid == EndEntityConstants.EMPTY_END_ENTITY_PROFILE) {
-            if (authorizationSession.isAuthorizedNoLogging(admin, StandardRules.ROLE_ROOT.resource())) {
-                returnval = true;
-            } else {
-                log.info("Admin " + admin.toString() + " was not authorized to resource " + StandardRules.ROLE_ROOT);
-            }
-        } else {
             // We need to have access to the profile, but not any specific access.
             // With only "AccessRulesConstants.ENDENTITYPROFILEPREFIX + profileid", it would require full access.
             // So we accept any of /endentityprofilerules/.../(create|view|edit)_end_entity/
             // (The access rules /ra_functions/(create|view|edit)_end_entity/ are NOT required)
-            returnval = authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + profileid + AccessRulesConstants.CREATE_END_ENTITY) ||
+        return authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + profileid + AccessRulesConstants.CREATE_END_ENTITY) ||
                     authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + profileid + AccessRulesConstants.VIEW_END_ENTITY) ||
-                    authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + profileid + AccessRulesConstants.EDIT_END_ENTITY);;
-        }
-        return returnval;
+                    authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + profileid + AccessRulesConstants.EDIT_END_ENTITY);
     }
 
     private boolean authorizedToCA(AuthenticationToken admin, int caid) {
@@ -413,8 +395,9 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         try {
             returnval = query(admin, query, null, null, 0, AccessRulesConstants.VIEW_END_ENTITY);
         } catch (IllegalQueryException e) {
+            log.debug("Query is illegal: " + e);
         }
-        if (log.isDebugEnabled()) {
+        if (log.isDebugEnabled() && Objects.nonNull(returnval)) {
             log.debug("found " + returnval.size() + " user(s) with status=" + status);
         }
         if (log.isTraceEnabled()) {
@@ -434,13 +417,13 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         }
         Query query = new Query(Query.TYPE_USERQUERY);
         query.add(UserMatch.MATCH_WITH_CA, BasicMatch.MATCH_TYPE_EQUALS, Integer.toString(caid));
-        Collection<EndEntityInformation> returnval = null;
+        Collection<EndEntityInformation> returnval;
         try {
             returnval = query(admin, query, null, null, 0, AccessRulesConstants.VIEW_END_ENTITY);
         } catch (IllegalQueryException e) {
             // Ignore ??
-            log.debug("Illegal query", e);
-            returnval = new ArrayList<EndEntityInformation>();
+            log.debug("Illegal query", LogRedactionUtils.getRedactedException(e));
+            returnval = new ArrayList<>();
         }
         if (log.isDebugEnabled()) {
             log.debug("found " + returnval.size() + " user(s) with caid=" + caid);
@@ -450,36 +433,36 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         }
         return returnval;
     }
-    
+
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public long countByCaId(int caId) {
-        final javax.persistence.Query query = entityManager.createQuery("SELECT COUNT(a) FROM UserData a WHERE a.caId=:caId");
+        final jakarta.persistence.Query query = entityManager.createQuery("SELECT COUNT(a) FROM UserData a WHERE a.caId=:caId");
         query.setParameter("caId", caId);
-        return ((Long) query.getSingleResult()).longValue(); // Always returns a result
+        return (Long) query.getSingleResult(); // Always returns a result
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public long countByCertificateProfileId(int certificateProfileId) {
-        final javax.persistence.Query query = entityManager.createQuery("SELECT COUNT(a) FROM UserData a WHERE a.certificateProfileId=:certificateProfileId");
+        final jakarta.persistence.Query query = entityManager.createQuery("SELECT COUNT(a) FROM UserData a WHERE a.certificateProfileId=:certificateProfileId");
         query.setParameter("certificateProfileId", certificateProfileId);
-        return ((Long) query.getSingleResult()).longValue(); // Always returns a result
+        return (Long) query.getSingleResult(); // Always returns a result
     }
-    
+
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public List<EndEntityInformation> findAllBatchUsersByStatusWithLimit(int status) {
         if (log.isTraceEnabled()) {
             log.trace(">findAllUsersByStatusWithLimit(): " + status);
         }
-        final javax.persistence.Query query = entityManager
+        final jakarta.persistence.Query query = entityManager
                 .createQuery("SELECT a FROM UserData a WHERE a.status=:status AND (clearPassword IS NOT NULL)");
         query.setParameter("status", status);
         query.setMaxResults(getGlobalCesecoreConfiguration().getMaximumQueryCount());
         @SuppressWarnings("unchecked")
         final List<UserData> userDataList = query.getResultList();
-        final List<EndEntityInformation> returnval = new ArrayList<EndEntityInformation>(userDataList.size());
+        final List<EndEntityInformation> returnval = new ArrayList<>(userDataList.size());
         for (UserData ud : userDataList) {
             EndEntityInformation endEntityInformation = ud.toEndEntityInformation();
             if (endEntityInformation.getPassword() != null && endEntityInformation.getPassword().length() > 0) {
@@ -494,12 +477,9 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
-    public Collection<EndEntityInformation> query(final AuthenticationToken admin, final Query query, final String caauthorizationstr,
-            final String endentityprofilestr, final int numberofrows, final String endentityAccessRule) throws IllegalQueryException {
-        boolean authorizedtoanyprofile = true;
-        final String caauthorizationstring = StringTools.strip(caauthorizationstr);
-        final String endentityprofilestring = StringTools.strip(endentityprofilestr);
-        final ArrayList<EndEntityInformation> returnval = new ArrayList<EndEntityInformation>();
+    public Collection<EndEntityInformation> queryOptimized(AuthenticationToken admin, Query query, int numberofrows,
+            String endentityAccessRule) throws IllegalQueryException {
+        final ArrayList<EndEntityInformation> returnval = new ArrayList<>();
         int fetchsize = getGlobalCesecoreConfiguration().getMaximumQueryCount();
 
         if (numberofrows != 0) {
@@ -511,49 +491,14 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
             throw new IllegalQueryException();
         }
 
-        String sqlquery = "";
-        if (query != null) {
-            sqlquery += query.getQueryString();
-        }
+        String sqlquery = constructInitial(StringUtils.EMPTY, query);
 
-        final GlobalConfiguration globalconfiguration = getGlobalConfiguration();
-        String caauthstring = caauthorizationstring;
-        String endentityauth = endentityprofilestring;
-        RAAuthorization raauthorization = null;
-        if (caauthorizationstring == null || endentityprofilestring == null) {
-            raauthorization = new RAAuthorization(admin, globalConfigurationSession, authorizationSession, caSession, endEntityProfileSession);
-            caauthstring = raauthorization.getCAAuthorizationString();
-            if (globalconfiguration.getEnableEndEntityProfileLimitations()) {
-                endentityauth = raauthorization.getEndEntityProfileAuthorizationString(true, endentityAccessRule);
-            } else {
-                endentityauth = "";
-            }
-        }
-        if (!StringUtils.isBlank(caauthstring)) {
-            if (StringUtils.isBlank(sqlquery)) {
-                sqlquery += caauthstring;
-            } else {
-                sqlquery = "(" + sqlquery + ") AND " + caauthstring;
-            }
-        } 
-        if (globalconfiguration.getEnableEndEntityProfileLimitations()) {
-            if (endentityauth == null || StringUtils.isBlank(endentityauth)) {
-                authorizedtoanyprofile = false;
-            } else {
-                if (StringUtils.isEmpty(sqlquery)) {
-                    sqlquery += endentityauth;
-                } else {
-                    sqlquery = "(" + sqlquery + ") AND " + endentityauth;
-                }
-            }
-        }
         // Finally order the return values
         sqlquery += " ORDER BY " + USERDATA_CREATED_COL + " DESC";
         if (log.isDebugEnabled()) {
-            log.debug("generated query: " + sqlquery);
+            log.debug("generated query: " + LogRedactionUtils.getRedactedMessage(sqlquery));
         }
-        if (authorizedtoanyprofile) {
-            final javax.persistence.Query dbQuery = entityManager.createQuery("SELECT a FROM UserData a WHERE " + sqlquery);
+            final jakarta.persistence.Query dbQuery = entityManager.createQuery("SELECT a FROM UserData a WHERE " + sqlquery);
             if (fetchsize > 0) {
                 dbQuery.setMaxResults(fetchsize);
             }
@@ -562,26 +507,161 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
             for (UserData userData : userDataList) {
                 returnval.add(userData.toEndEntityInformation());
             }
-        } else {
-            if (log.isDebugEnabled()) {
-                log.debug("authorizedtoanyprofile=false");
-            }
-        }
         if (log.isTraceEnabled()) {
             log.trace("<query(): " + returnval.size());
         }
         return returnval;
     }
 
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    @SuppressWarnings({ "unchecked" })
+    @Override
+    public Collection<EndEntityInformation> query(AuthenticationToken admin, Query query, String caAuthorization,
+            String endEntityProfile, int numberOfRows, String endEntityAccessRule) throws IllegalQueryException {
+        boolean authorizedToAnyProfile = true;
+
+        int fetchSize = getGlobalCesecoreConfiguration().getMaximumQueryCount();
+
+        if (numberOfRows != 0) {
+            fetchSize = numberOfRows;
+        }
+
+        UserDataQueryResult userDataQuery = constructUserDataQuery(query, caAuthorization, endEntityProfile,
+                admin, endEntityAccessRule, authorizedToAnyProfile);
+		if (!userDataQuery.authorizedToAnyProfile) {
+			if (log.isDebugEnabled()) {
+				log.debug("authorizedToAnyProfile = false");
+			}
+			return List.of();
+		}
+
+		jakarta.persistence.Query dbQuery = entityManager.createNativeQuery(USER_DATA_NATIVE_QUERY +
+                " WHERE " + userDataQuery.getWhereValue(), UserData.class);
+		if (fetchSize > 0) {
+			dbQuery.setMaxResults(fetchSize);
+		}
+
+		return (List<EndEntityInformation>) dbQuery.getResultList()
+                    .stream()
+                    .map(userData -> ((UserData) userData).toEndEntityInformation())
+                    .map(EndEntityInformation.class::cast)
+                    .collect(Collectors.toList());
+    }
+
+	protected UserDataQueryResult constructUserDataQuery(Query query, String caAuthorization, String endEntityProfile,
+			AuthenticationToken admin, String endEntityAccessRule, boolean authorizedToAnyProfile)
+			throws IllegalQueryException {
+		String caAuthorizationStripped = StringTools.strip(caAuthorization);
+		String endEntityProfileStripped = StringTools.strip(endEntityProfile);
+
+		if (query != null && !query.isLegalQuery()) {
+			log.error("The following query: " + LogRedactionUtils.getRedactedMessage(query.getQueryString()) + " appeared to be an illegal one");
+			throw new IllegalQueryException();
+		}
+
+        String whereClause = constructInitial(StringUtils.EMPTY, query);
+
+        final GlobalEndEntityProfileConfiguration globalEEPConfiguration = getGlobalEEPConfiguration();
+
+		String caAuth = getCaAuth(caAuthorizationStripped, endEntityProfileStripped, admin);
+		String endEntityAuth = getEndEntityAuth(caAuthorizationStripped, endEntityProfileStripped, admin, globalEEPConfiguration, endEntityAccessRule);
+
+		if (!StringUtils.isBlank(caAuth)) {
+			whereClause = appendIfNotBlank(whereClause, caAuth);
+		}
+
+		return appendResultingQuery(authorizedToAnyProfile, whereClause, endEntityAuth, globalEEPConfiguration);
+	}
+
+    private String constructInitial(String empty, Query query) {
+        String whereClause = empty;
+        if (query != null) {
+            whereClause += query.getQueryString();
+        }
+        return whereClause;
+    }
+
+    private UserDataQueryResult appendResultingQuery(boolean authorizedToAnyProfile, String whereClause,
+            String endEntityAuth, GlobalEndEntityProfileConfiguration globalEEPConfiguration) {
+
+        if (globalEEPConfiguration.getEnableEndEntityProfileLimitations()) {
+            if (endEntityAuth == null || StringUtils.isBlank(endEntityAuth)) {
+                authorizedToAnyProfile = false;
+            } else {
+                whereClause = appendIfNotBlank(whereClause, endEntityAuth);
+            }
+        }
+        whereClause += (" ORDER BY " + USERDATA_CREATED_COL + " DESC");
+
+        return new UserDataQueryResult(whereClause, authorizedToAnyProfile);
+    }
+
+    private String getEndEntityAuth(String caAuthorizationStripped, String endEntityProfileStripped,
+			AuthenticationToken admin, GlobalEndEntityProfileConfiguration globalEEPConfiguration, String endEntityAccessRule) {
+        if (caAuthorizationStripped == null || endEntityProfileStripped == null) {
+            RAAuthorization raAuthorization = getRaAuthorization(admin);
+            return getEndEntityAuth(endEntityAccessRule, globalEEPConfiguration, raAuthorization);
+        }
+        return endEntityProfileStripped;
+    }
+
+    private String getCaAuth(String caAuthorizationStripped, String endEntityProfileStripped, AuthenticationToken admin) {
+        if (caAuthorizationStripped == null || endEntityProfileStripped == null) {
+            RAAuthorization raAuthorization = getRaAuthorization(admin);
+            return raAuthorization.getCAAuthorizationString();
+        }
+        return caAuthorizationStripped;
+    }
+
+    private RAAuthorization getRaAuthorization(AuthenticationToken admin) {
+        return new RAAuthorization(admin, globalConfigurationSession, authorizationSession, caSession,
+                endEntityProfileSession);
+    }
+
+    private String getEndEntityAuth(String endEntityAccessRule, GlobalEndEntityProfileConfiguration globalEEPConfiguration, RAAuthorization raAuthorization) {
+        if (globalEEPConfiguration.getEnableEndEntityProfileLimitations()) {
+            return raAuthorization.getEndEntityProfileAuthorizationString(true, endEntityAccessRule);
+        }
+        return StringUtils.EMPTY;
+    }
+
+    private String appendIfNotBlank(String clause, String toAppend) {
+
+        if (StringUtils.isBlank(clause)) {
+            clause += toAppend;
+        } else {
+            clause = "(" + clause + ") AND " + toAppend;
+        }
+        return clause;
+    }
+
+    protected static final class UserDataQueryResult {
+
+        private final String whereClause;
+        private final boolean authorizedToAnyProfile;
+
+        public UserDataQueryResult(String whereClause, boolean authorizedToAnyProfile) {
+            this.whereClause = whereClause;
+            this.authorizedToAnyProfile = authorizedToAnyProfile;
+        }
+
+        public String getWhereValue() {
+            return whereClause;
+        }
+
+        public boolean isAuthorizedToAnyProfile() {
+            return authorizedToAnyProfile;
+        }
+    }
+
     private GlobalCesecoreConfiguration getGlobalCesecoreConfiguration() {
         return (GlobalCesecoreConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCesecoreConfiguration.CESECORE_CONFIGURATION_ID);
     }
 
-    /** Gets the Global Configuration from ra admin session bean */
-    private GlobalConfiguration getGlobalConfiguration() {
-        return (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
-    }    
-    
+    private GlobalEndEntityProfileConfiguration getGlobalEEPConfiguration() {
+        return (GlobalEndEntityProfileConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalEndEntityProfileConfiguration.EEP_CONFIGURATION_ID);
+    }
+
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public Collection<EndEntityInformation> findAllUsersWithLimit(AuthenticationToken admin) {
@@ -592,13 +672,14 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         try {
             returnval = query(admin, null, null, null, 0, AccessRulesConstants.VIEW_END_ENTITY);
         } catch (IllegalQueryException e) {
+            log.debug("Query is illegal: " + LogRedactionUtils.getRedactedException(e));
         }
         if (log.isTraceEnabled()) {
             log.trace("<findAllUsersWithLimit()");
         }
         return returnval;
     }
- 
+
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public List<EndEntityInformation> findAllUsersByCaIdNoAuth(int caid) {
@@ -608,7 +689,7 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         final TypedQuery<UserData> query = entityManager.createQuery("SELECT a FROM UserData a WHERE a.caId=:caId", UserData.class);
         query.setParameter("caId", caid);
         final List<UserData> userDataList = query.getResultList();
-        final List<EndEntityInformation> returnval = new ArrayList<EndEntityInformation>(userDataList.size());
+        final List<EndEntityInformation> returnval = new ArrayList<>(userDataList.size());
         for (UserData ud : userDataList) {
             returnval.add(ud.toEndEntityInformation());
         }
@@ -626,7 +707,7 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         }
         final TypedQuery<UserData> query = entityManager.createQuery("SELECT a FROM UserData a WHERE a.endEntityProfileId=:endEntityProfileId", UserData.class);
         query.setParameter("endEntityProfileId", endentityprofileid);
-        List<UserData> found = query.getResultList();        
+        List<UserData> found = query.getResultList();
         if (log.isTraceEnabled()) {
             log.trace("<findByEndEntityProfileId(" + endentityprofileid + "), found: " + found.size());
         }
@@ -639,10 +720,10 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         if (log.isTraceEnabled()) {
             log.trace(">checkForCertificateProfileId("+certificateprofileid+")");
         }
-        final javax.persistence.Query query = entityManager.createQuery("SELECT a FROM UserData a WHERE a.certificateProfileId=:certificateProfileId");
+        final jakarta.persistence.Query query = entityManager.createQuery("SELECT a FROM UserData a WHERE a.certificateProfileId=:certificateProfileId");
         query.setParameter("certificateProfileId", certificateprofileid);
 
-        List<String> result = new ArrayList<String>();
+        List<String> result = new ArrayList<>();
         for(Object userDataObject : query.getResultList()) {
                 result.add(((UserData) userDataObject).getUsername());
         }
@@ -650,13 +731,13 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
             log.trace("<checkForCertificateProfileId("+certificateprofileid+"): "+result.size());
         }
         return result;
-        
+
     }
 
     @Override
     public CertificateWrapper getCertificate(AuthenticationToken authenticationToken, String certSNinHex, String issuerDN)
             throws AuthorizationDeniedException, CADoesntExistsException, EjbcaException {
-        final String bcString = CertTools.stringToBCDNString(issuerDN);
+        final String bcString = DnComponents.stringToBCDNString(issuerDN);
         final int caId = bcString.hashCode();
         caSession.verifyExistenceOfCA(caId);
         final String[] rules = {StandardRules.CAFUNCTIONALITY.resource()+"/view_certificate", StandardRules.CAACCESS.resource() + caId};
@@ -670,7 +751,7 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         }
         return EJBTools.wrap(result);
     }
-    
+
     @Override
     public Collection<CertificateWrapper> findCertificatesByUsername(final AuthenticationToken authenticationToken, final String username, final boolean onlyValid, final long now)
             throws AuthorizationDeniedException, CertificateEncodingException {
@@ -678,10 +759,8 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
             log.debug( "Find certificates by username requested by " + authenticationToken.getUniqueId());
         }
         // Check authorization on current CA and profiles and view_end_entity by looking up the end entity.
-        if (findUser(authenticationToken, username) == null) {
-            if (log.isDebugEnabled()) {
+        if (findUser(authenticationToken, username) == null && log.isDebugEnabled()) {
                 log.debug(intres.getLocalizedMessage("ra.errorentitynotexist", username));
-            }
         }
         // Even if there is no end entity, it might be the case that we don't store UserData, so we still need to check CertificateData.
         Collection<CertificateWrapper> searchResults;
@@ -699,16 +778,16 @@ public class EndEntityAccessSessionBean implements EndEntityAccessSessionLocal, 
         Boolean authorized = null;
         final Map<Integer, Boolean> authorizationCache = new HashMap<>();
         final List<CertificateWrapper> result = new ArrayList<>();
-        for (Object searchResult: searchResults) {
-            certificate = ((CertificateWrapper) searchResult).getCertificate();
+        for (final CertificateWrapper searchResult: searchResults) {
+            certificate = searchResult.getCertificate();
             caId = CertTools.getIssuerDN(certificate).hashCode();
             authorized = authorizationCache.get(caId);
             if (authorized == null) {
                 authorized = authorizationSession.isAuthorizedNoLogging(authenticationToken, StandardRules.CAACCESS.resource() + caId);
                 authorizationCache.put(caId, authorized);
             }
-            if (authorized.booleanValue()) {
-                result.add((CertificateWrapper) searchResult);
+            if (Boolean.TRUE.equals(authorized)) {
+                result.add(searchResult);
             }
         }
         if (log.isDebugEnabled()) {

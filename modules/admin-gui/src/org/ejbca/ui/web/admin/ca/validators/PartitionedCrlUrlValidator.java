@@ -12,14 +12,12 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin.ca.validators;
 
-import javax.faces.application.FacesMessage;
-import javax.faces.component.UIComponent;
-import javax.faces.context.FacesContext;
-import javax.faces.validator.FacesValidator;
-import javax.faces.validator.Validator;
-import javax.faces.validator.ValidatorException;
-
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
+
+import jakarta.faces.component.UIComponent;
+import jakarta.faces.validator.FacesValidator;
+import jakarta.faces.validator.Validator;
+import jakarta.faces.validator.ValidatorException;
 
 /**
  * Validator used for validating CRL DP URLs with partition number placeholders (edit ca page).
@@ -27,16 +25,18 @@ import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
  * @version $Id$
  */
 @FacesValidator("org.ejbca.ui.web.admin.ca.validators.PartitionedCrlUrlValidator")
-public class PartitionedCrlUrlValidator implements Validator<Object> {
+public class PartitionedCrlUrlValidator extends CrlDistributionPointUrlValidator implements Validator<Object> {
 
     @Override
-    public void validate(FacesContext facesContext, UIComponent component, Object o) throws ValidatorException {
-        final String crlDistributionPointUrl = (String) o;
-        if (crlDistributionPointUrl == null || crlDistributionPointUrl.indexOf('*') == -1) {
-            final String message = EjbcaJSFHelper.getBean().getEjbcaWebBean().getText("PARTITIONEDCRLS_WITHOUT_ASTERISK");
-            FacesMessage msg = new FacesMessage(message, null/*"Use CRL partition validation failed!"*/);
-            msg.setSeverity(FacesMessage.SEVERITY_ERROR);
-            throw new ValidatorException(msg);
+    protected void checkUrl(final UIComponent uiComponent, final String url) throws ValidatorException {
+        super.checkUrl(uiComponent, url);
+        if (url.indexOf('*') == -1) {
+            throwException(uiComponent);
         }
+    }
+
+    @Override
+    protected String lookupErrorMessage(final UIComponent uiComponent) {
+        return EjbcaJSFHelper.getBean().getEjbcaWebBean().getText("PARTITIONEDCRLS_WITHOUT_ASTERISK");
     }
 }

@@ -12,10 +12,10 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.validator;
 
-import javax.validation.Constraint;
-import javax.validation.ConstraintValidator;
-import javax.validation.ConstraintValidatorContext;
-import javax.validation.Payload;
+import jakarta.validation.Constraint;
+import jakarta.validation.ConstraintValidator;
+import jakarta.validation.ConstraintValidatorContext;
+import jakarta.validation.Payload;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
@@ -30,7 +30,7 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
  * <ul>
  *     <li>Not null;</li>
  *     <li>Not negative or equal to zero;</li>
- *     <li>Not more than maximum 400.</li>
+ *     <li>Not more than maximum 1000.</li>
  * </ul>
  */
 @Target({TYPE, FIELD, PARAMETER})
@@ -48,7 +48,7 @@ public @interface ValidSearchEndEntityMaxNumberOfResults {
     class Validator implements ConstraintValidator<ValidSearchEndEntityMaxNumberOfResults, Integer> {
 
         private static final int MINIMUM_INCLUSIVE = 0;
-        private static final int MAXIMUM_EXCLUSIVE = 400;
+        private static final int MAXIMUM_EXCLUSIVE = 1000;
 
         @Override
         public void initialize(final ValidSearchEndEntityMaxNumberOfResults validSearchEndEntityMaxNumberOfResults) {

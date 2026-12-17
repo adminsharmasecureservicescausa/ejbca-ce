@@ -13,7 +13,7 @@
  *************************************************************************/
 package org.cesecore.authorization.cache;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.cesecore.authorization.access.AuthorizationCacheReloadListener;
 
@@ -43,9 +43,4 @@ public interface AccessTreeUpdateSessionLocal {
      */
     void addReloadEvent(AuthorizationCacheReloadListener listener);
 
-    /** @return true after EJBCA 6.8.0 post upgrade has completed where we now combine multiple matched roles' access rules */
-    boolean isNewAuthorizationPatternMarkerPresent();
-
-    /** @see #isNewAuthorizationPatternMarkerPresent() */
-    void setNewAuthorizationPatternMarker();
 }

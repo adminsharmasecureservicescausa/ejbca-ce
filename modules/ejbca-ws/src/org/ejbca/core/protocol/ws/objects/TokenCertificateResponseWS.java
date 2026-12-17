@@ -13,14 +13,22 @@
 
 package org.ejbca.core.protocol.ws.objects;
 
+import jakarta.xml.bind.annotation.XmlAccessType;
+import jakarta.xml.bind.annotation.XmlAccessorType;
+import jakarta.xml.bind.annotation.XmlType;
+
 import org.ejbca.core.model.token.TokenConstants;
 
 /**
- * base class that this is a certificate response
- * of either a Certificate or KeyStore
+ * base class that this is a certificate response of either a Certificate or KeyStore
  * 
- * @version $Id$
  */
+@XmlAccessorType(XmlAccessType.FIELD)
+@XmlType(name = "tokenCertificateResponseWS", propOrder = {
+    "certificate",
+    "keyStore",
+    "type"
+})
 public class TokenCertificateResponseWS {
 
 	private int type = 0;

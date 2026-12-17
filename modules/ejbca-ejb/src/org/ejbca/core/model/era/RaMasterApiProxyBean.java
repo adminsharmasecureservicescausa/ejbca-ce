@@ -13,19 +13,64 @@
  *************************************************************************/
 package org.ejbca.core.model.era;
 
-import org.apache.commons.lang.ArrayUtils;
+import java.io.IOException;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.math.BigInteger;
+import java.security.InvalidAlgorithmParameterException;
+import java.security.InvalidKeyException;
+import java.security.KeyPair;
+import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
+import java.security.SignatureException;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateEncodingException;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateParsingException;
+import java.security.cert.X509Certificate;
+import java.security.spec.InvalidKeySpecException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+import com.keyfactor.CesecoreException;
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.certificate.CertificateWrapper;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyStoreTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
-import org.cesecore.CesecoreException;
-import org.cesecore.ErrorCode;
+import org.bouncycastle.util.Properties;
 import org.cesecore.audit.enums.EventType;
 import org.cesecore.authentication.AuthenticationFailedException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.authentication.oauth.OAuthGrantResponseInfo;
+import org.cesecore.authentication.oauth.OAuthKeyInfo;
 import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.authorization.access.AccessSet;
 import org.cesecore.certificates.ca.ApprovalRequestType;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
@@ -40,7 +85,6 @@ import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.CertificateRevokeException;
 import org.cesecore.certificates.certificate.CertificateStatus;
-import org.cesecore.certificates.certificate.CertificateWrapper;
 import org.cesecore.certificates.certificate.IllegalKeyException;
 import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
@@ -51,18 +95,19 @@ import org.cesecore.certificates.certificateprofile.CertificateProfileDoesNotExi
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.ExtendedInformation;
-import org.cesecore.certificates.util.AlgorithmTools;
 import org.cesecore.config.RaStyleInfo;
 import org.cesecore.configuration.ConfigurationBase;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.util.KeyTools;
+import org.cesecore.dto.RoleDataDto;
+import org.cesecore.dto.RoleDataDtoBuilder;
+import org.cesecore.keybind.KeyBindingNotFoundException;
+import org.cesecore.keys.keyimport.KeyImportFailure;
+import org.cesecore.keys.keyimport.KeyImportRequestData;
 import org.cesecore.roles.AccessRulesHelper;
 import org.cesecore.roles.Role;
 import org.cesecore.roles.RoleExistsException;
 import org.cesecore.roles.member.RoleMember;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.EJBTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.ejb.dto.CertRevocationDto;
@@ -94,6 +139,7 @@ import org.ejbca.core.protocol.NoSuchAliasException;
 import org.ejbca.core.protocol.acme.AcmeAccount;
 import org.ejbca.core.protocol.acme.AcmeAuthorization;
 import org.ejbca.core.protocol.acme.AcmeChallenge;
+import org.ejbca.core.protocol.acme.AcmeIdentifier;
 import org.ejbca.core.protocol.acme.AcmeOrder;
 import org.ejbca.core.protocol.acme.AcmeProblemException;
 import org.ejbca.core.protocol.rest.EnrollPkcs10CertificateRequest;
@@ -105,47 +151,17 @@ import org.ejbca.cvc.exception.ParseException;
 import org.ejbca.ui.web.protocol.CertificateRenewalException;
 import org.ejbca.util.query.IllegalQueryException;
 
-import javax.annotation.PostConstruct;
-import javax.ejb.ConcurrencyManagement;
-import javax.ejb.ConcurrencyManagementType;
-import javax.ejb.DependsOn;
-import javax.ejb.EJB;
-import javax.ejb.Lock;
-import javax.ejb.LockType;
-import javax.ejb.Singleton;
-import javax.ejb.Startup;
-import javax.ejb.TransactionManagement;
-import javax.ejb.TransactionManagementType;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.math.BigInteger;
-import java.security.InvalidAlgorithmParameterException;
-import java.security.InvalidKeyException;
-import java.security.KeyPair;
-import java.security.KeyStore;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.NoSuchProviderException;
-import java.security.SignatureException;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateEncodingException;
-import java.security.cert.CertificateException;
-import java.security.cert.CertificateExpiredException;
-import java.security.cert.CertificateParsingException;
-import java.security.cert.X509Certificate;
-import java.security.spec.InvalidKeySpecException;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Date;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.TreeMap;
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.ConcurrencyManagement;
+import jakarta.ejb.ConcurrencyManagementType;
+import jakarta.ejb.DependsOn;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Lock;
+import jakarta.ejb.LockType;
+import jakarta.ejb.Singleton;
+import jakarta.ejb.Startup;
+import jakarta.ejb.TransactionManagement;
+import jakarta.ejb.TransactionManagementType;
 
 /**
  * Proxy implementation of the the RaMasterApi that will get the result of the most preferred API implementation
@@ -176,22 +192,27 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
      * Different types of requests should either:
      * - be processed as far inside the chain as possible (in the CA), or
      * - be processed as close to the end user as possible (local first)
-     * 
+     *
      * For example certificate issuance you want to always happen as far in as possible (the CA), while
      * key recovery you want as far out as possible (i.e. customer have a satellite RA to do local escrow/key recovery if possible)
-     * 
-     * Wether a node (raMasterApi implementation) is usable or not is determined by calling isBackendAvailable() on the api implementation
-     * being tried. In RaMasterAPISessionBean, isBackendAvailable() is implemented so that a node is available for API processing if there 
+     *
+     * Whether a node (raMasterApi implementation) is usable or not is determined by calling isBackendAvailable() on the api implementation
+     * being tried. In RaMasterAPISessionBean, isBackendAvailable() is implemented so that a node is available for API processing if there
      * is any _active_ CA available locally. Normally this is only available farthest in, on the CA.
-     * But for the local key recovery use case the customer will add a local CA (with keys and signing cert) on the satellite RA 
+     * But for the local key recovery use case the customer will add a local CA (with keys and signing cert) on the satellite RA
      * for handling encryption of key recovery data, and then managing local roles for performing key recovery etc.
-     * 
-     * Take care which API array is used, considering the use cases above. Typically a VA or RA must have no active CAs, and thus forward all 
-     * requests to the CA (use raMasterApis), while the "local key recovery on satellite RA" needs to work a little 
+     *
+     * Take care which API array is used, considering the use cases above. Typically a VA or RA must have no active CAs, and thus forward all
+     * requests to the CA (use raMasterApis), while the "local key recovery on satellite RA" needs to work a little
      * different (use raMasterApisLocalFirst for methods needed for this use case).
      */
     private RaMasterApi[] raMasterApis = null;
     private RaMasterApi[] raMasterApisLocalFirst = null;
+
+    // Used in tests
+    private RaMasterApi[] savedRaMasterApisBeforeTest;
+    private RaMasterApi[] savedRaMasterApisLocalFirstBeforeTest;
+    private List<String> functionTraceForTest;
 
     /** Default constructor */
     public RaMasterApiProxyBean() {
@@ -217,19 +238,19 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         try {
             // Load downstream peer implementation if available in this version of EJBCA
             final Class<?> c = Class.forName("org.ejbca.peerconnector.ra.RaMasterApiPeerDownstreamImpl");
-            implementations.add((RaMasterApi) c.newInstance());
+            implementations.add((RaMasterApi) c.getDeclaredConstructor().newInstance());
         } catch (ClassNotFoundException e) {
             log.debug("RaMasterApi over Peers is not available on this system.");
-        } catch (InstantiationException | IllegalAccessException e) {
+        } catch (InstantiationException | IllegalAccessException | IllegalArgumentException | InvocationTargetException | NoSuchMethodException | SecurityException e) {
             log.warn("Failed to instantiate RaMasterApi over Peers: " + e.getMessage());
         }
         try {
             // Load upstream peer implementation if available in this version of EJBCA
             final Class<?> c = Class.forName("org.ejbca.peerconnector.ra.RaMasterApiPeerUpstreamImpl");
-            implementations.add((RaMasterApi) c.newInstance());
+            implementations.add((RaMasterApi) c.getDeclaredConstructor().newInstance());
         } catch (ClassNotFoundException e) {
             log.debug("RaMasterApi over Peers is not available on this system.");
-        } catch (InstantiationException | IllegalAccessException e) {
+        } catch (InstantiationException | IllegalAccessException | IllegalArgumentException | InvocationTargetException | NoSuchMethodException | SecurityException e) {
             log.warn("Failed to instantiate RaMasterApi over Peers: " + e.getMessage());
         }
         implementations.add(raMasterApiSession);
@@ -241,8 +262,58 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     // Use in tests only!
     @Override
     public void deferLocalForTest() {
-        raMasterApisLocalFirst = (RaMasterApi[]) ArrayUtils.removeElement(raMasterApisLocalFirst, raMasterApiSession);
-        raMasterApisLocalFirst = (RaMasterApi[]) ArrayUtils.add(raMasterApisLocalFirst, raMasterApiSession);
+        raMasterApisLocalFirst = ArrayUtils.removeElement(raMasterApisLocalFirst, raMasterApiSession);
+        raMasterApisLocalFirst = ArrayUtils.add(raMasterApisLocalFirst, raMasterApiSession);
+    }
+
+    // Use in tests only!
+    @Override
+    public void enableFunctionTracingForTest() {
+        restoreFunctionTracingAfterTest(); // if already tracing
+        final int numBackends = raMasterApis.length;
+        savedRaMasterApisBeforeTest = raMasterApis;
+        savedRaMasterApisLocalFirstBeforeTest = raMasterApisLocalFirst;
+        functionTraceForTest = new ArrayList<>();
+        String suffix = TEST_TRACE_SUFFIX_REMOTE;
+        raMasterApis = new RaMasterApi[numBackends];
+        raMasterApisLocalFirst = new RaMasterApi[numBackends];
+        for (int i = 0; i < numBackends; i++) {
+            final RaMasterApi wrapped = wrapInTracingProxy(savedRaMasterApisBeforeTest[i], suffix);
+            raMasterApis[i] = wrapped;
+            raMasterApisLocalFirst[numBackends-1 - i] = wrapped;
+            suffix = TEST_TRACE_SUFFIX_LOCAL;
+        }
+    }
+
+    private RaMasterApi wrapInTracingProxy(final RaMasterApi raMasterApi, final String suffix) {
+        final List<String> functionTrace = functionTraceForTest;
+        return (RaMasterApi) Proxy.newProxyInstance(RaMasterApi.class.getClassLoader(),
+                new Class[] { RaMasterApi.class },
+                new InvocationHandler() {
+                    @Override
+                    public Object invoke(final Object proxy, final Method method, final Object[] args) throws Throwable {
+                        functionTrace.add(method.getName() + suffix);
+                        return method.invoke(raMasterApi, args);
+                    }
+                });
+    }
+
+    // Use in tests only!
+    @Override
+    public List<String> getFunctionTraceForTest() {
+        return functionTraceForTest;
+    }
+
+    // Use in tests only!
+    @Override
+    public void restoreFunctionTracingAfterTest() {
+        if (savedRaMasterApisBeforeTest != null) {
+            raMasterApis = savedRaMasterApisBeforeTest;
+            raMasterApisLocalFirst = savedRaMasterApisLocalFirstBeforeTest;
+            savedRaMasterApisBeforeTest = null;
+            savedRaMasterApisLocalFirstBeforeTest = null;
+            functionTraceForTest = null;
+        }
     }
 
     @Override
@@ -298,6 +369,33 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     }
 
     @Override
+    public boolean isAuthorizedNoLoggingWithoutNeedingActiveLocalCA(final AuthenticationToken authenticationToken, final String... resources) {
+        // First try to find one with an active CA
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable()) {
+                try {
+                    if (raMasterApi.isAuthorizedNoLogging(authenticationToken, resources)) {
+                        return true;
+                    }
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        // If none were found, try to find one without an active CA
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            try {
+                if (raMasterApi.isAuthorizedNoLogging(authenticationToken, resources)) {
+                    return true;
+                }
+            } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                // Just try next implementation
+            }
+        }
+        return false;
+    }
+
+    @Override
     public RaAuthorizationResult getAuthorization(final AuthenticationToken authenticationToken) throws AuthenticationFailedException {
         RaAuthorizationResult combinedResult = null;
         for (final RaMasterApi raMasterApi : raMasterApis) {
@@ -322,47 +420,6 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             combinedResult = new RaAuthorizationResult(null, 0);
         }
         return combinedResult;
-    }
-
-    @Override
-    @Deprecated
-    public AccessSet getUserAccessSet(final AuthenticationToken authenticationToken) throws AuthenticationFailedException {
-        AccessSet merged = new AccessSet(new HashSet<>());
-        for (final RaMasterApi raMasterApi : raMasterApis) {
-            if (raMasterApi.isBackendAvailable()) {
-                try {
-                    AccessSet as = raMasterApi.getUserAccessSet(authenticationToken);
-                    merged = new AccessSet(merged, as);
-                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
-                    // Just try next implementation
-                }
-            }
-        }
-        return merged;
-    }
-
-    @Override
-    @Deprecated
-    public List<AccessSet> getUserAccessSets(final List<AuthenticationToken> authenticationTokens) {
-        final List<AuthenticationToken> tokens = new ArrayList<>(authenticationTokens);
-        final AccessSet[] merged = new AccessSet[authenticationTokens.size()];
-        for (final RaMasterApi raMasterApi : raMasterApis) {
-            if (raMasterApi.isBackendAvailable()) {
-                try {
-                    final List<AccessSet> accessSets = raMasterApi.getUserAccessSets(tokens);
-                    for (int i = 0; i < accessSets.size(); i++) {
-                        if (merged[i] == null) {
-                            merged[i] = accessSets.get(i);
-                        } else {
-                            merged[i] = new AccessSet(accessSets.get(i), merged[i]);
-                        }
-                    }
-                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
-                    // Just try next implementation
-                }
-            }
-        }
-        return Arrays.asList(merged);
     }
 
     @Override
@@ -416,6 +473,64 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         return new ArrayList<>();
     }
 
+    /**
+     * Maps a {@code Role} object to a {@code RoleDataDto} data transfer object.
+     *
+     * @param role the {@code Role} object to be mapped
+     * @return a {@code RoleDataDto} instance containing the mapped data from the {@code Role} object
+     */
+    @SuppressWarnings("deprecation")
+    private RoleDataDto mapToRoleDataDto(final Role role) {
+        RoleDataDto roleDataDto = new RoleDataDtoBuilder().setAccessRules(role.getAccessRules())
+                .setName(role.getRoleName())
+                .setNameSpace(role.getNameSpace())
+                .setStyleId(role.getStyleId())
+                .setId(role.getRoleId()).build();
+        return roleDataDto;
+    }
+
+    /**
+     * Maps a RoleDataDto object to a Role object.
+     *
+     * @param roleDataDto the data transfer object containing role information
+     * @return a Role object populated with the data from the provided RoleDataDto
+     *
+     * @deprecated use mapToRoleDataDto
+     */
+    @Deprecated(since = "9.4.1")
+    private Role mapToRole(RoleDataDto roleDataDto) {
+        Role role = new Role(roleDataDto.getNameSpace(), roleDataDto.getName());
+        role.setAccessRules(new LinkedHashMap<>(roleDataDto.getAccessRules()));
+        role.setRoleId(roleDataDto.id());
+        role.setStyleId(roleDataDto.styleId());
+        return role;
+    }
+
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public List<RoleDataDto> getAuthorizedRolesV2(final AuthenticationToken authenticationToken) {
+        final Map<Integer, RoleDataDto> roleDataMap = new HashMap<>();
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 22) {
+                try {
+                    for (final RoleDataDto roleData : raMasterApi.getAuthorizedRolesV2(authenticationToken)) {
+                        roleDataMap.put(roleData.id(), roleData);
+                    }
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            } else if (raMasterApi.isBackendAvailable()) {
+                List<Role> roles = getAuthorizedRoles(authenticationToken);
+                for ( Role role : roles) {
+                    roleDataMap.put(role.getRoleId(), mapToRoleDataDto(role));
+                }
+            }
+        }
+        return new ArrayList<>(roleDataMap.values());
+    }
+
+    @Deprecated
     @Override
     public List<Role> getAuthorizedRoles(final AuthenticationToken authenticationToken) {
         final Map<Integer, Role> roleMap = new HashMap<>();
@@ -433,6 +548,71 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         return new ArrayList<>(roleMap.values());
     }
 
+    @SuppressWarnings("deprecation")
+    @Override
+    public List<RoleDataDto> getRolesAuthenticationTokenIsMemberOfV2(final AuthenticationToken authenticationToken) {
+        final Map<Integer, RoleDataDto> roleDataMap = new HashMap<>();
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 22) {
+                try {
+                    for (final RoleDataDto role : raMasterApi.getRolesAuthenticationTokenIsMemberOfV2(authenticationToken)) {
+                        roleDataMap.put(role.id(), role);
+                    }
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            } else if (raMasterApi.isBackendAvailable()) {
+                List<Role> roles = getRolesAuthenticationTokenIsMemberOf(authenticationToken);
+                for (Role role : roles) {
+                    roleDataMap.put(role.getRoleId(), mapToRoleDataDto(role));
+                }
+            }
+        }
+        return new ArrayList<>(roleDataMap.values());
+    }
+
+    @Deprecated
+    @Override
+    public List<Role> getRolesAuthenticationTokenIsMemberOf(final AuthenticationToken authenticationToken) {
+        final Map<Integer, Role> roleMap = new HashMap<>();
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 15) {
+                try {
+                    for (final Role role : raMasterApi.getRolesAuthenticationTokenIsMemberOf(authenticationToken)) {
+                        roleMap.put(role.getRoleId(), role);
+                    }
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return new ArrayList<>(roleMap.values());
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public RoleDataDto getRoleV2(final AuthenticationToken authenticationToken, final int roleId) throws AuthorizationDeniedException {
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 22) {
+                try {
+                    RoleDataDto role = raMasterApi.getRoleV2(authenticationToken, roleId);
+                    if (role != null) {
+                        return role;
+                    }
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            } else if (raMasterApi.isBackendAvailable()) {
+                Role role = getRole(authenticationToken, roleId);
+                if (role != null) {
+                    return mapToRoleDataDto(role);
+                }
+            }
+        }
+        return null;
+    }
+
+    @Deprecated(since = "9.4.1")
     @Override
     public Role getRole(final AuthenticationToken authenticationToken, final int roleId) throws AuthorizationDeniedException {
         for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
@@ -491,10 +671,45 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     }
 
     @Override
+    public RoleDataDto saveRoleV2(final AuthenticationToken authenticationToken, final RoleDataDto roleData) throws AuthorizationDeniedException, RoleExistsException {
+        AuthorizationDeniedException authorizationDeniedException = null;
+        // Try to save/update on the systems until successful
+        // The save operation might be unsuccessful if we're editing an existing role that belongs to another system, for instance
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            try {
+                if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 22) {
+                    final RoleDataDto savedRole = raMasterApi.saveRoleV2(authenticationToken, roleData);
+                    if (savedRole != null) {
+                        return savedRole;
+                    }
+                } else if (raMasterApi.isBackendAvailable()) {
+                    @SuppressWarnings("deprecation")
+                    Role savedRole = saveRole(authenticationToken, mapToRole(roleData));
+                    if (savedRole != null) {
+                        return mapToRoleDataDto(savedRole);
+                    }
+                }
+            } catch (AuthorizationDeniedException e) {
+                if (authorizationDeniedException == null) {
+                    authorizationDeniedException = e;
+                }
+                // Just try next implementation
+            } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                // Just try next implementation
+            }
+        }
+        if (authorizationDeniedException != null) {
+            throw authorizationDeniedException;
+        }
+        return null;
+    }
+
+    @Deprecated
+    @Override
     public Role saveRole(final AuthenticationToken authenticationToken, final Role role) throws AuthorizationDeniedException, RoleExistsException {
         AuthorizationDeniedException authorizationDeniedException = null;
-        // Try to save/update on the systems until successful, starting with the remote systems first.
-        // (The save operation might be unsuccessful if we're editing an existing role that belongs to another system, for instance)
+        // Try to save/update on the systems until successful
+        // The save operation might be unsuccessful if we're editing an existing role that belongs to another system, for instance
         for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
             try {
                 if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 1) {
@@ -680,7 +895,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     @Override
     public boolean addRequestResponse(AuthenticationToken authenticationToken, RaApprovalResponseRequest requestResponse)
             throws AuthorizationDeniedException, ApprovalException, ApprovalRequestExpiredException, ApprovalRequestExecutionException,
-            AdminAlreadyApprovedRequestException, SelfApprovalException, AuthenticationFailedException {
+            AdminAlreadyApprovedRequestException, SelfApprovalException, AuthenticationFailedException, EndEntityExistsException {
         for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
             if (raMasterApi.isBackendAvailable()) {
                 try {
@@ -763,6 +978,44 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     }
 
     @Override
+    public List<CertificateWrapper> searchForCertificateChainWithPreferredRoot(AuthenticationToken authenticationToken, String fingerprint, String rootSubjectDnHash) {
+        List<CertificateWrapper> searchResponse = null;
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable()) {
+                try {
+                    if (raMasterApi.getApiVersion() >= 15) {
+                        searchResponse = raMasterApi.searchForCertificateChainWithPreferredRoot(authenticationToken, fingerprint, rootSubjectDnHash);
+                        if (searchResponse != null) {
+                            break;
+                        }
+                    } else if (raMasterApi.getApiVersion() >= 10) {
+                        searchResponse = raMasterApi.searchForCertificateChain(authenticationToken, fingerprint);
+                        if (searchResponse != null) {
+                            break;
+                        }
+                    } else {
+                        searchResponse = new ArrayList<>();
+                        do {
+                            CertificateDataWrapper cdw = raMasterApi.searchForCertificate(authenticationToken, fingerprint);
+                            searchResponse.add(cdw);
+                            if (cdw != null && !cdw.getCertificateData().getCaFingerprint().equals(cdw.getCertificateData().getFingerprint())) {
+                                fingerprint = cdw.getCertificateData().getCaFingerprint();
+                            } else {
+                                fingerprint = null;
+                            }
+
+                        } while (fingerprint != null);
+                        break;
+                    }
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return searchResponse;
+    }
+
+    @Override
     public CertificateDataWrapper searchForCertificateByIssuerAndSerial(final AuthenticationToken authenticationToken, final String issuerDN, final String serNo) {
         CertificateDataWrapper searchResponse = null;
         for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
@@ -786,6 +1039,14 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         final RaCertificateSearchResponse ret = new RaCertificateSearchResponse();
         for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
             if (raMasterApi.isBackendAvailable()) {
+                if (raMasterApi.getApiVersion() < 18 && (
+                    raCertificateSearchRequest.getUsernameSearchOperation().equals("BEGINS_WITH") ||
+                    raCertificateSearchRequest.getSubjectDnSearchOperation().equals("BEGINS_WITH") ||
+                    raCertificateSearchRequest.getSubjectAnSearchOperation().equals("BEGINS_WITH") ||
+                    raCertificateSearchRequest.getExternalAccountIdSearchOperation().equals("BEGINS_WITH"))) {
+                        log.warn("Search operation 'BEGINS_WITH' not supported by Peer connected instance");
+                        throw new UnsupportedOperationException("Operation 'BEGINS_WITH' not supported by instance");
+                }
                 try {
                     ret.merge(raMasterApi.searchForCertificates(authenticationToken, raCertificateSearchRequest));
                 } catch (UnsupportedOperationException e) {
@@ -804,13 +1065,21 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         return ret;
     }
-    
+
     @Override
     public RaCertificateSearchResponseV2 searchForCertificatesV2(AuthenticationToken authenticationToken,
             RaCertificateSearchRequestV2 raCertificateSearchRequest) {
         final RaCertificateSearchResponseV2 ret = new RaCertificateSearchResponseV2();
         for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
             if (raMasterApi.isBackendAvailable()) {
+                if (raMasterApi.getApiVersion() < 18 && (
+                    raCertificateSearchRequest.getUsernameSearchOperation().equals("BEGINS_WITH") ||
+                    raCertificateSearchRequest.getSubjectDnSearchOperation().equals("BEGINS_WITH") ||
+                    raCertificateSearchRequest.getSubjectAnSearchOperation().equals("BEGINS_WITH") ||
+                    raCertificateSearchRequest.getExternalAccountIdSearchOperation().equals("BEGINS_WITH"))) {
+                        log.warn("Search operation 'BEGINS_WITH' not supported by Peer connected instance");
+                        throw new UnsupportedOperationException("Operation 'BEGINS_WITH' not supported by instance");
+                }
                 try {
                     ret.merge(raMasterApi.searchForCertificatesV2(authenticationToken, raCertificateSearchRequest));
                 } catch (UnsupportedOperationException e) {
@@ -834,12 +1103,40 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         RaCertificateSearchRequest request = new RaCertificateSearchRequest();
         request.setUsernameSearchString(username);
         request.setUsernameSearchExact(true);
+        request.setUsernameSearchOperation("EQUAL");
         return searchForCertificates(authenticationToken, request);
     }
 
+    @SuppressWarnings("deprecation")
+    @Override
+    public RaRoleSearchResponseV2 searchForRolesV2(AuthenticationToken authenticationToken,
+                                                   RaRoleSearchRequest raRoleSearchRequest) {
+        final RaRoleSearchResponseV2 ret = new RaRoleSearchResponseV2();
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 22) {
+                try {
+                    ret.merge(raMasterApi.searchForRolesV2(authenticationToken, raRoleSearchRequest));
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            } else if (raMasterApi.isBackendAvailable()) {
+                final List<RoleDataDto> convertedRoles = new ArrayList<>();
+                final RaRoleSearchResponseV2 response = new RaRoleSearchResponseV2();
+                RaRoleSearchResponse legacyResponse = searchForRoles(authenticationToken, raRoleSearchRequest);
+                for (Role role : legacyResponse.getRoles()) {
+                    convertedRoles.add(mapToRoleDataDto(role));
+                }
+                response.setRoles(convertedRoles);
+                ret.merge(response);
+            }
+        }
+        return ret;
+    }
+
+    @Deprecated
     @Override
     public RaRoleSearchResponse searchForRoles(AuthenticationToken authenticationToken,
-            RaRoleSearchRequest raRoleSearchRequest) {
+                                               RaRoleSearchRequest raRoleSearchRequest) {
         final RaRoleSearchResponse ret = new RaRoleSearchResponse();
         for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
             if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 1) {
@@ -893,6 +1190,35 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         return ret;
     }
+
+    @Override
+    public RaEndEntitySearchResponseV2 searchForEndEntitiesV2(AuthenticationToken authenticationToken,
+            RaEndEntitySearchRequestV2 raEndEntitySearchRequestV2) {
+        final RaEndEntitySearchResponseV2 retMerged = new RaEndEntitySearchResponseV2();
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 14) {
+                try {
+                    RaEndEntitySearchResponseV2 retNode = raMasterApi.searchForEndEntitiesV2(authenticationToken, raEndEntitySearchRequestV2);
+                    retMerged.merge(retNode);
+                    retMerged.setSearchSummary(retNode.getSearchSummary());
+                } catch (UnsupportedOperationException e) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Trouble during back end invocation: " + e.getMessage());
+                    }
+                    // Just try next implementation
+                } catch (RaMasterBackendUnavailableException e) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Timeout during back end invocation.", e);
+                    }
+                    // If the back end timed out due to a too heavy search we want to allow the client to retry with more fine grained criteria
+                    retMerged.setMightHaveMoreResults(true);
+                }
+            }
+        }
+        retMerged.sortMergedMembers();
+        return retMerged;
+    }
+
 
     @Override
     public Map<Integer, String> getAuthorizedCertificateProfileIdsToNameMap(final AuthenticationToken authenticationToken) {
@@ -961,6 +1287,29 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     }
 
     @Override
+    public IdNameHashMap<CAInfo> getRequestedAuthorizedCAInfos(AuthenticationToken authenticationToken,
+            RaCaListRequest listRequest) {
+        if (listRequest.isIncludeExternal()) {
+            final IdNameHashMap<CAInfo> authorizedCAInfos = new IdNameHashMap<>();
+            for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+                if (raMasterApi.isBackendAvailable()) {
+                    try {
+                        final IdNameHashMap<CAInfo> result = raMasterApi.getRequestedAuthorizedCAInfos(
+                                authenticationToken, listRequest);
+                        if (result != null) {
+                            authorizedCAInfos.putAll(result);
+                        }
+                    } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                        // Just try next implementation
+                    }
+                }
+            }
+            return authorizedCAInfos;
+        }
+        return getAuthorizedCAInfos(authenticationToken);
+    }
+
+    @Override
     public IdNameHashMap<CertificateProfile> getAllAuthorizedCertificateProfiles(AuthenticationToken authenticationToken) {
         final IdNameHashMap<CertificateProfile> ret = new IdNameHashMap<>();
         for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
@@ -984,6 +1333,20 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             }
         }
         return ret;
+    }
+
+    @Override
+    public RaCertificateProfileResponseV2 getCertificateProfileInfo(AuthenticationToken authenticationToken, String profileName) {
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 14) {
+                try {
+                    return raMasterApi.getCertificateProfileInfo(authenticationToken, profileName);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return null;
     }
 
     @Override
@@ -1165,7 +1528,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         return null;
     }
-    
+
     @Override
     public EndEntityInformation searchUserWithoutViewEndEntityAccessRule(AuthenticationToken authenticationToken, String username) {
         for (final RaMasterApi raMasterApi : raMasterApis) {
@@ -1181,6 +1544,22 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             }
         }
         return null;
+    }
+
+    @Override
+    public boolean canEndEntityEnroll(AuthenticationToken authenticationToken, String username) {
+        for (final RaMasterApi raMasterApi : raMasterApis) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 14) {
+                try {
+                    if (raMasterApi.canEndEntityEnroll(authenticationToken, username)) {
+                        return true;
+                    }
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return false;
     }
 
     @Override
@@ -1224,7 +1603,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                 } catch (EjbcaException e) {
                     // If the user is not found (e.g. during key recovery), try next implementation
                     if (!ErrorCode.USER_NOT_FOUND.equals(e.getErrorCode())) {
-                        throw e;
+                        throw LogRedactionUtils.getRedactedException(e);
                     }
                     if (userNotFoundException == null) {
                         userNotFoundException = e;
@@ -1243,20 +1622,20 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     private X509Certificate requestCertForEndEntity(final AuthenticationToken authenticationToken, final EndEntityInformation endEntity, final String password, final KeyPair kp)
             throws AuthorizationDeniedException, EjbcaException {
         try {
-            final X500Name x509dn = CertTools.stringToBcX500Name(endEntity.getDN());
+            final X500Name x509dn = DnComponents.stringToBcX500Name(endEntity.getDN());
             final String sigAlg = AlgorithmTools.getSignatureAlgorithms(kp.getPublic()).get(0);
             final PKCS10CertificationRequest pkcs10req = CertTools.genPKCS10CertificationRequest(sigAlg, x509dn, kp.getPublic(), null, kp.getPrivate(), BouncyCastleProvider.PROVIDER_NAME);
             final byte[] csr = pkcs10req.getEncoded();
             if (endEntity.getExtendedInformation() == null) {
                 endEntity.setExtendedInformation(new ExtendedInformation());
-            } 
+            }
             endEntity.getExtendedInformation().setCertificateRequest(csr); // not persisted, only sent over peer connection
             endEntity.setPassword(password); // not persisted
             // Request certificate
             final byte[] certBytes = createCertificate(authenticationToken, endEntity);
             return CertTools.getCertfromByteArray(certBytes, X509Certificate.class);
         } catch (IOException | OperatorCreationException | CertificateParsingException e) {
-            throw new IllegalStateException(e);
+            throw new IllegalStateException(LogRedactionUtils.getRedactedException(e));
         }
     }
 
@@ -1296,7 +1675,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                 } catch (EjbcaException e) {
                     // If the user is not found (e.g. during key recovery), try next implementation
                     if (!ErrorCode.USER_NOT_FOUND.equals(e.getErrorCode())) {
-                        throw e;
+                        throw LogRedactionUtils.getRedactedException(e);
                     }
                     if (userNotFoundException == null) {
                         userNotFoundException = e;
@@ -1312,7 +1691,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         return null;
     }
-    
+
     // This method is somewhat special, because it should not be sent/forwarded upstream depending on a configuration setting
     @Override
     public byte[] generateKeyStoreWithoutViewEndEntityAccessRule(AuthenticationToken authenticationToken, EndEntityInformation endEntity)
@@ -1364,7 +1743,37 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         return null;
     }
-    
+
+    @Override
+    public Certificate getKeyExchangeCertificate(AuthenticationToken authenticationToken, int caId, int cpId)
+            throws AuthorizationDeniedException, InvalidAlgorithmException, CryptoTokenOfflineException, CertificateCreateException,
+            CertificateExtensionException, CAOfflineException, IllegalValidityException, SignatureException, IllegalKeyException,
+            OperatorCreationException, IllegalNameException, CertificateEncodingException {
+        AuthorizationDeniedException authorizationDeniedException = null;
+        for (final RaMasterApi raMasterApi : raMasterApis) {
+            if (log.isDebugEnabled()) {
+                log.debug("raMasterApi calling getKeyExchangeCertificate: " + raMasterApi.getApiVersion() + ", " + raMasterApi.isBackendAvailable()
+                        + ", " + raMasterApi.getClass());
+            }
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 17) {
+                try {
+                    return raMasterApi.getKeyExchangeCertificate(authenticationToken, caId, cpId);
+                } catch (AuthorizationDeniedException e) {
+                    if (authorizationDeniedException == null) {
+                        authorizationDeniedException = e;
+                    }
+                    // Just try next implementation
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        if (authorizationDeniedException != null) {
+            throw authorizationDeniedException;
+        }
+        return null;
+    }
+
     private byte[] generateKeyStoreForceLocalKeyRecovery(AuthenticationToken authenticationToken, EndEntityInformation endEntity,
             final String username, final EndEntityInformation storedEndEntity, GlobalConfiguration globalConfig)
             throws AuthorizationDeniedException, EjbcaException {
@@ -1373,7 +1782,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         if (caInfo == null) {
             throw new AuthorizationDeniedException("Not authorized to CA with ID " + storedEndEntity.getCAId() + ", or it does not exist.");
         }
-        final Certificate[] cachain = caInfo.getCertificateChain().toArray(new Certificate[0]);
+        final X509Certificate[] cachain = caInfo.getCertificateChain().toArray(new X509Certificate[0]);
         if (!isAuthorizedNoLogging(authenticationToken, AccessRulesConstants.REGULAR_KEYRECOVERY)) {
             throw new AuthorizationDeniedException("Not authorized to recover keys");
         }
@@ -1399,45 +1808,56 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                 cert = requestCertForEndEntity(authenticationToken, storedEndEntity, endEntity.getPassword(), kp);
                 // Store key pair
                 if (cryptoTokenId == null || keyAlias == null) {
-                    log.warn("No key has been configured for local key recovery. Please select a crypto token and key alias in System Configuration!");
+                    log.warn(
+                            "No key has been configured for local key recovery. Please select a crypto token and key alias in System Configuration!");
                     throw new EjbcaException(ErrorCode.INTERNAL_ERROR);
                 }
-                if (!localNodeKeyRecoverySession.addKeyRecoveryDataInternal(authenticationToken, EJBTools.wrap(cert), username, EJBTools.wrap(kp), cryptoTokenId, keyAlias)) {
+                if (!localNodeKeyRecoverySession.addKeyRecoveryDataInternal(authenticationToken, EJBTools.wrap(caInfo.getCertificateChain().get(0)),
+                        EJBTools.wrap(cert), username, EJBTools.wrap(kp), cryptoTokenId, keyAlias)) {
                     // Should never happen. An exception stack trace is error-logged in addKeyRecoveryData
                     throw new EjbcaException(ErrorCode.INTERNAL_ERROR);
                 }
             } else {
-                // Recover existing key pair
-                if (log.isDebugEnabled()) {
-                    log.debug("Recovering locally stored key pair for end entity '" + username + "'");
-                }
-                final KeyRecoveryInformation kri = localNodeKeyRecoverySession.recoverKeysInternal(authenticationToken, username, cryptoTokenId, keyAlias);
-                if (kri == null) {
-                    // This should not happen when the user has its status set to KEYRECOVERY
-                    final String message = "Could not find key recovery data for end entity '" + username + "'";
-                    log.debug(message);
-                    throw new EjbcaException(ErrorCode.INTERNAL_ERROR, message);
-                }
-                kp = kri.getKeyPair();
-                if (endEntityProfile.getReUseKeyRecoveredCertificate()) {
-                    final CertificateDataWrapper cdw = searchForCertificateByIssuerAndSerial(authenticationToken, kri.getIssuerDN(), kri.getCertificateSN().toString(16));
-                    if (cdw == null) {
-                        final String msg = "Key recovery data exists for user '" + username + "', but certificate does not: " + kri.getCertificateSN().toString(16);
-                        log.info(msg);
-                        throw new EjbcaException(ErrorCode.INTERNAL_ERROR, msg);
+                try {
+                    Properties.setThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS, true);
+                    // Recover existing key pair
+                    if (log.isDebugEnabled()) {
+                        log.debug("Recovering locally stored key pair for end entity '" + username + "'");
                     }
-                    cert = (X509Certificate) cdw.getCertificate();
-                    // Verify password and finish user
-                    finishUserAfterLocalKeyRecovery(authenticationToken, username, endEntity.getPassword());
-                } else {
-                    // requestCertForEndEntity verifies the password and performs the finishUser operation
-                    cert = requestCertForEndEntity(authenticationToken, storedEndEntity, endEntity.getPassword(), kp);
+                    final KeyRecoveryInformation kri = localNodeKeyRecoverySession.recoverKeysInternal(authenticationToken, username, cryptoTokenId,
+                            keyAlias, (X509Certificate) caInfo.getCertificateChain().get(0));
+                    if (kri == null) {
+                        // This should not happen when the user has its status set to KEYRECOVERY
+                        final String message = "Could not find key recovery data for end entity '" + username + "'";
+                        log.debug(message);
+                        throw new EjbcaException(ErrorCode.INTERNAL_ERROR, message);
+                    }
+                    kp = kri.getKeyPair();
+
+                    if (endEntityProfile.getReUseKeyRecoveredCertificate()) {
+                        final CertificateDataWrapper cdw = searchForCertificateByIssuerAndSerial(authenticationToken, kri.getIssuerDN(),
+                                kri.getCertificateSN().toString(16));
+                        if (cdw == null) {
+                            final String msg = "Key recovery data exists for user '" + username + "', but certificate does not: "
+                                    + kri.getCertificateSN().toString(16);
+                            log.info(msg);
+                            throw new EjbcaException(ErrorCode.INTERNAL_ERROR, msg);
+                        }
+                        cert = (X509Certificate) cdw.getCertificate();
+                        // Verify password and finish user
+                        finishUserAfterLocalKeyRecovery(authenticationToken, username, endEntity.getPassword());
+                    } else {
+                        // requestCertForEndEntity verifies the password and performs the finishUser operation
+                        cert = requestCertForEndEntity(authenticationToken, storedEndEntity, endEntity.getPassword(), kp);
+                    }
+                } finally {
+                    Properties.removeThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS);
                 }
                 localNodeKeyRecoverySession.unmarkUser(authenticationToken, username);
             }
             // Build keystore
             final KeyStore ks;
-            String alias = CertTools.getPartFromDN(CertTools.getSubjectDN(cert), "CN");
+            String alias = DnComponents.getPartFromDN(CertTools.getSubjectDN(cert), "CN");
             if (alias == null) {
                 alias = username;
             }
@@ -1446,15 +1866,12 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             } else if (storedEndEntity.getTokenType() == EndEntityConstants.TOKEN_SOFT_BCFKS) {
                 ks = KeyTools.createBcfks(alias, kp.getPrivate(), cert, cachain);
             } else {
-                ks = KeyTools.createP12(alias, kp.getPrivate(), cert, cachain);
+                ks = KeyTools.createP12(alias, kp.getPrivate(), cert, cachain, endEntityProfile.getP12Cipher());
             }
-            try (final ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-                ks.store(baos, endEntity.getPassword().toCharArray());
-                return baos.toByteArray();
-            }
+            return KeyStoreTools.getAsByteArray(ks, endEntity.getPassword());
         } catch (KeyStoreException | CertificateException | NoSuchAlgorithmException | InvalidKeySpecException |
-                InvalidAlgorithmParameterException | IOException e) {
-            throw new IllegalStateException(e);
+                InvalidAlgorithmParameterException e) {
+            throw new IllegalStateException(LogRedactionUtils.getRedactedException(e));
         }
     }
 
@@ -1474,7 +1891,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                     // Just try next implementation
                 } catch (EjbcaException e) {
                     if (!(e.getCause() instanceof NoSuchEndEntityException)) {
-                        throw e; // rethrow everything else
+                        throw LogRedactionUtils.getRedactedException(e); // rethrow everything else
                     } else if (ejbcaException == null) {
                         ejbcaException = e;
                     }
@@ -1509,7 +1926,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                 } catch (EjbcaException e) {
                     // Only catch "CA doesn't exist" case here
                     if (e.getErrorCode() != null && !ErrorCode.CA_NOT_EXISTS.getInternalErrorCode().equals(e.getErrorCode().getInternalErrorCode())) {
-                        throw e;
+                        throw LogRedactionUtils.getRedactedException(e);
                     }
                     if (caDoesntExistException == null) {
                         caDoesntExistException = e;
@@ -1535,13 +1952,13 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     }
 
     @Override
-    public byte[] softTokenRequest(AuthenticationToken authenticationToken, UserDataVOWS userdata, String keyspec, String keyalg, boolean createJKS) 
+    public byte[] softTokenRequest(AuthenticationToken authenticationToken, UserDataVOWS userdata, String keyspec, String keyalg, boolean createJKS)
             throws AuthorizationDeniedException, CADoesntExistsException, EndEntityProfileValidationException, EjbcaException {
         AuthorizationDeniedException authorizationDeniedException = null;
         CADoesntExistsException caDoesntExistException = null;
         for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
             if (log.isDebugEnabled()) {
-                log.debug("raMasterApi calling createCertificateWS: "+raMasterApi.getApiVersion()+", "+raMasterApi.isBackendAvailable()+", "+raMasterApi.getClass());
+                log.debug("raMasterApi calling softTokenRequest: "+raMasterApi.getApiVersion()+", "+raMasterApi.isBackendAvailable()+", "+raMasterApi.getClass());
             }
             if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 1) {
                 try {
@@ -1559,7 +1976,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                 } catch (EjbcaException e) {
                     // Only catch "CA doesn't exist" case here
                     if (e.getErrorCode() != null && !ErrorCode.CA_NOT_EXISTS.getInternalErrorCode().equals(e.getErrorCode().getInternalErrorCode())) {
-                        throw e;
+                        throw LogRedactionUtils.getRedactedException(e);
                     }
                 } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
                     // Just try next implementation
@@ -1571,6 +1988,36 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         if (caDoesntExistException != null) {
             throw caDoesntExistException;
+        }
+        return null;
+    }
+
+    @Override
+    public byte[] enrollAndIssueSshCertificate(final AuthenticationToken authenticationToken, final EndEntityInformation endEntityInformation,
+            final SshRequestMessage sshRequestMessage)
+            throws AuthorizationDeniedException, EjbcaException, EndEntityProfileValidationException {
+        AuthorizationDeniedException authorizationDeniedException = null;
+
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (log.isDebugEnabled()) {
+                log.debug("raMasterApi calling enrollAndIssueSshCertificate: " + raMasterApi.getApiVersion() + ", "
+                        + raMasterApi.isBackendAvailable() + ", " + raMasterApi.getClass());
+            }
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 15) {
+                try {
+                    return raMasterApi.enrollAndIssueSshCertificate(authenticationToken, endEntityInformation, sshRequestMessage);
+                } catch (AuthorizationDeniedException e) {
+                    if (authorizationDeniedException == null) {
+                        authorizationDeniedException = e;
+                    }
+                    // Just try next implementation
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        if (authorizationDeniedException != null) {
+            throw authorizationDeniedException;
         }
         return null;
     }
@@ -1601,6 +2048,34 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         if (authorizationDeniedException != null) {
             throw authorizationDeniedException;
+        }
+        return null;
+    }
+
+    @Override
+    public byte[] createCertificateWithEntity(AuthenticationToken authenticationToken, EndEntityInformation endEntityInformation, String req, int reqType, int responseType)
+            throws EjbcaException, AuthorizationDeniedException, EndEntityProfileValidationException, WaitingForApprovalException, ApprovalException {
+        EjbcaException ejbcaException = null;
+        for (final RaMasterApi raMasterApi : raMasterApis) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 20) {
+                if (log.isDebugEnabled()) {
+                    log.debug("raMasterApi calling createCertificateWithEntity: " + raMasterApi.getApiVersion() + ", " + raMasterApi.isBackendAvailable() + ", " + raMasterApi.getClass());
+                }
+                try {
+                    return raMasterApi.createCertificateWithEntity(authenticationToken, endEntityInformation, req, reqType, responseType);
+                } catch (ApprovalException e) {
+                    // we want to catch other EjbcaExceptions and try on another ejbca instance, but approval exception should be thrown
+                    throw e;
+                }
+                catch (EjbcaException e) {
+                    ejbcaException =  e;
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        if (ejbcaException != null) {
+            throw ejbcaException;
         }
         return null;
     }
@@ -1783,10 +2258,11 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
     }
 
+
     @Override
     public void revokeCertWithMetadata(AuthenticationToken admin, CertRevocationDto certRevocationDto)
             throws AuthorizationDeniedException, NoSuchEndEntityException, ApprovalException, WaitingForApprovalException,
-            RevokeBackDateNotAllowedForProfileException, AlreadyRevokedException, CADoesntExistsException, IllegalArgumentException, CertificateProfileDoesNotExistException {
+            RevokeBackDateNotAllowedForProfileException, AlreadyRevokedException, CADoesntExistsException, CertificateProfileDoesNotExistException {
         // Try remote first, since the certificate might be present in the RA database but the admin might not authorized to revoke it there
         CADoesntExistsException caDoesntExistException = null;
         for (final RaMasterApi raMasterApi : raMasterApis) {
@@ -1836,7 +2312,8 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                     // Just try next implementation.
                 } catch (NoSuchEndEntityException e) {
                     if (log.isDebugEnabled()) {
-                        log.debug( "End entity for proxied request on CA could not be found: " + e.getMessage());
+                        log.debug( "End entity for proxied request on CA could not be found: " +
+                                LogRedactionUtils.getRedactedMessage(e.getMessage()));
                     }
                     if (noSuchEndEntityException == null) {
                         noSuchEndEntityException = e;
@@ -1844,7 +2321,8 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                     // Just try next implementation.
                 } catch (ApprovalException e) {
                     if (log.isDebugEnabled()) {
-                        log.debug( "End entity for proxied request on CA is in approval process: " + e.getMessage());
+                        log.debug( "End entity for proxied request on CA is in approval process: " +
+                                LogRedactionUtils.getRedactedMessage(e.getMessage()));
                     }
                     if (approvalException == null) {
                         approvalException = e;
@@ -1852,7 +2330,8 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                     // Just try next implementation.
                 } catch (WaitingForApprovalException e) {
                     if (log.isDebugEnabled()) {
-                        log.debug( "End entity for proxied request on CA is in approval process: " + e.getMessage());
+                        log.debug( "End entity for proxied request on CA is in approval process: " +
+                                LogRedactionUtils.getRedactedMessage(e.getMessage()));
                     }
                     if (waitingForApprovalException == null) {
                         waitingForApprovalException = e;
@@ -1860,7 +2339,8 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                     // Just try next implementation.
                 } catch (AlreadyRevokedException e) {
                     if (log.isDebugEnabled()) {
-                        log.debug( "End entity for proxied request on CA is revoked already: " + e.getMessage());
+                        log.debug( "End entity for proxied request on CA is revoked already: " +
+                                LogRedactionUtils.getRedactedMessage(e.getMessage()));
                     }
                     if (alreadyRevokedException == null) {
                         alreadyRevokedException = e;
@@ -1868,7 +2348,8 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                     // Just try next implementation.
                 } catch (CouldNotRemoveEndEntityException e) {
                     if (log.isDebugEnabled()) {
-                        log.debug( "End entity for proxied request on CA could not be removed: " + e.getMessage());
+                        log.debug( "End entity for proxied request on CA could not be removed: " +
+                                LogRedactionUtils.getRedactedMessage(e.getMessage()));
                     }
                 	if (couldNotRemoveEndEntityException == null) {
                         couldNotRemoveEndEntityException = e;
@@ -2061,7 +2542,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         return null;
     }
-    
+
     @Override
     public Integer createApprovalRequest(final AuthenticationToken authenticationToken, final int type, final int approvalProfileId, final int endEntityProfileId, final String acmeAccountId)
             throws AuthorizationDeniedException, ApprovalException {
@@ -2144,9 +2625,9 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                 }
             }
         }
-        
+
         if (caughtException != null) {
-            throw caughtException;
+            throw LogRedactionUtils.getRedactedException(caughtException);
         } else {
             return null;
         }
@@ -2472,7 +2953,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             throw authorizationDeniedException;
         }
         if (!oneSucceeded && certificateEncodingException != null) {
-            throw certificateEncodingException;
+            throw LogRedactionUtils.getRedactedException(certificateEncodingException);
         }
         return new ArrayList<>(result.values());
     }
@@ -2558,7 +3039,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                     }
                     // Just try next implementation.
                 } catch (EjbcaException e) {
-                    log.debug("Server side exception for proxied request on CA thrown: " + e.getMessage());
+                    log.debug("Server side exception for proxied request on CA thrown: " + LogRedactionUtils.getRedactedMessage(e.getMessage()));
                     if (ejbcaException == null) {
                         ejbcaException = e;
                     }
@@ -2570,7 +3051,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             throw authorizationDeniedException;
         }
         if (ejbcaException != null) {
-            throw ejbcaException;
+            throw LogRedactionUtils.getRedactedException(ejbcaException);
         }
         if (caDoesntExistsException != null) {
             throw caDoesntExistsException;
@@ -2589,7 +3070,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 4) {
                 try {
                     resultCount += raMasterApi.getCountOfCertificatesByExpirationTime(authenticationToken, days);
-                    if (resultCount > offset && result.size() < maxNumberOfResults) {
+                    if (resultCount > offset) {
                         int nodeOffset;
                         if (result.size() > 0) {
                             nodeOffset = 0;
@@ -2598,9 +3079,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                         }
                         final Collection<CertificateWrapper> certificates = raMasterApi.getCertificatesByExpirationTime(authenticationToken, days, (maxNumberOfResults - result.size()), nodeOffset);
                         for (CertificateWrapper certificate : certificates) {
-                            if (result.size() < maxNumberOfResults) {
-                                result.put(CertTools.getFingerprintAsString(certificate.getCertificate()), certificate);
-                            }
+                            result.put(CertTools.getFingerprintAsString(certificate.getCertificate()), certificate);
                         }
                     }
                     oneSucceeded = true;
@@ -2748,8 +3227,9 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                     }
                     // Just try next implementation
                 } catch(ParseException | ConstructionException | NoSuchFieldException e) {
-                	log.info("CV certificate request for proxied request could not processed:" + e.getMessage());
-                    throw new EjbcaException(ErrorCode.INTERNAL_ERROR, e.getMessage());
+                	log.info("CV certificate request for proxied request could not processed:" +
+                            LogRedactionUtils.getRedactedMessage(e.getMessage()));
+                    throw new EjbcaException(ErrorCode.INTERNAL_ERROR, LogRedactionUtils.getRedactedMessage(e.getMessage()));
                 }
             }
         }
@@ -2918,7 +3398,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         return null;
     }
-    
+
     @Override
     public boolean isAuthorized(final AuthenticationToken authenticationToken, final String... resource) {
         for (RaMasterApi raMasterApi : raMasterApisLocalFirst) {
@@ -2957,46 +3437,9 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     @Override
     public byte[] generateOrKeyRecoverToken(final AuthenticationToken authenticationToken, final String username, final String password, final String hardTokenSN, final String keySpecification,
             final String keyAlgorithm) throws AuthorizationDeniedException, CADoesntExistsException, EjbcaException {
-    	AuthorizationDeniedException authorizationDeniedException = null;
-    	CADoesntExistsException caDoesntExistException = null;
-    	NotFoundException notFoundException = null;
-        for (RaMasterApi raMasterApi : raMasterApisLocalFirst) {
-            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 4) {
-                try {
-                    return raMasterApi.generateOrKeyRecoverToken(authenticationToken, username, password, hardTokenSN, keySpecification, keyAlgorithm);
-                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
-                    // Just try next implementation
-                } catch (AuthorizationDeniedException e) {
-                    log.info("Authorization was denied to access CA for proxied request: " + e.getMessage());
-                    if (authorizationDeniedException == null) {
-                        authorizationDeniedException = e;
-                    }
-                    // Just try next implementation
-                } catch (CADoesntExistsException e) {
-                    log.debug("CA for proxied request could not be found: " + e.getMessage());
-                    if (caDoesntExistException == null) {
-                    	caDoesntExistException = e;
-                    }
-                    // Just try next implementation
-                } catch (NotFoundException e) {
-                    log.debug("End entity with name " + username + " for proxied request could not be found: " + e.getMessage());
-                    if (notFoundException == null) {
-                    	notFoundException = e;
-                    }
-                    // Just try next implementation
-                }
-            }
-        }
-        if (authorizationDeniedException != null) {
-            throw authorizationDeniedException;
-        }
-        if (notFoundException != null) {
-            throw notFoundException;
-        }
-        if (caDoesntExistException != null) {
-            throw caDoesntExistException;
-        }
-        return null;
+        GenerateOrKeyRecoverTokenRequest request = new GenerateOrKeyRecoverTokenRequest(username, password, hardTokenSN, keySpecification,
+                keyAlgorithm, null, null);
+        return generateOrKeyRecoverTokenV2(authenticationToken, request);
     }
 
     @Override
@@ -3116,6 +3559,45 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     }
 
     @Override
+    public RaEndEntityProfileResponse getEndEntityProfile(AuthenticationToken authenticationToken, String profileName) throws EndEntityProfileNotFoundException, AuthorizationDeniedException {
+        AuthorizationDeniedException authorizationDeniedException = null;
+        EndEntityProfileNotFoundException endentityProfileNotFoundException = null;
+        for (RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 14) {
+                try {
+                    return raMasterApi.getEndEntityProfile(authenticationToken, profileName);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                } catch (AuthorizationDeniedException  e) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Authorization was denied to access the End Entity Profile with name " + profileName + " for proxied request on CA. " + e.getMessage());
+                    }
+                    if (authorizationDeniedException == null) {
+                        authorizationDeniedException = e;
+                    }
+                    // Just try next implementation
+                }  catch (EndEntityProfileNotFoundException  e) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("End Entity Profile with name " + profileName +  " could not be found for proxied request on CA. " + e.getMessage());
+                    }
+                    if (endentityProfileNotFoundException == null) {
+                        endentityProfileNotFoundException = e;
+                    }
+                    // Just try next implementation
+                }
+            }
+        }
+        if (endentityProfileNotFoundException != null) {
+            throw endentityProfileNotFoundException;
+        }
+        if (authorizationDeniedException != null) {
+            throw authorizationDeniedException;
+        }
+        return null;
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
     public Collection<CertificateWrapper> processCardVerifiableCertificateRequest(final AuthenticationToken authenticationToken, final String username, final String password, final String cvcReq)
             throws AuthorizationDeniedException, UserDoesntFullfillEndEntityProfile,
             EjbcaException, WaitingForApprovalException, CertificateExpiredException, CesecoreException {
@@ -3141,7 +3623,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
                     }
                     // Just try next implementation
                 } catch (CADoesntExistsException e) {
-                    log.info("CA for for poxied request cold not be found:" + e.getMessage());
+                    log.info("CA for for proxied request cold not be found:" + e.getMessage());
                     if (caDoesntExistsException == null) {
                         caDoesntExistsException = e;
                     }
@@ -3196,7 +3678,7 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 5) {
                 // ECA-10044 Handle AuthorizationDeniedException.
                 try {
-                    return raMasterApi.parseAcmeEabMessage(authenticationToken, alias, requestUrl, requestJwk, eabRequestJsonString);                            
+                    return raMasterApi.parseAcmeEabMessage(authenticationToken, alias, requestUrl, requestJwk, eabRequestJsonString);
                 } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
                     // Just try next implementation
                 }
@@ -3225,6 +3707,20 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 5) {
                 try {
                     return raMasterApi.getAcmeOrderById(orderId);
+                }  catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public AcmeOrder getIfReadyAcmeOrder(String orderId) {
+        for (RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 21) {
+                try {
+                    return raMasterApi.getIfReadyAcmeOrder(orderId);
                 }  catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
                     // Just try next implementation
                 }
@@ -3267,6 +3763,20 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
             if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 5) {
                 try {
                     return raMasterApi.getAcmeAuthorizationsByAccountId(accountId);
+                }  catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public List<AcmeAuthorization> getAcmePreAuthorizationsByAccountIdAndIdentifiers(String accountId, List<AcmeIdentifier> identifiers) {
+        for (RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 5) {
+                try {
+                    return raMasterApi.getAcmePreAuthorizationsByAccountIdAndIdentifiers(accountId, identifiers);
                 }  catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
                     // Just try next implementation
                 }
@@ -3529,6 +4039,27 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     }
 
 
+    @Override
+    public <T extends ConfigurationBase> T getGlobalConfigurationLocalFirst(final Class<T> type) {
+        for (final RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 18) {
+                try {
+                    return raMasterApi.getGlobalConfigurationLocalFirst(type);
+                } catch (IllegalStateException e) {
+                    // 7.4.x can throw NPE, which results in an IllegalStateException because the NPE is an unexpected exception.
+                    // Just ignore and try next implementation.
+                    if (log.isDebugEnabled()) {
+                        log.debug("Failed to get configuration of type " + type.getName() + ". This can happen if the peer runs 7.4.x or older and does not support the requested configuration type.");
+                    }
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return null;
+    }
+
+
     /**
      * Try dispatching a SCEP request to an Intune capable backend.
      */
@@ -3563,14 +4094,14 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
     }
 
     @Override
-    public byte[] doEtsiOperation(AuthenticationToken authenticationToken, String ecaCertificateId, 
-                            byte[] requestBody, int operationCode) 
+    public byte[] doEtsiOperation(AuthenticationToken authenticationToken, String ecaCertificateId,
+                            byte[] requestBody, int operationCode)
             throws AuthorizationDeniedException, EjbcaException {
         AuthorizationDeniedException authorizationDeniedException = null;
         for (final RaMasterApi raMasterApi : raMasterApis) {
             if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 13) {
                 try {
-                    return raMasterApi.doEtsiOperation(authenticationToken, ecaCertificateId, 
+                    return raMasterApi.doEtsiOperation(authenticationToken, ecaCertificateId,
                                         requestBody, operationCode);
                 } catch (AuthorizationDeniedException e) {
                     if (authorizationDeniedException == null) {
@@ -3584,6 +4115,203 @@ public class RaMasterApiProxyBean implements RaMasterApiProxyBeanLocal {
         }
         if (authorizationDeniedException != null) {
             throw authorizationDeniedException;
+        }
+        return null;
+    }
+
+    @Override
+    public RaCertificateDataOnRenew getCertificateDataForRenew(BigInteger serno, String issuerDn) {
+        for (final RaMasterApi raMasterApi : raMasterApis) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 14) {
+                try {
+                    return raMasterApi.getCertificateDataForRenew(serno, issuerDn);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public byte[] selfRenewCertificate(RaSelfRenewCertificateData renewCertificateData) throws AuthorizationDeniedException, EjbcaException, NoSuchEndEntityException, WaitingForApprovalException, CertificateSerialNumberException, EndEntityProfileValidationException, IllegalNameException, CADoesntExistsException {
+        for (final RaMasterApi raMasterApi : raMasterApis) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 14) {
+                try {
+                    return raMasterApi.selfRenewCertificate(renewCertificateData);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public String findUsernameByIssuerDnAndSerialNumber(String issuerDn, String serialNumber) {
+        for (final RaMasterApi raMasterApi : raMasterApis) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 18) {
+                try {
+                    return raMasterApi.findUsernameByIssuerDnAndSerialNumber(issuerDn, serialNumber);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public byte[] generateOrKeyRecoverTokenV2(AuthenticationToken authenticationToken, GenerateOrKeyRecoverTokenRequest request)
+            throws AuthorizationDeniedException, CADoesntExistsException, EjbcaException {
+        AuthorizationDeniedException authorizationDeniedException = null;
+        CADoesntExistsException caDoesntExistException = null;
+        NotFoundException notFoundException = null;
+        for (RaMasterApi raMasterApi : raMasterApisLocalFirst) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 18) {
+                try {
+                    return raMasterApi.generateOrKeyRecoverTokenV2(authenticationToken, request);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                } catch (AuthorizationDeniedException e) {
+                    log.info("Authorization was denied to access CA for proxied request: " + e.getMessage());
+                    if (authorizationDeniedException == null) {
+                        authorizationDeniedException = e;
+                    }
+                    // Just try next implementation
+                } catch (CADoesntExistsException e) {
+                    log.debug("CA for proxied request could not be found: " + e.getMessage());
+                    if (caDoesntExistException == null) {
+                        caDoesntExistException = e;
+                    }
+                    // Just try next implementation
+                } catch (NotFoundException e) {
+                    log.debug("End entity with name " + request.getUsername() + " for proxied request could not be found: " + e.getMessage());
+                    if (notFoundException == null) {
+                        notFoundException = e;
+                    }
+                    // Just try next implementation
+                }
+            } else if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 4) {
+                try {
+                    return raMasterApi.generateOrKeyRecoverToken(authenticationToken, request.getUsername(), request.getPassword(),
+                            request.getHardTokenSN(), request.getKeySpecification(), request.getKeyAlgorithm());
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                } catch (AuthorizationDeniedException e) {
+                    log.info("Authorization was denied to access CA for proxied request: " + e.getMessage());
+                    if (authorizationDeniedException == null) {
+                        authorizationDeniedException = e;
+                    }
+                    // Just try next implementation
+                } catch (CADoesntExistsException e) {
+                    log.debug("CA for proxied request could not be found: " + e.getMessage());
+                    if (caDoesntExistException == null) {
+                        caDoesntExistException = e;
+                    }
+                    // Just try next implementation
+                } catch (NotFoundException e) {
+                    log.debug("End entity with name " + request.getUsername() + " for proxied request could not be found: " + e.getMessage());
+                    if (notFoundException == null) {
+                        notFoundException = e;
+                    }
+                    // Just try next implementation
+                }
+
+            }
+        }
+        if (authorizationDeniedException != null) {
+            throw authorizationDeniedException;
+        }
+        if (notFoundException != null) {
+            throw notFoundException;
+        }
+        if (caDoesntExistException != null) {
+            throw caDoesntExistException;
+        }
+        return null;
+    }
+
+    @Override
+    public List<KeyImportFailure> keyImportV2(final AuthenticationToken authenticationToken, final KeyImportRequestData keyImportRequestData)
+            throws AuthorizationDeniedException, EjbcaException, CADoesntExistsException {
+        CADoesntExistsException caDoesntExistException = null;
+        EjbcaException ejbcaException = null;
+
+        for (RaMasterApi raMasterApi : raMasterApis) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 20) {
+                if (log.isDebugEnabled()) {
+                    log.debug("raMasterApi calling keyImportV2: " + raMasterApi.getApiVersion() + ", " + raMasterApi.isBackendAvailable() + ", " + raMasterApi.getClass());
+                }
+                try {
+                    return raMasterApi.keyImportV2(authenticationToken, keyImportRequestData);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                } catch (CADoesntExistsException e) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("CA for proxied request could not be found: " + e.getMessage());
+                    }
+                    caDoesntExistException = e;
+                } catch (EjbcaException e) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Error during Key Import: " + e.getMessage());
+                    }
+                    ejbcaException = e;
+                }
+            }
+        }
+
+        if (caDoesntExistException != null) {
+            throw caDoesntExistException;
+        }
+
+        if (ejbcaException != null) {
+            throw ejbcaException;
+        }
+
+        return null;
+    }
+
+    @Override
+    public Long getCertificateCount(AuthenticationToken authenticationToken, Boolean isActive) throws AuthorizationDeniedException {
+        for (final RaMasterApi raMasterApi : raMasterApis) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 19) {
+                try {
+                    return raMasterApi.getCertificateCount(authenticationToken, isActive);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return Long.valueOf(0);
+    }
+
+    @Override
+    public OAuthGrantResponseInfo requestOAuthToken(final OAuthKeyInfo oAuthKeyInfo, final String code, final String redirectUri)
+            throws IOException, CryptoTokenOfflineException, KeyBindingNotFoundException {
+        for (final RaMasterApi raMasterApi : raMasterApis) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 23) {
+                try {
+                    return raMasterApi.requestOAuthToken(oAuthKeyInfo, code, redirectUri);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public OAuthGrantResponseInfo sendOAuthRefreshTokenRequest(final String refreshToken, final OAuthKeyInfo oAuthKeyInfo, final String redirectUri)
+            throws IOException, CryptoTokenOfflineException, KeyBindingNotFoundException {
+        for (final RaMasterApi raMasterApi : raMasterApis) {
+            if (raMasterApi.isBackendAvailable() && raMasterApi.getApiVersion() >= 23) {
+                try {
+                    return raMasterApi.sendOAuthRefreshTokenRequest(refreshToken, oAuthKeyInfo, redirectUri);
+                } catch (UnsupportedOperationException | RaMasterBackendUnavailableException e) {
+                    // Just try next implementation
+                }
+            }
         }
         return null;
     }

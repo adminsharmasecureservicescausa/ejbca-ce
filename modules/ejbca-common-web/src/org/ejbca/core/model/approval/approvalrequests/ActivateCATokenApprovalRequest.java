@@ -17,8 +17,9 @@ import java.io.ObjectInput;
 import java.io.ObjectOutput;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
-import javax.ejb.EJBException;
+import jakarta.ejb.EJBException;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -125,7 +126,7 @@ public class ActivateCATokenApprovalRequest extends ApprovalRequest {
 	public List<ApprovalDataText> getNewRequestDataAsText(AuthenticationToken admin) {
 		ArrayList<ApprovalDataText> retval = new ArrayList<ApprovalDataText>();
 		if ( cAName != null ) {
-			retval.add(new ApprovalDataText("CANAME",cAName,true,false));
+			retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.CANAME.name(),cAName,true,false));
 		}
 		return retval;
 	}
@@ -172,5 +173,24 @@ public class ActivateCATokenApprovalRequest extends ApprovalRequest {
     		cAName = (String) in.readObject();
     		authenticationCode = (String) in.readObject();
         }
+	}
+
+	@Override
+	public boolean equals(Object o) {
+		if (o == null || getClass() != o.getClass() || !super.equals(o)){
+			return false;
+		}
+
+		ActivateCATokenApprovalRequest that = (ActivateCATokenApprovalRequest) o;
+		return Objects.equals(cAName, that.cAName) &&
+				Objects.equals(authenticationCode, that.authenticationCode);
+	}
+
+	@Override
+	public int hashCode() {
+		int result = super.hashCode();
+		result = 31 * result + Objects.hashCode(cAName);
+		result = 31 * result + Objects.hashCode(authenticationCode);
+		return result;
 	}
 }

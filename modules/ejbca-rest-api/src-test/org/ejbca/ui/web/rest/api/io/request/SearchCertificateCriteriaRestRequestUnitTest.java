@@ -35,9 +35,13 @@ public class SearchCertificateCriteriaRestRequestUnitTest {
         // given
         // when
         // then
-        assertEquals("Should have proper enum set.", 3, CriteriaProperty.STRING_PROPERTIES().size());
+        assertEquals("Should have proper enum set.", 7, CriteriaProperty.STRING_PROPERTIES().size());
         assertTrue("Should have proper enum set.", CriteriaProperty.STRING_PROPERTIES().contains(CriteriaProperty.QUERY));
         assertTrue("Should have proper enum set.", CriteriaProperty.STRING_PROPERTIES().contains(CriteriaProperty.STATUS));
+        assertTrue("Should have proper enum set.", CriteriaProperty.STRING_PROPERTIES().contains(CriteriaProperty.SERIAL_NUMBER));
+        assertTrue("Should have proper enum set.", CriteriaProperty.STRING_PROPERTIES().contains(CriteriaProperty.USERNAME));
+        assertTrue("Should have proper enum set.", CriteriaProperty.STRING_PROPERTIES().contains(CriteriaProperty.SUBJECT_DN));
+        assertTrue("Should have proper enum set.", CriteriaProperty.STRING_PROPERTIES().contains(CriteriaProperty.SUBJECT_ALT_NAME));
         assertTrue("Should have proper enum set.", CriteriaProperty.STRING_PROPERTIES().contains(CriteriaProperty.EXTERNAL_ACCOUNT_BINDING_ID));
     }
 
@@ -46,10 +50,11 @@ public class SearchCertificateCriteriaRestRequestUnitTest {
         // given
         // when
         // then
-        assertEquals("Should have proper enum set.", 3, CriteriaProperty.DATE_PROPERTIES().size());
+        assertEquals("Should have proper enum set.", 4, CriteriaProperty.DATE_PROPERTIES().size());
         assertTrue("Should have proper enum set.", CriteriaProperty.DATE_PROPERTIES().contains(CriteriaProperty.ISSUED_DATE));
         assertTrue("Should have proper enum set.", CriteriaProperty.DATE_PROPERTIES().contains(CriteriaProperty.EXPIRE_DATE));
         assertTrue("Should have proper enum set.", CriteriaProperty.DATE_PROPERTIES().contains(CriteriaProperty.REVOCATION_DATE));
+        assertTrue("Should have proper enum set.", CriteriaProperty.DATE_PROPERTIES().contains(CriteriaProperty.UPDATE_TIME));
     }
 
     @Test
@@ -57,9 +62,10 @@ public class SearchCertificateCriteriaRestRequestUnitTest {
         // given
         // when
         // then
-        assertEquals("Should have proper enum set.", 2, CriteriaOperation.STRING_OPERATIONS().size());
+        assertEquals("Should have proper enum set.", 3, CriteriaOperation.STRING_OPERATIONS().size());
         assertTrue("Should have proper enum set.", CriteriaOperation.STRING_OPERATIONS().contains(CriteriaOperation.EQUAL));
         assertTrue("Should have proper enum set.", CriteriaOperation.STRING_OPERATIONS().contains(CriteriaOperation.LIKE));
+        assertTrue("Should have proper enum set.", CriteriaOperation.STRING_OPERATIONS().contains(CriteriaOperation.BEGINS_WITH));
     }
 
     @Test

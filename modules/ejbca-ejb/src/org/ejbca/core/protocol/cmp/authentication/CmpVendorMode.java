@@ -19,8 +19,9 @@ import java.security.cert.X509Certificate;
 import java.util.List;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
-import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSession;
+import org.cesecore.certificates.ca.X509CAInfo;
+import org.cesecore.certificates.certificate.CertificateStoreSession;
 import org.ejbca.config.CmpConfiguration;
 
 /**
@@ -28,10 +29,11 @@ import org.ejbca.config.CmpConfiguration;
  */
 public interface CmpVendorMode {
 
+    default void setCertificateDataSession(CertificateStoreSession certificateDataSession) {};
 
-    void setCaSession(final CaSession caSession);
+    default void setCaSession(final CaSession caSession) {};
 
-    void setCmpConfiguration(final CmpConfiguration cmpConfiguration);
+    default void setCmpConfiguration(final CmpConfiguration cmpConfiguration) {};
     
     /** Checks if the certificate is issued by a configured Vendor CA, and that it can be verified using that Vendor CA certificate
      * @param admin administrator making the call, must have access to get CAInfo for the Vendor CA
@@ -41,7 +43,7 @@ public interface CmpVendorMode {
      * @throws CertificateExpiredException If certificate have expired when validating the certificate path
      * @throws CertificateNotYetValidException If certificate is not yet valid when validating the certificate path
      */
-    CAInfo isExtraCertIssuedByVendorCA(final AuthenticationToken admin, final String confAlias, final List<X509Certificate> extraCerts) throws CertificateExpiredException, CertificateNotYetValidException;
+    X509CAInfo isExtraCertIssuedByVendorCA(final AuthenticationToken admin, final String confAlias, final List<X509Certificate> extraCerts) throws CertificateExpiredException, CertificateNotYetValidException;
     
     /**
      * Checks whether authentication by vendor-issued-certificate should be used. It can be used only in client mode and with initialization/certification requests.

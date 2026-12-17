@@ -25,15 +25,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.keys.KeyStoreTools;
+
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionRemote;
-import org.cesecore.roles.Role;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.roles.management.RoleSessionRemote;
 import org.cesecore.roles.member.RoleMember;
 import org.cesecore.roles.member.RoleMemberSessionRemote;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
@@ -48,7 +50,7 @@ public class GetAdminTruststoreCommand extends BaseCaAdminCommand {
     private static final String FORMAT_KEY = "--format";
     private static final String TRUSTSTORE_KEY = "--truststore";
     private static final String PASSWORD_KEY = "--password";
-    
+
     {
         registerParameter(new Parameter(FORMAT_KEY, "Format", MandatoryMode.OPTIONAL, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
                 "Truststore format [PEM (default), JKS, PKCS12]."));
@@ -57,7 +59,7 @@ public class GetAdminTruststoreCommand extends BaseCaAdminCommand {
         registerParameter(new Parameter(TRUSTSTORE_KEY, "Truststore", MandatoryMode.MANDATORY, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
                 "Path to where the truststore file is written."));
     }
-    
+
     @Override
     public String getMainCommand() {
         return "createtruststore";
@@ -84,14 +86,14 @@ public class GetAdminTruststoreCommand extends BaseCaAdminCommand {
             password = "changeit";
         }
         final String truststore = parameters.get(TRUSTSTORE_KEY);
-        
+
         final Set<X509Certificate> certs = new LinkedHashSet<>();
-        
-        final List<Role> roles = EjbRemoteHelper.INSTANCE.getRemoteSession(RoleSessionRemote.class).getAuthorizedRoles(getAuthenticationToken());
+
+        final List<RoleDataDto> roles = EjbRemoteHelper.INSTANCE.getRemoteSession(RoleSessionRemote.class).getAuthorizedRoles(getAuthenticationToken());
         final RoleMemberSessionRemote roleMemberSession = EjbRemoteHelper.INSTANCE.getRemoteSession(RoleMemberSessionRemote.class);
-        for (final Role role : roles) {
+        for (final RoleDataDto role : roles) {
             try {
-                final List<RoleMember> roleMembers = roleMemberSession.getRoleMembersByRoleId(getAuthenticationToken(), role.getRoleId());
+                final List<RoleMember> roleMembers = roleMemberSession.getRoleMembersByRoleId(getAuthenticationToken(), role.id());
                 for (final RoleMember member : roleMembers) {
                     final int tokenIssuerId = member.getTokenIssuerId();
                     if (tokenIssuerId != RoleMember.NO_ISSUER) {
@@ -105,10 +107,10 @@ public class GetAdminTruststoreCommand extends BaseCaAdminCommand {
                     }
                 }
             } catch (final AuthorizationDeniedException e) {
-                getLogger().info("Unable to access certificate for role:" + role.getRoleName());
+                getLogger().info("Unable to access certificate for role:" + role.name());
             }
         }
-        
+
         if (format.equals("PEM")) {
             try (FileOutputStream truststoreStream = new FileOutputStream(truststore)) {
                 for (final X509Certificate certificate : certs) {
@@ -127,7 +129,7 @@ public class GetAdminTruststoreCommand extends BaseCaAdminCommand {
                     keystore.setCertificateEntry(CertTools.getSHA256FingerprintAsString(certificate.getEncoded()), certificate);
                 }
                 try (FileOutputStream truststoreStream = new FileOutputStream(truststore)) {
-                    keystore.store(truststoreStream, password.toCharArray());
+                    KeyStoreTools.storeKeyStore(keystore, truststoreStream, password.toCharArray());
                 }
                 getLogger().info(truststore + " created.");
             } catch (NoSuchAlgorithmException | CertificateException | IOException | KeyStoreException e) {

@@ -15,27 +15,26 @@ package org.cesecore.certificates.endentity;
 import java.io.Serializable;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.text.DateFormat;
-import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.time.DateUtils;
-import org.apache.commons.lang.time.FastDateFormat;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.util.encoders.Base64;
 import org.bouncycastle.util.encoders.DecoderException;
 import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.internal.InternalResources;
 import org.cesecore.internal.UpgradeableDataHashMap;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
-import org.cesecore.util.ValidityDate;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
 
 /**
  * The model representation of Extended Information about a user. It's used for non-searchable data about a user,
@@ -71,6 +70,15 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
      * extension such as the extension value.
      */
     public static final String EXTENSIONDATA = "extensiondata_";
+    
+    /**
+     * SSH certificate data e.g. critical and extensions can be stored here
+     */
+    public static final String CUSTOM_SSH_DATA = "customsshdata_";
+    
+    public static final String SSH_CERTIFICATE_CRITICAL_OPTIONS = "ssh_critical_options";
+    public static final String SSH_CERTIFICATE_EXTENSIONS = "ssh_extensions";
+    public static final String SSH_PRINCIPALS_IPV6 = "ssh_principals_ipv6";
 
     /**
      * Identifier for Custom data holding a end time when the users certificate should be valid extInfo.setCustomData(EndEntityProfile.STARTTIME, "");
@@ -80,9 +88,11 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
      * Identifier for Custom data holding a end time when the users certificate should be valid extInfo.setCustomData(EndEntityProfile.ENDTIME, "");
      */
     public  static final String CUSTOM_ENDTIME = "ENDTIME"; // EndEntityProfile.ENDTIME;
+    public static final String CUSTOM_REQUESTCOUNTER = "REQUESTCOUNTER"; //ExtendedInformationFields.CUSTOM_REQUESTCOUNTER;
 
     /** The (optional) revocation status a certificate issued to this user will have, immediately upon issuance. */
     public  static final String CUSTOM_REVOCATIONREASON = "REVOCATIONREASON";
+    public static final String CERTSERIALNR       = "CERTSERIALNR";// EndEntityProfile.CERTSERIALNR;
 
     /** The subject DN exactly as requested in the UserDataVOWS object.
      * Should be stored B64 encoded to avoid possible XML/database encoding issues, getRawSubjectDn does decoding if it is encoded */
@@ -99,9 +109,17 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
 
     /** Default value for how many of the allowed failed login attempts that are remaining = -1 (unlimited) */
     public static final int DEFAULT_REMAININGLOGINATTEMPTS = -1;
+
+    public static final String INTERNAL_KEY_PREFIX       = "___zzz_";
+    public static final String MARKER_FROM_REST_RESOURCE = INTERNAL_KEY_PREFIX+"marker_rest_";
+    public static final String CA_NAME                   = INTERNAL_KEY_PREFIX+"ca_name";
+    public static final String CERTIFICATE_PROFILE_NAME  = INTERNAL_KEY_PREFIX+"cp_name";
+    public static final String END_ENTITY_PROFILE_NAME   = INTERNAL_KEY_PREFIX+"eep_name";
     
     /** Map key for certificate serial number */
-    private  static final String CERTIFICATESERIALNUMBER = "CERTIFICATESERIALNUMBER";
+    public  static final String CERTIFICATESERIALNUMBER = "CERTIFICATESERIALNUMBER";
+    public  static final String CERTIFICATESEQUENCENUMBER = "CERTIFICATESEQUENCENUMBER";
+
     private static final Object NAMECONSTRAINTS_PERMITTED = "nameconstraints_permitted";
     private static final Object NAMECONSTRAINTS_EXCLUDED = "nameconstraints_excluded";
 
@@ -111,33 +129,38 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
     private static final String CABFORGANIZATIONIDENTIFIER = "cabforganizationidentifier";
 
     /** Keystore specifications used for enrolling end entity user with key-pair generated on a server side (KickAssRA).*/
-    private static String KEYSTORE_ALGORITHM_SUBTYPE = "KEYSTORE_ALGORITHM_SUBTYPE";
-    private static String KEYSTORE_ALGORITHM_TYPE = "KEYSTORE_ALGORITHM_TYPE";
+    private static final String KEYSTORE_ALGORITHM_SUBTYPE = "KEYSTORE_ALGORITHM_SUBTYPE";
+    private static final String KEYSTORE_ALGORITHM_TYPE = "KEYSTORE_ALGORITHM_TYPE";
+    private static final String KEYSTORE_ALTERNATIVE_KEY_ALGORITHM  = "KEYSTORE_ALTERNATIVE_KEY_ALGORITHM";
+    private static final String KEYSTORE_ALTERNATIVE_KEY_SPECIFICATION  = "KEYSTORE_ALTERNATIVE_KEY_SPECIFICATION";
+    
 
     /** The ID of the approval request that was submitted to create the end entity */
-    private static String ADD_EE_APPROVAL_REQUEST_ID = "ADD_EE_APPROVAL_REQUEST_ID";
+    private static final String ADD_EE_APPROVAL_REQUEST_ID = "ADD_EE_APPROVAL_REQUEST_ID";
     /** The IDs of the approval requests that were submitted to edit the end entity */
-    private static String EDIT_EE_APPROVAL_REQUEST_IDS = "EDIT_EE_APPROVAL_REQUEST_IDS";
+    private static final String EDIT_EE_APPROVAL_REQUEST_IDS = "EDIT_EE_APPROVAL_REQUEST_IDS";
     /** The IDs of the approval requests that were submitted to revoke the end entity */
-    private static String REVOKE_EE_APPROVAL_REQUEST_IDS = "REVOKE_EE_APPROVAL_REQUEST_IDS";
+    private static final String REVOKE_EE_APPROVAL_REQUEST_IDS = "REVOKE_EE_APPROVAL_REQUEST_IDS";
 
     /** Certificate request used for enrolling end entity user with public key provided by user (KickAssRA). */
-    private static String CERTIFICATE_REQUEST = "CERTIFICATE_REQUEST";
+    public static final String CERTIFICATE_REQUEST = "CERTIFICATE_REQUEST";
 
     /** If using SCEP in RA mode with approvals, the incoming enrollment request together with the transactions need to be cached for later use. */
-    private static String SCEP_CACHED_REQUEST = "SCEP_CACHED_REQUEST";
+    public static final String SCEP_CACHED_REQUEST = "SCEP_CACHED_REQUEST";
     /** If using SCEP in RA mode with approvals, the incoming approval type (add or edit) needs to be cached. */
-    private static String SCEP_CACHED_APROVAL_TYPE = "SCEP_CACHED_APROVAL_TYPE";
-    // ** External account binding id
-    private static String ACCOUNT_BINDING_ID = "ACCOUNT_BINDING_ID";
-    
-    public String getAccountBindingId() {
-        return (String) data.get(ACCOUNT_BINDING_ID);
-    }
+    private static final String SCEP_CACHED_APROVAL_TYPE = "SCEP_CACHED_APROVAL_TYPE";
+    /** RFC-8555 External account binding id */
+    private static final String ACCOUNT_BINDING_ID = "ACCOUNT_BINDING_ID";
+    /** RFC-8657 section 3. accounturi */
+    private static final String VALIDATE_ACME_ACCOUNT_URI = "VALIDATE_ACME_ACCOUNT_URI";
+    private static final String ACME_ACCOUNT_URI = "ACME_ACCOUNT_URI";
+    /** RFC-8657 section 4. validationmethods */
+    private static final String VALIDATE_ACME_VALIDATION_METHODS = "VALIDATE_ACME_VALIDATION_METHODS";
+    private static final String ACME_VALIDATION_METHODS = "ACME_VALIDATION_METHODS";
 
-    public void setAccountBindingId(final String accountBindingId) {
-        data.put(ACCOUNT_BINDING_ID, accountBindingId);
-    }
+    private static final String PROXY_CA_SCEP_KEY_ALIAS = INTERNAL_KEY_PREFIX+"proxy_ca_scep_key_alias";
+    private static final String CRYPTO_TOKEN_ID = INTERNAL_KEY_PREFIX+"crypto_token_id";
+    private static final String TEMPLATE_NAME = INTERNAL_KEY_PREFIX+"template_name";
 
     /** Creates a new instance of ExtendedInformation */
     public ExtendedInformation() {
@@ -175,7 +198,23 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
     public void setKeyStoreAlgorithmType(String keyStoreAlgorithmType){
         data.put(KEYSTORE_ALGORITHM_TYPE, keyStoreAlgorithmType);
     }
+    
+    public String getKeyStoreAlternativeKeyAlgorithm(){
+        return (String) data.get(KEYSTORE_ALTERNATIVE_KEY_ALGORITHM);
+    }
 
+    public void setKeyStoreAlternativeKeyAlgorithm(String keyStoreAlternateKeyAlgorithm){
+        data.put(KEYSTORE_ALTERNATIVE_KEY_ALGORITHM, keyStoreAlternateKeyAlgorithm);
+    }
+
+    public String getKeyStoreAlternativeKeySpecification(){
+        return (String) data.get(KEYSTORE_ALTERNATIVE_KEY_SPECIFICATION);
+    }
+
+    public void setKeyStoreAlternativeKeySpecification(String keyStoreAlternativeKeySpecification){
+        data.put(KEYSTORE_ALTERNATIVE_KEY_SPECIFICATION, keyStoreAlternativeKeySpecification);
+    }
+    
     /** @return The certificate request in binary asn.1 form if it was provided during user enrollment request, null otherwise.*/
     public byte[] getCertificateRequest() {
         // For legacy reasons (<EJBCA 6.7.0) the data in the database may be stored in binary format.
@@ -284,6 +323,30 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
         return getCustomData(CUSTOM_STARTTIME);
     }
 
+    public String getCustomSerialNumber() {
+        return getCustomData(CERTSERIALNR);
+    }
+
+    public void setCustomSerialNumber(final String value) {
+        setCustomData(CERTSERIALNR, value);
+    }
+
+    public void removeCustomSerialNumber() {
+        removeCustomData(CERTSERIALNR);
+    }
+
+    public String getAllowedRequests() {
+        return getCustomData(CUSTOM_REQUESTCOUNTER);
+    }
+
+    public void setAllowedRequests(final String value) {
+        setCustomData(CUSTOM_REQUESTCOUNTER, value);
+    }
+
+    public void removeAllowedRequests() {
+        removeCustomData(CUSTOM_REQUESTCOUNTER);
+    }
+
     /**
      * Set the certificate validity end time to a user-defined value.
      * @param value The certificate validity
@@ -339,6 +402,11 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
         this.data.put(CERTIFICATESERIALNUMBER, s);
     }
 
+    public String getSequenceNumber() {
+        return (String) this.data.get(CERTIFICATESEQUENCENUMBER);
+    }
+
+
     /**
      * Returns the issuance revocation code configured on the end entity extended information.
      *
@@ -364,6 +432,10 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
      */
     public void setIssuanceRevocationReason(int reason) {
     	setCustomData(ExtendedInformation.CUSTOM_REVOCATIONREASON, "" + reason);
+    }
+
+    public void removeIssuanceRevocationReason() {
+        removeCustomData(ExtendedInformation.CUSTOM_REVOCATIONREASON);
     }
 
     /** @return Encoded name constraints to permit */
@@ -631,6 +703,43 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
         data.put(CUSTOMDATA + key, value);
     }
 
+    public void removeCustomData(String key) {
+        data.remove(CUSTOMDATA + key);
+    }
+
+    /**
+     * @return All keys that contains the String "___zzz_"
+     */
+    public Set<Object> getInternalKeys() {
+        return data.keySet()
+                .stream()
+                .filter(key->(""+key).contains(INTERNAL_KEY_PREFIX))
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * Removes all keys that contains the String "___zzz_"
+     * @return All keys that are removed
+     */
+    public Collection<Object> removeInternalKeys() {
+        var internalKeys = getInternalKeys();
+        internalKeys.stream()
+                .forEach(data::remove);
+        return internalKeys;
+    }
+
+    /**
+     * Special method used to set string fields directly, should be used with care, use the specific methods for fields in first hand.
+     * When retrieving values, the specific methods are used which may convert the string into a BigInteger for example as in 
+     * getCertificateSerialNumber, the string data better match that, or there will be trouble
+     *
+     * @param key key to store the data with
+     * @param value the string representation of the data
+     */
+    public void setStringKeyData(String key, String value) {
+        data.put(key, value);
+    }
+
     /** Function required by XMLEncoder to do a proper serialization. */
     public void setData(Object hmData) {
         loadData(hmData);
@@ -665,66 +774,6 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
             if (data.get(REMAININGLOGINATTEMPTS) == null) {
                 setRemainingLoginAttempts(DEFAULT_REMAININGLOGINATTEMPTS);
             }
-            // In EJBCA 4.0.0 we changed the date format
-        	if (getVersion() < 3) {
-        		final DateFormat oldDateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.US);
-        		final FastDateFormat newDateFormat = FastDateFormat.getInstance("yyyy-MM-dd HH:mm");
-        		try {
-        			final String oldCustomStartTime = getCustomData(ExtendedInformation.CUSTOM_STARTTIME);
-        			if ( !isEmptyOrRelative(oldCustomStartTime) ) {
-        				// We use an absolute time format, so we need to upgrade
-            			final String newCustomStartTime = newDateFormat.format(oldDateFormat.parse(oldCustomStartTime));
-    					setCustomData(ExtendedInformation.CUSTOM_STARTTIME, newCustomStartTime);
-    					if (log.isDebugEnabled()) {
-    						log.debug("Upgraded " + ExtendedInformation.CUSTOM_STARTTIME + " from \"" + oldCustomStartTime + "\" to \"" + newCustomStartTime + "\" in ExtendedInformation.");
-    					}
-        			}
-				} catch (ParseException e) {
-					log.error("Unable to upgrade " + ExtendedInformation.CUSTOM_STARTTIME + " in extended user information.", e);
-				}
-        		try {
-        			final String oldCustomEndTime = getCustomData(ExtendedInformation.CUSTOM_ENDTIME);
-        			if ( !isEmptyOrRelative(oldCustomEndTime) ) {
-        				// We use an absolute time format, so we need to upgrade
-            			final String newCustomEndTime = newDateFormat.format(oldDateFormat.parse(oldCustomEndTime));
-    					setCustomData(ExtendedInformation.CUSTOM_ENDTIME, newCustomEndTime);
-    					if (log.isDebugEnabled()) {
-    						log.debug("Upgraded " + ExtendedInformation.CUSTOM_ENDTIME + " from \"" + oldCustomEndTime + "\" to \"" + newCustomEndTime + "\" in ExtendedInformation.");
-    					}
-        			}
-				} catch (ParseException e) {
-					log.error("Unable to upgrade " + ExtendedInformation.CUSTOM_ENDTIME + " in extended user information.", e);
-				}
-        	}
-        	// In 4.0.2 we further specify the storage format by saying that UTC TimeZone is implied instead of local server time
-        	if (getVersion() < 4) {
-        		final String[] timePatterns = {"yyyy-MM-dd HH:mm"};
-    			final String oldStartTime = getCustomData(ExtendedInformation.CUSTOM_STARTTIME);
-    			if (!isEmptyOrRelative(oldStartTime)) {
-            		try {
-            			final String newStartTime = ValidityDate.formatAsUTC(DateUtils.parseDateStrictly(oldStartTime, timePatterns));
-    					setCustomData(ExtendedInformation.CUSTOM_STARTTIME, newStartTime);
-    					if (log.isDebugEnabled()) {
-    						log.debug("Upgraded " + ExtendedInformation.CUSTOM_STARTTIME + " from \"" + oldStartTime + "\" to \"" + newStartTime + "\" in EndEntityProfile.");
-    					}
-					} catch (ParseException e) {
-						log.error("Unable to upgrade " + ExtendedInformation.CUSTOM_STARTTIME + " to UTC in EndEntityProfile! Manual interaction is required (edit and verify).", e);
-					}
-    			}
-    			final String oldEndTime = getCustomData(ExtendedInformation.CUSTOM_ENDTIME);
-    			if (!isEmptyOrRelative(oldEndTime)) {
-    				// We use an absolute time format, so we need to upgrade
-					try {
-						final String newEndTime = ValidityDate.formatAsUTC(DateUtils.parseDateStrictly(oldEndTime, timePatterns));
-						setCustomData(ExtendedInformation.CUSTOM_ENDTIME, newEndTime);
-						if (log.isDebugEnabled()) {
-							log.debug("Upgraded " + ExtendedInformation.CUSTOM_ENDTIME + " from \"" + oldEndTime + "\" to \"" + newEndTime + "\" in EndEntityProfile.");
-						}
-					} catch (ParseException e) {
-						log.error("Unable to upgrade " + ExtendedInformation.CUSTOM_ENDTIME + " to UTC in EndEntityProfile! Manual interaction is required (edit and verify).", e);
-					}
-    			}
-        	}
             // In 7.0.0 we added PSD2 Qualified Certificate statements, 
         	// No actual code upgrade needed as empty/null is handled, so we kept the same version number (4)
             if (getVersion() < 4) {
@@ -734,11 +783,6 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
             }
             data.put(VERSION, LATEST_VERSION);
         }
-    }
-
-    /** @return true if argument is null, empty or in the relative time format. */
-    private boolean isEmptyOrRelative(final String time) {
-    	return (time == null || time.length()==0 || time.matches("^\\d+:\\d?\\d:\\d?\\d$"));
     }
 
     /**
@@ -805,5 +849,142 @@ public class ExtendedInformation extends UpgradeableDataHashMap implements Seria
         ids.add(requestId);
         data.put(REVOKE_EE_APPROVAL_REQUEST_IDS, ids);
     }
+    
+    public void setSshCustomData(String key, Object sshCertificateDataObject) {
+        data.put(CUSTOM_SSH_DATA + key, sshCertificateDataObject);
+    }
+    
+    public Object getSshCustomData(String key) {
+        return data.get(CUSTOM_SSH_DATA + key);
+    }
+    
+    public Object removeSshCustomData(String key) {
+        return data.remove(CUSTOM_SSH_DATA + key);
+    }
+    
+    @SuppressWarnings("unchecked")
+    public Map<String, String> getSshCriticalOptions() {
+        Object entry = data.get(CUSTOM_SSH_DATA + SSH_CERTIFICATE_CRITICAL_OPTIONS);
+        if(entry!=null) {
+            return (Map<String, String>) data.get(CUSTOM_SSH_DATA + SSH_CERTIFICATE_CRITICAL_OPTIONS);
+        } else {
+            return new HashMap<String, String>();
+        }
+    }
 
+    public void setSshCriticalOptions(Map<String, String> criticalOptions) {
+        setSshCustomData(SSH_CERTIFICATE_CRITICAL_OPTIONS, criticalOptions);
+    }
+    
+    @SuppressWarnings("unchecked")
+    public Map<String, byte[]>  getSshExtensions() {
+        Object extensions = data.get(CUSTOM_SSH_DATA + SSH_CERTIFICATE_EXTENSIONS);
+        if(extensions!=null) {
+            Map<String, byte[]> sshExtensionData = new HashMap<>();
+            for(Map.Entry<String,String> entry: ((Map<String, String>) extensions).entrySet()) {
+                sshExtensionData.put(entry.getKey(), Base64.decode(entry.getValue()));
+            }
+            return sshExtensionData;
+        } else {
+            return new HashMap<String, byte[]>();
+        }
+    }
+
+    public void setSshExtensions(Map<String, byte[]> sshExtensions) {
+        if(sshExtensions!=null) {
+            Map<String, String> sshExtensionData = new HashMap<>();
+            for(Map.Entry<String, byte[]> entry: sshExtensions.entrySet()) {
+                sshExtensionData.put(entry.getKey(), Base64.toBase64String(entry.getValue()));
+            }
+            setSshCustomData(SSH_CERTIFICATE_EXTENSIONS, sshExtensionData);
+        }
+    }
+    
+    @SuppressWarnings("unchecked")
+    public List<String> getSshPrincipalsIpv6() {
+        Object entry = data.get(CUSTOM_SSH_DATA + SSH_PRINCIPALS_IPV6);
+        if(entry!=null) {
+            return (List<String>) data.get(CUSTOM_SSH_DATA + SSH_PRINCIPALS_IPV6);
+        } else {
+            return new ArrayList<String>();
+        }
+    }
+
+    public void setSshPrincipalsIpv6(List<String> ipv6Principals) {
+        setSshCustomData(SSH_PRINCIPALS_IPV6, ipv6Principals);
+    }
+
+    public String getCaName() {
+        return (String) data.get(CA_NAME);
+    }
+
+    public void setCaName(String caName) {
+        data.put(CA_NAME, caName);
+    }
+
+    public String getProxyCaScepKeyAlias() {
+        return (String) data.get(PROXY_CA_SCEP_KEY_ALIAS);
+    }
+
+    public void setProxyCaScepKeyAlias(String proxyCaScepKeyAlias) {
+        data.put(PROXY_CA_SCEP_KEY_ALIAS, proxyCaScepKeyAlias);
+    }
+
+    public Integer getCryptoTokenId() {
+        return (Integer) data.get(CRYPTO_TOKEN_ID);
+    }
+
+    public void setCryptoTokenId(Integer cryptoTokenId) {
+        data.put(CRYPTO_TOKEN_ID, cryptoTokenId);
+    }
+
+    public String getTemplateName() {
+        return (String) data.get(TEMPLATE_NAME);
+    }
+
+    public void setTemplateName(String templateName) {
+        data.put(TEMPLATE_NAME, templateName);
+    }
+
+    /** ACME specific fields. */
+
+    public String getAccountBindingId() {
+        return (String) data.get(ACCOUNT_BINDING_ID);
+    }
+
+    public void setAccountBindingId(final String accountBindingId) {
+        data.put(ACCOUNT_BINDING_ID, accountBindingId);
+    }
+
+    public boolean isValidateAcmeAccountUri() {
+        return data.get(VALIDATE_ACME_ACCOUNT_URI) instanceof Boolean ? (Boolean) data.get(VALIDATE_ACME_ACCOUNT_URI) : false;
+    }
+
+    public void setValidateAcmeAccountUri(final boolean validate) {
+        data.put(VALIDATE_ACME_ACCOUNT_URI, (Boolean) validate);
+    }
+
+    public String getAcmeAccountUri() {
+        return (String) data.get(ACME_ACCOUNT_URI);
+    }
+
+    public void setAcmeAccountUri(final String accountUri) {
+        data.put(ACME_ACCOUNT_URI, accountUri);
+    }
+
+    public boolean isValidateAcmeValidationMethods() {
+        return data.get(VALIDATE_ACME_VALIDATION_METHODS) instanceof Boolean ? (Boolean) data.get(VALIDATE_ACME_VALIDATION_METHODS) : false;
+    }
+
+    public void setValidateAcmeValidationMethods(final boolean validate) {
+        data.put(VALIDATE_ACME_VALIDATION_METHODS, (Boolean) validate);
+    }
+
+    public String getAcmeValidationMethods() {
+        return (String) data.get(ACME_VALIDATION_METHODS);
+    }
+
+    public void setAcmeValidationMethods(final String validationMethods) {
+        data.put(ACME_VALIDATION_METHODS, validationMethods);
+    }
 }

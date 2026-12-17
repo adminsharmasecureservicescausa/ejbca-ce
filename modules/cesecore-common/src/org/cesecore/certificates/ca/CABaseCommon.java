@@ -12,6 +12,8 @@
  *************************************************************************/
 package org.cesecore.certificates.ca;
 
+import static java.util.Objects.nonNull;
+
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -19,16 +21,19 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateParsingException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
-import org.apache.commons.lang.ArrayUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.certificates.ca.catoken.CAToken;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAService;
@@ -36,15 +41,14 @@ import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceTypes;
 import org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration;
 import org.cesecore.certificates.certificate.request.RequestMessage;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.internal.InternalResources;
 import org.cesecore.internal.UpgradeableDataHashMap;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
-import org.cesecore.util.ValidityDate;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.token.CryptoToken;
 
 /**
  * Implementation of operations common for all CA types
@@ -60,9 +64,10 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
     
     private static final InternalResources intres = InternalResources.getInstance();
     
+    private static final Set<String> deprecatedServiceImplementations = new HashSet<>(Arrays.asList("org.ejbca.core.model.ca.caadmin.extendedcaservices.CmsCAService"));
+    
     public static final String CATYPE = "catype";
-    @Deprecated
-    protected static final String VALIDITY = "validity";
+
     protected static final String ENCODED_VALIDITY = "encodedvalidity";
     protected static final String EXPIRETIME = "expiretime";
     protected static final String SIGNEDBY = "signedby";
@@ -72,6 +77,8 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
     protected static final String CRLPERIOD = "crlperiod";
     protected static final String DELTACRLPERIOD = "deltacrlperiod";
     protected static final String GENERATECRLUPONREVOCATION = "generatecrluponrevocation";
+    protected static final String ALLOWCHANGINGREVOCATIONREASON = "allowchangingrevocationreason";
+    protected static final String ALLOWINVALIDITYDATE = "allowinvaliditydate";
     protected static final String NAMECHANGED = "namechanged";
     
     // protected fields.
@@ -99,27 +106,14 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
     protected static final String USENOCONFLICTCERTIFICATEDATA = "usenoconflictcertificatedata";
     protected static final String SERIALNUMBEROCTETSIZE = "serialnumberoctetsize";
     protected static final String DO_PRE_PRODUCE_OCSP_RESPONSES = "dopreproduceocspresponses";
+    protected static final String ADD_COMPROMISED_KEYS_TO_BLOCK_LIST = "addCompromisedKeysToBlockList";
     protected static final String DO_STORE_OCSP_ON_DEMAND = "dostoreocspondemand";
+    protected static final String DO_PRE_PRODUCE_INDIVIDUAL_OCSP_RESPONSES = "dopreproduceocspresponsesuponissuanceandrevocation";
     private static final String LATESTLINKCERTIFICATE = "latestLinkCertificate";
-    /**
-     * @deprecated since 6.8.0, replaced by the approvals Action:ApprovalProfile mapping
-     */
-    @Deprecated
-    protected static final String APPROVALSETTINGS = "approvalsettings";
-    /**
-     * @deprecated since 6.8.0, replaced by the approvals Action:ApprovalProfile mapping
-     */
-    @Deprecated
-    protected static final String APPROVALPROFILE = "approvalprofile";
+    protected static final String KEY_ENCRYPTION_PADDING_ALGORITHM = "keyencryptionpaddingalgorithm";
+    
     private static final String APPROVALS = "approvals";
-    
-    /**
-     * @deprecated since 6.6.0, use the appropriate approval profile instead
-     * Needed in order to be able to upgrade from 6.5 and earlier
-     */
-    @Deprecated
-    protected static final String NUMBEROFREQAPPROVALS = "numberofreqapprovals";
-    
+     
     private CAInfo cainfo = null;
     private CAToken caToken = null;
     private ArrayList<Certificate> requestcertchain = null;
@@ -231,25 +225,14 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
         data.put(VALIDATORS, validators);
     }
     
-    @Override
-    @Deprecated
-    public long getValidity() {
-        return ((Number) data.get(VALIDITY)).longValue();
-    }
-    
     /**
      * Gets the validity.
      * @return the validity as ISO8601 date or relative time.
      * @See {@link org.cesecore.util.ValidityDate ValidityDate}
      */
     @Override
-    @SuppressWarnings("deprecation")
     public String getEncodedValidity() {
-        String result = (String) data.get(ENCODED_VALIDITY);
-        if (StringUtils.isBlank(result)) {
-            result = ValidityDate.getStringBeforeVersion661(getValidity());
-        }
-        return result;
+        return (String) data.get(ENCODED_VALIDITY);
     }
     
     /**
@@ -374,6 +357,10 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
         return caToken;
     }
 
+    public boolean nonNullCaToken() {
+        return nonNull(caToken);
+    }
+
     /** Sets the CA token. */
     @Override
     public void setCAToken(CAToken catoken) throws InvalidAlgorithmException {
@@ -465,7 +452,7 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
 
     @Override
     public void setCertificateChain(final List<Certificate> certificatechain) {
-        final ArrayList<String> storechain = new ArrayList<>();
+        final List<String> storechain = new ArrayList<>();
         for (final Certificate cert : certificatechain) {
             try {
                 storechain.add(new String(Base64.encode(cert.getEncoded())));
@@ -584,10 +571,10 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
             return null;
         }
         Certificate ret = certificatechain.get(0);
-        if (log.isDebugEnabled()) {
-            log.debug("CA certificate chain is " + certificatechain.size() + " levels deep.");
-            log.debug("CA-cert subjectDN: " + CertTools.getSubjectDN(ret));
-            log.debug("CA-cert issuerDN: " + CertTools.getIssuerDN(ret));
+        if (log.isTraceEnabled()) {
+            log.trace("CA certificate chain is " + certificatechain.size() + " levels deep.");
+            log.trace("CA-cert subjectDN: " + CertTools.getSubjectDN(ret));
+            log.trace("CA-cert issuerDN: " + CertTools.getIssuerDN(ret));
         }
         return ret;
     }
@@ -710,60 +697,7 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
     @Override
     public void setCRLPublishers(Collection<Integer> crlpublishers) {
         data.put(CRLPUBLISHERS, crlpublishers);
-    }
-    
-    /**
-     * The number of different administrators that needs to approve
-     * @deprecated since 6.6.0, use the appropriate approval profile instead.
-     * Needed in order to be able to upgrade from 6.5 and earlier
-     */
-    @Override
-    @Deprecated
-    public void setNumOfRequiredApprovals(int numOfReqApprovals) {
-        data.put(NUMBEROFREQAPPROVALS, numOfReqApprovals);
-    }
-    
-    
-    /**
-     * @return a collection of Integers (CAInfo.REQ_APPROVAL_ constants) of which action that requires approvals,
-     * default none and never null.
-     *
-     * @deprecated since 6.8.0, see getApprovals()
-     */
-    @Override
-    @Deprecated
-    @SuppressWarnings("unchecked")
-    public Collection<Integer> getApprovalSettings() {
-        if (data.get(APPROVALSETTINGS) == null) {
-            return new ArrayList<>();
-        }
-        return (Collection<Integer>) data.get(APPROVALSETTINGS);
-    }
-
-    /**
-     * Collection of Integers (CAInfo.REQ_APPROVAL_ constants) of which action that requires approvals
-     *
-     * @deprecated since 6.8.0, see setApprovals()
-     */
-    @Override
-    @Deprecated
-    public void setApprovalSettings(Collection<Integer> approvalSettings) {
-        data.put(APPROVALSETTINGS, approvalSettings);
-    }
-    
-    /**
-     * @return the number of different administrators that needs to approve an action, default 1.
-     * @deprecated since 6.6.0, use the appropriate approval profile instead.
-     * Needed in order to be able to upgrade from 6.5 and earlier
-     */
-    @Override
-    @Deprecated
-    public int getNumOfRequiredApprovals() {
-        if (data.get(NUMBEROFREQAPPROVALS) == null) {
-            return 1;
-        }
-        return (int) data.get(NUMBEROFREQAPPROVALS);
-    }
+    }    
     
     /**
      * @return A 1:1 mapping between Approval Action:Approval Profile ID
@@ -779,32 +713,7 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
         // We must store this as a predictable order map in the database, in order for databaseprotection to work
         data.put(APPROVALS, approvals != null ? new LinkedHashMap<>(approvals) : new LinkedHashMap<>());
     }
-    
-    /**
-     * @return the id of the approval profile. Defult -1 (= none)
-     *
-     * @deprecated since 6.8.0, see getApprovals()
-     */
-    @Override
-    @Deprecated
-    public int getApprovalProfile() {
-        if (data.get(APPROVALPROFILE) == null) {
-            return -1;
-        }
-        return (int) data.get(APPROVALPROFILE);
-    }
-
-    /**
-     * The id of the approval profile.
-     *
-     * @deprecated since 6.8.0, see setApprovals()
-     */
-    @Override
-    @Deprecated
-    public void setApprovalProfile(final int approvalProfileID) {
-        data.put(APPROVALPROFILE, approvalProfileID);
-    }
-    
+        
     protected ExtendedCAService getExtendedCAService(int type) {
         ExtendedCAService returnval = null;
         try {
@@ -820,12 +729,6 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
                         // See ECA-6341 and UpgradeSessionBean.migrateDatabase500()
                         log.info("implementation classname is null for extended service type: "+type+". Will try our known ones.");
                         switch (type) {
-                        case 2: // Old XKMSCAService that should not be used anymore
-                            log.info("Found an XKMS CA service type. Will not create the deprecated service.");
-                            break;
-                        case ExtendedCAServiceTypes.TYPE_CMSEXTENDEDSERVICE:
-                            implClassname = "org.ejbca.core.model.ca.caadmin.extendedcaservices.CmsCAService";
-                            break;
                         case ExtendedCAServiceTypes.TYPE_KEYRECOVERYEXTENDEDSERVICE:
                             implClassname = "org.ejbca.core.model.ca.caadmin.extendedcaservices.KeyRecoveryCAService";
                             break;
@@ -834,9 +737,9 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
                             break;
                         }
                     }
-                    if (implClassname != null) {
-                        if (log.isDebugEnabled()) {
-                            log.debug("implementation classname for extended service type: "+type+" is "+implClassname);
+                    if (implClassname != null && !deprecatedServiceImplementations.contains(implClassname)) {
+                        if (log.isTraceEnabled()) {
+                            log.trace("implementation classname for extended service type: "+type+" is "+implClassname);
                         }
                         Class<?> implClass = Class.forName(implClassname);
                         returnval = (ExtendedCAService) implClass.getConstructor(HashMap.class).newInstance(serviceData);
@@ -897,18 +800,19 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
     public boolean upgradeExtendedCAServices() {
         boolean retval = false;
         // call upgrade, if needed, on installed CA services
-        Collection<Integer> externalServiceTypes = getExternalCAServiceTypes();
-        if (!CesecoreConfiguration.getCaKeepOcspExtendedService() && externalServiceTypes.contains(ExtendedCAServiceTypes.TYPE_OCSPEXTENDEDSERVICE)) {
-            //This type has been removed, so remove it from any CAs it's been added to as well.
-            externalServiceTypes.remove(ExtendedCAServiceTypes.TYPE_OCSPEXTENDEDSERVICE);
-            data.put(EXTENDEDCASERVICES, externalServiceTypes);
-            retval = true;
-        }
-        
+        Collection<Integer> externalServiceTypes = getExternalCAServiceTypes();        
 
         if (externalServiceTypes.contains(ExtendedCAServiceTypes.TYPE_HARDTOKENENCEXTENDEDSERVICE)) {
             //This type has been removed, so remove it from any CAs it's been added to as well.
             externalServiceTypes.remove(ExtendedCAServiceTypes.TYPE_HARDTOKENENCEXTENDEDSERVICE);
+            data.put(EXTENDEDCASERVICES, externalServiceTypes);
+            retval = true;
+        }
+        
+        // Service type '3' was the CMS Service, which was removed in 8.0.0
+        if (externalServiceTypes.contains(3)) {
+            //This type has been removed, so remove it from any CAs it's been added to as well.
+            externalServiceTypes.remove(3);
             data.put(EXTENDEDCASERVICES, externalServiceTypes);
             retval = true;
         }
@@ -939,22 +843,6 @@ public abstract class CABaseCommon extends UpgradeableDataHashMap implements CAC
     public void upgrade() {
         if (Float.compare(LATEST_VERSION, getVersion()) != 0) {
             // New version of the class, upgrade
-
-            // v20, remove XKMS CA service
-            if (data.get(EXTENDEDCASERVICES) != null) {
-                @SuppressWarnings("unchecked")
-                Collection<Integer> types = (Collection<Integer>)data.get(EXTENDEDCASERVICES);
-                // Remove type 2, which is XKMS
-                types.remove(2);
-                data.put(EXTENDEDCASERVICES, types);
-                // Remove any data if it exists
-                data.remove(EXTENDEDCASERVICE+2);
-            }
-
-            // v22, 'encodedValidity' is derived by the former long value!
-            if (null == data.get(ENCODED_VALIDITY)  && null != data.get(VALIDITY)) {
-                setEncodedValidity(getEncodedValidity());
-            }
             // v23 'keyValidators' new empty list.
             if (null == data.get(VALIDATORS)) {
                 setValidators(new ArrayList<Integer>());

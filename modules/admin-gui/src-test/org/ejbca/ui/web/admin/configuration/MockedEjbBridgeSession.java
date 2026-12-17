@@ -62,14 +62,14 @@ import org.ejbca.core.ejb.ra.EndEntityAccessSessionLocal;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.AdminPreferenceSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
-import org.ejbca.core.ejb.ra.userdatasource.UserDataSourceSessionLocal;
 import org.ejbca.core.ejb.rest.EjbcaRestHelperSessionLocal;
 import org.ejbca.core.ejb.services.ServiceSessionLocal;
 import org.ejbca.core.ejb.upgrade.UpgradeSessionLocal;
-import org.ejbca.core.ejb.ws.EjbcaWSHelperSessionLocal;
 import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.ejbca.core.model.era.RaMasterApiSessionLocal;
 import org.ejbca.core.protocol.cmp.CmpMessageDispatcherSessionLocal;
+import org.ejbca.core.protocol.scep.ScepKeyRenewalSessionLocal;
+import org.ejbca.core.protocol.scep.ScepRaCertificateIssuerSessionLocal;
 
 /**
  * Mocked clalss
@@ -148,7 +148,6 @@ echo "    }"
     private CryptoTokenSessionLocal cryptoTokenSession;
     private EjbcaAuditorSessionLocal ejbcaAuditorSession;
     private EjbcaRestHelperSessionLocal ejbcaRestHelperSession;
-    private EjbcaWSHelperSessionLocal ejbcaWSHelperSession;
     private EndEntityAccessSessionLocal endEntityAccessSession;
     private EndEntityAuthenticationSessionLocal endEntityAuthenticationSession;
     private EndEntityManagementSessionLocal endEntityManagementSession;
@@ -174,11 +173,12 @@ echo "    }"
     private ServiceSessionLocal serviceSession;
     private SignSessionLocal signSession;
     private UpgradeSessionLocal upgradeSession;
-    private UserDataSourceSessionLocal userDataSourceSession;
     private WebAuthenticationProviderSessionLocal webAuthenticationProviderSession;
     private SctDataSessionLocal sctDataSession;
     private OcspDataSessionLocal ocspDataSession;
     private OcspResponseCleanupSessionLocal ocspResponseCleanupSession;
+    private ScepKeyRenewalSessionLocal scepKeyRenewalSessionLocal;
+    private ScepRaCertificateIssuerSessionLocal scepRaCertificateIssuerSessionLocal;
 
     @Override public synchronized AdminPreferenceSessionLocal getAdminPreferenceSession() {
         if (adminPreferenceSession == null) { adminPreferenceSession = EasyMock.createStrictMock(AdminPreferenceSessionLocal.class); }
@@ -263,10 +263,6 @@ echo "    }"
     @Override public synchronized EjbcaRestHelperSessionLocal getEjbcaRestHelperSession() {
         if (ejbcaRestHelperSession == null) { ejbcaRestHelperSession = EasyMock.createStrictMock(EjbcaRestHelperSessionLocal.class); }
         return ejbcaRestHelperSession;
-    }
-    @Override public synchronized EjbcaWSHelperSessionLocal getEjbcaWSHelperSession() {
-        if (ejbcaWSHelperSession == null) { ejbcaWSHelperSession = EasyMock.createStrictMock(EjbcaWSHelperSessionLocal.class); }
-        return ejbcaWSHelperSession;
     }
     @Override public synchronized EndEntityAccessSessionLocal getEndEntityAccessSession() {
         if (endEntityAccessSession == null) { endEntityAccessSession = EasyMock.createStrictMock(EndEntityAccessSessionLocal.class); }
@@ -368,10 +364,6 @@ echo "    }"
         if (upgradeSession == null) { upgradeSession = EasyMock.createStrictMock(UpgradeSessionLocal.class); }
         return upgradeSession;
     }
-    @Override public synchronized UserDataSourceSessionLocal getUserDataSourceSession() {
-        if (userDataSourceSession == null) { userDataSourceSession = EasyMock.createStrictMock(UserDataSourceSessionLocal.class); }
-        return userDataSourceSession;
-    }
     @Override public synchronized WebAuthenticationProviderSessionLocal getWebAuthenticationProviderSession() {
         if (webAuthenticationProviderSession == null) { webAuthenticationProviderSession = EasyMock.createStrictMock(WebAuthenticationProviderSessionLocal.class); }
         return webAuthenticationProviderSession;
@@ -387,6 +379,18 @@ echo "    }"
     @Override public synchronized OcspResponseCleanupSessionLocal getOcspResponseCleanupSession() {
         if (ocspResponseCleanupSession == null) { ocspResponseCleanupSession = EasyMock.createStrictMock(OcspResponseCleanupSessionLocal.class); }
         return ocspResponseCleanupSession;
+    }
+
+    @Override
+    public ScepKeyRenewalSessionLocal getScepKeyRenewalSession() {
+        if (scepKeyRenewalSessionLocal == null) { scepKeyRenewalSessionLocal = EasyMock.createStrictMock(ScepKeyRenewalSessionLocal.class); }
+        return scepKeyRenewalSessionLocal;
+    }
+    
+    @Override
+    public ScepRaCertificateIssuerSessionLocal getScepRaCertificateIssuerSession() {
+        if (scepRaCertificateIssuerSessionLocal == null) { scepRaCertificateIssuerSessionLocal = EasyMock.createStrictMock(ScepRaCertificateIssuerSessionLocal.class); }
+        return scepRaCertificateIssuerSessionLocal;
     }
 
     public List<Object> getAllMockObjects() {
@@ -412,7 +416,6 @@ echo "    }"
         list.add(cryptoTokenSession);
         list.add(ejbcaAuditorSession);
         list.add(ejbcaRestHelperSession);
-        list.add(ejbcaWSHelperSession);
         list.add(endEntityAccessSession);
         list.add(endEntityAuthenticationSession);
         list.add(endEntityManagementSession);
@@ -438,12 +441,10 @@ echo "    }"
         list.add(serviceSession);
         list.add(signSession);
         list.add(upgradeSession);
-        list.add(userDataSourceSession);
         list.add(webAuthenticationProviderSession);
         list.add(sctDataSession);
         list.add(ocspDataSession);
         list.add(ocspResponseCleanupSession);
         return list.stream().filter(x -> x != null).collect(Collectors.toList());
     }
-    
 }

@@ -17,7 +17,7 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -25,7 +25,7 @@ import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.CertificateRevokeException;
 
 /**
- * @version $Id$
+ * 
  */
 @Local
 public interface RevocationSessionLocal extends RevocationSession {
@@ -48,7 +48,7 @@ public interface RevocationSessionLocal extends RevocationSession {
      * @throws CertificaterevokeException (rollback) if certificate does not exist
      * @throws AuthorizationDeniedException (rollback)
      */
-    void revokeCertificate(AuthenticationToken admin, CertificateDataWrapper cdw, Collection<Integer> publishers, Date revocationDate, int reason,
+    void revokeCertificate(AuthenticationToken admin, CertificateDataWrapper cdw, Collection<Integer> publishers, Date revocationDate, Date invalidityDate, int reason,
             String userDataDN) throws CertificateRevokeException, AuthorizationDeniedException;
 
     /**
@@ -88,7 +88,7 @@ public interface RevocationSessionLocal extends RevocationSession {
      * @throws AuthorizationDeniedException (rollback)
      */
     void revokeCertificateInNewTransaction(final AuthenticationToken admin, final CertificateDataWrapper cdw, final Collection<Integer> publishers,
-            Date revocationDate, final int reason, final String userDataDN) throws CertificateRevokeException, AuthorizationDeniedException;
+            Date revocationDate, Date invalidityDate, final int reason, final String userDataDN) throws CertificateRevokeException, AuthorizationDeniedException;
 
     /**
      * Revokes incompletely issued certificates, that have been submitted to CT logs and/or published, but
@@ -98,9 +98,10 @@ public interface RevocationSessionLocal extends RevocationSession {
      *
      * @param admin  Administrator performing the operation
      * @param maxIssuanceTimeMillis  Time until a certificate issuance is considered to have failed.
-     * @return  Number of revoked certificates, or 0 when there is nothing left to revoke.
+     * @param revokePreCerts decides if the pre certificates should be revoked or not
+     * @return  Number of maintained certificates, or 0 when there is nothing left to handle.
      * @throws AuthorizationDeniedException (rollback)
      */
-    int revokeIncompletelyIssuedCertsBatched(final AuthenticationToken admin, long maxIssuanceTimeMillis) throws AuthorizationDeniedException;
+    int handleIncompletelyIssuedCertsBatched(final AuthenticationToken admin, final long maxIssuanceTimeMillis, final boolean revokePreCerts) throws AuthorizationDeniedException;
 
 }

@@ -13,7 +13,9 @@
 package org.ejbca.util.dn;
 
 import org.apache.log4j.Logger;
-import org.cesecore.certificates.util.DnComponents;
+
+import com.keyfactor.util.certificate.DnComponents;
+import org.cesecore.util.LogRedactionUtils;
 
 import javax.naming.InvalidNameException;
 import javax.naming.ldap.LdapName;
@@ -33,7 +35,6 @@ import java.util.Map;
  * This class is ripe for rewriting. It is overly complex, as well as limited. 
  * See https://jira.primekey.se/browse/ECA-9108
  * 
- * @version $Id$
  */
 public class DistinguishedName extends LdapName {
 
@@ -99,7 +100,7 @@ public class DistinguishedName extends LdapName {
         boolean useEntityEmailField = (dnMap == null ? false : (dnMap.size() > 0));
 
         if (log.isDebugEnabled()) {
-            log.debug("Trying to merge \n'" + this.toString() + "'\n with \n'" + dn.toString() + "': useEntityEmailField=" + useEntityEmailField);
+            log.debug("Trying to merge \n'" + LogRedactionUtils.getSubjectDnLogSafe(this.toString()) + "'\n with \n'" + LogRedactionUtils.getSubjectDnLogSafe(dn.toString()) + "': useEntityEmailField=" + useEntityEmailField);
         }
 
         // This list will enclose the resulting list of RDNs.
@@ -145,15 +146,14 @@ public class DistinguishedName extends LdapName {
                 }
             } else {
                 if (useEntityEmailField && override) {
-                    boolean found = false;
+                    String value = null;
                     for (Iterator<String> dnIt = dnMap.keySet().iterator(); dnIt.hasNext();) {
                         final String key = (String) dnIt.next();
                         if (translateComponentName(key).equalsIgnoreCase(localRdn.getType())) {
-                            found = true;
+                            value = dnMap.get(key);
                         }
                     }
-                    if (found) {
-                        final String value = (String) dnMap.get(localRdn.getType().toUpperCase());
+                    if (value!=null) {
                         try {
                             localRdns.add(new Rdn(translateComponentName(localRdn.getType().toUpperCase()), value));
                         } catch (InvalidNameException e) {
@@ -213,7 +213,7 @@ public class DistinguishedName extends LdapName {
         // reverse order between the string and List<Rdn> constructors
         Collections.reverse(localRdns);
         final DistinguishedName ret = new DistinguishedName(localRdns);
-        if (log.isDebugEnabled()) {
+        if (log.isDebugEnabled() && !LogRedactionUtils.redactPii()) {
             log.debug("result :\n" + ret.toString());
         }
         return ret;

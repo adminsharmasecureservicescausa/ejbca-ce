@@ -20,15 +20,15 @@ import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
-import javax.ejb.EJBException;
+import jakarta.ejb.EJBException;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.ejb.ra.EndEntityManagementSession;
 import org.ejbca.core.model.approval.ApprovalDataText;
 import org.ejbca.core.model.approval.ApprovalDataVO;
@@ -38,11 +38,12 @@ import org.ejbca.core.model.approval.ApprovalRequestExecutionException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
 import org.ejbca.core.model.approval.profile.ApprovalProfile;
 
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+
 /**
  * Approval Request created when an administrator wants
  * to recovery a end entities keyset
- *
- * @version $Id$
  */
 public class KeyRecoveryApprovalRequest extends ApprovalRequest {
 
@@ -111,10 +112,11 @@ public class KeyRecoveryApprovalRequest extends ApprovalRequest {
 	@Override
 	public List<ApprovalDataText> getNewRequestDataAsText(AuthenticationToken admin) {
 		ArrayList<ApprovalDataText> retval = new ArrayList<ApprovalDataText>();
-		retval.add(new ApprovalDataText("USERNAME",username,true,false));
-		retval.add(new ApprovalDataText("CERTSERIALNUMBER",CertTools.getSerialNumberAsString(cert),true,false));
-		retval.add(new ApprovalDataText("SUBJECTDN",CertTools.getSubjectDN(cert).toString(),true,false));
-		retval.add(new ApprovalDataText("ISSUERDN",CertTools.getIssuerDN(cert).toString(),true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.USERNAME.name(),username,true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.CERTSERIALNUMBER.name(),CertTools.getSerialNumberAsString(cert),true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.REDACTPII.name(), Boolean.toString(LogRedactionUtils.isRedactPii(getEndEntityProfileId())), true, false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.SUBJECTDN.name(), CertTools.getSubjectDN(cert).toString(),true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.ISSUERDN.name(),CertTools.getIssuerDN(cert).toString(),true,false));
 		return retval;
 	}
 
@@ -135,7 +137,9 @@ public class KeyRecoveryApprovalRequest extends ApprovalRequest {
 		out.writeObject(username);
 		out.writeBoolean(recoverNewestCert);
 		try {
-			String certString = new String(Base64.encode(cert.getEncoded()),"UTF8");
+			String certString = cert == null ?
+					null :
+					new String(Base64.encode(cert.getEncoded()),"UTF8");
 			out.writeObject(certString);
 		} catch (CertificateEncodingException e) {
 			log.debug("Error serializing certificate", e);
@@ -152,11 +156,36 @@ public class KeyRecoveryApprovalRequest extends ApprovalRequest {
     		recoverNewestCert = in.readBoolean();
     		String certString = (String) in.readObject();
     		try {
-				cert = CertTools.getCertfromByteArray(Base64.decode(certString.getBytes("UTF8")), Certificate.class);
+				cert = certString == null ?
+						null :
+						CertTools.getCertfromByteArray(Base64.decode(certString.getBytes("UTF8")), Certificate.class);
 			} catch (CertificateException e) {
 				log.debug("Error deserializing certificate", e);
 				throw new IOException(e.getMessage());
 			}
         }
+	}
+
+	@Override
+	public boolean equals(Object o) {
+		if (o == null ||
+				getClass() != o.getClass() ||
+				!super.equals(o)) {
+			return false;
+		}
+
+		KeyRecoveryApprovalRequest that = (KeyRecoveryApprovalRequest) o;
+		return recoverNewestCert == that.recoverNewestCert &&
+				Objects.equals(username, that.username) &&
+				Objects.equals(cert, that.cert);
+	}
+
+	@Override
+	public int hashCode() {
+		int result = super.hashCode();
+		result = 31 * result + Objects.hashCode(username);
+		result = 31 * result + Objects.hashCode(cert);
+		result = 31 * result + Boolean.hashCode(recoverNewestCert);
+		return result;
 	}
 }

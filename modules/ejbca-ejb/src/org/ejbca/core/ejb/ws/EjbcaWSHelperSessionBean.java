@@ -13,8 +13,6 @@
 package org.ejbca.core.ejb.ws;
 
 import org.apache.log4j.Logger;
-import org.cesecore.CesecoreException;
-import org.cesecore.ErrorCode;
 import org.cesecore.authentication.oauth.TokenExpiredException;
 import org.cesecore.authentication.tokens.AuthenticationSubject;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -28,7 +26,6 @@ import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.ca.CmsCertificatePathMissingException;
 import org.cesecore.certificates.ca.catoken.CATokenConstants;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.certificates.certificate.CertificateWrapper;
 import org.cesecore.certificates.certificate.request.X509ResponseMessage;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
@@ -36,14 +33,10 @@ import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.config.OAuthConfiguration;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.keybind.CertificateImportException;
-import org.cesecore.keys.token.CryptoTokenAuthenticationFailedException;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.IllegalCryptoTokenException;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.ValidityDate;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.ejb.authentication.web.WebAuthenticationProviderSessionLocal;
@@ -53,7 +46,6 @@ import org.ejbca.core.ejb.ra.EndEntityManagementSessionLocal;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
@@ -69,10 +61,18 @@ import org.ejbca.core.protocol.ws.objects.UserMatch;
 import org.ejbca.util.cert.OID;
 import org.ejbca.util.query.Query;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import com.keyfactor.CesecoreException;
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.CertificateWrapper;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateExpiredException;
@@ -96,7 +96,7 @@ import java.util.Set;
  * Contains methods that are used by both the EjbcaWS, the Ejbca WS tests and by RAMasterApiSessionBean.
  * For instance, methods to convert between EndEntityInformation and UserDataWO.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "EjbcaWSHelperSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class EjbcaWSHelperSessionBean implements EjbcaWSHelperSessionLocal, EjbcaWSHelperSessionRemote {
 
@@ -129,7 +129,7 @@ public class EjbcaWSHelperSessionBean implements EjbcaWSHelperSessionLocal, Ejbc
 
     private final String[] softtokennames = { UserDataVOWS.TOKEN_TYPE_USERGENERATED, UserDataVOWS.TOKEN_TYPE_P12, UserDataVOWS.TOKEN_TYPE_JKS,
             UserDataVOWS.TOKEN_TYPE_PEM, UserDataVOWS.TOKEN_TYPE_BCFKS };
-    private final int[] softtokenids = { SecConst.TOKEN_SOFT_BROWSERGEN, SecConst.TOKEN_SOFT_P12, SecConst.TOKEN_SOFT_JKS, SecConst.TOKEN_SOFT_PEM, SecConst.TOKEN_SOFT_BCFKS };
+    private final int[] softtokenids = { EndEntityConstants.TOKEN_USERGEN, EndEntityConstants.TOKEN_SOFT_P12, EndEntityConstants.TOKEN_SOFT_JKS, EndEntityConstants.TOKEN_SOFT_PEM, EndEntityConstants.TOKEN_SOFT_BCFKS };
 
     @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
     @Override
@@ -154,7 +154,7 @@ public class EjbcaWSHelperSessionBean implements EjbcaWSHelperSessionLocal, Ejbc
             final AuthenticationToken admin;
             final OAuthConfiguration oauthConfiguration = raMasterApiProxyBean.getGlobalConfiguration(OAuthConfiguration.class);
             try {
-                admin = authenticationSession.authenticateUsingOAuthBearerToken(oauthConfiguration, oauthBearerToken);
+                admin = authenticationSession.authenticateUsingOAuthBearerToken(oauthConfiguration, oauthBearerToken, null);
                 if (admin == null) {
                     throw new AuthorizationDeniedException("Authentication failed using OAuth Bearer Token.");
                 }
@@ -226,7 +226,7 @@ public class EjbcaWSHelperSessionBean implements EjbcaWSHelperSessionLocal, Ejbc
                 useEI = true;
             } catch (ParseException e) {
                 log.info("WS client supplied invalid startTime in userData. startTime for this request was ignored. Supplied SubjectDN was \""
-                        + userData.getSubjectDN() + "\" and customStartTime was '" + customStartTime + "'.");
+                        + LogRedactionUtils.getRedactedMessage(userData.getSubjectDN()) + "\" and customStartTime was '" + customStartTime + "'.");
                 throw new EjbcaException(ErrorCode.FIELD_VALUE_NOT_VALID, "Invalid date format in StartTime");
             }
         }
@@ -234,6 +234,7 @@ public class EjbcaWSHelperSessionBean implements EjbcaWSHelperSessionLocal, Ejbc
             String customEndTime = userData.getEndTime();
             try {
                 if (customEndTime.length() > 0 && !customEndTime.matches("^\\d+:\\d?\\d:\\d?\\d$")) {
+                    customEndTime = customEndTime.replace("Z", "+00:00");
                     if (!customEndTime.matches("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}.\\d{2}:\\d{2}$")) {
                         // We use the old absolute time format, so we need to upgrade and log deprecation info
                         final DateFormat oldDateFormat = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.US);
@@ -251,8 +252,8 @@ public class EjbcaWSHelperSessionBean implements EjbcaWSHelperSessionLocal, Ejbc
                 useEI = true;
             } catch (ParseException e) {
                 log.info("WS client supplied invalid endTime in userData. endTime for this request was ignored. Supplied SubjectDN was \""
-                        + userData.getSubjectDN() + "\"");
-                throw new EjbcaException(ErrorCode.FIELD_VALUE_NOT_VALID, "Invalid date format in EndTime.");
+                        + LogRedactionUtils.getSubjectDnLogSafe(userData.getSubjectDN()) + "\"");
+                throw new EjbcaException(ErrorCode.FIELD_VALUE_NOT_VALID, "Invalid date format in EndTime, was: " + customEndTime, e);
             }
         }
         if (userData.getCertificateSerialNumber() != null) {
@@ -379,7 +380,7 @@ public class EjbcaWSHelperSessionBean implements EjbcaWSHelperSessionLocal, Ejbc
         final ExtendedInformation ei = endEntityInformation.getExtendedInformation();
         if (ei != null) {
             String startTime = ei.getCustomData(ExtendedInformation.CUSTOM_STARTTIME);
-            if (startTime != null && startTime.length() > 0 && !startTime.matches("^\\d+:\\d?\\d:\\d?\\d$")) {
+            if (startTime != null && startTime.length() > 0 && !startTime.matches("^\\d+:\\d?\\d:\\d?\\d$")) { //hh:mm:ss
                 try {
                     // Always respond with the time formatted in a neutral time zone
                     startTime = ValidityDate.getISO8601FromImpliedUTC(startTime, ValidityDate.TIMEZONE_UTC);
@@ -594,14 +595,16 @@ public class EjbcaWSHelperSessionBean implements EjbcaWSHelperSessionLocal, Ejbc
         } catch (CertificateNotYetValidException e) {
             // If verification of outer signature fails because the old certificate is not valid, we don't really care, continue as if it was an initial request
             if (log.isDebugEnabled()) {
-                log.debug("Certificate we try to verify outer signature with is not yet valid. SubjectDN: " + CertTools.getSubjectDN(cert));
+                log.debug("Certificate we try to verify outer signature with is not yet valid. SubjectDN: "
+                        + LogRedactionUtils.getSubjectDnLogSafe(CertTools.getSubjectDN(cert)));
             }
-            throw e;
+            throw LogRedactionUtils.getRedactedException(e);
         } catch (CertificateExpiredException e) {
             if (log.isDebugEnabled()) {
-                log.debug("Certificate we try to verify outer signature with has expired. SubjectDN: " + CertTools.getSubjectDN(cert));
+                log.debug("Certificate we try to verify outer signature with has expired. SubjectDN: "
+                        + LogRedactionUtils.getSubjectDnLogSafe(CertTools.getSubjectDN(cert)));
             }
-            throw e;
+            throw LogRedactionUtils.getRedactedException(e);
         }
     }
 

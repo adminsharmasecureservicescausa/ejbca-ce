@@ -21,19 +21,19 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 
-import javax.ejb.EJBException;
-import javax.faces.application.Application;
-import javax.faces.context.FacesContext;
+import jakarta.ejb.EJBException;
+import jakarta.faces.application.Application;
+import jakarta.faces.context.FacesContext;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authentication.tokens.PublicAccessAuthenticationToken;
-import org.cesecore.authentication.tokens.PublicWebPrincipal;
 import org.cesecore.authentication.tokens.UsernamePrincipal;
 import org.cesecore.authentication.tokens.WebPrincipal;
 import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CAInfo;
-import org.cesecore.util.CertTools;
+import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.model.approval.ApprovalDataText;
 import org.ejbca.core.model.approval.ApprovalDataVO;
 import org.ejbca.core.model.approval.ApprovalRequest;
@@ -43,6 +43,9 @@ import org.ejbca.core.model.approval.profile.ApprovalProfile;
 import org.ejbca.core.model.util.EjbLocalHelper;
 import org.ejbca.ui.web.admin.LinkView;
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Class representing the view of one ApprovalDataVO data
@@ -86,7 +89,7 @@ public class ApprovalDataVOView implements Serializable {
 
     public String getCaName() {
         final EjbcaJSFHelper helpBean = EjbcaJSFHelper.getBean();
-        if (data.getCAId() == ApprovalDataVO.ANY_CA) {
+        if (data.getCAId() == CAConstants.ALLCAS) {
             return helpBean.getEjbcaWebBean().getText("ANYCA", true);
         }
         try {
@@ -140,13 +143,13 @@ public class ApprovalDataVOView implements Serializable {
         final AuthenticationToken reqAdmin = data.getApprovalRequest().getRequestAdmin();
         if (cert != null) {
             final String dn = CertTools.getSubjectDN(cert);
-            String o = CertTools.getPartFromDN(dn, "O");
+            String o = DnComponents.getPartFromDN(dn, "O");
             if (o == null) {
                 o = "";
             } else {
                 o = ", " + o;
             }
-            retval = CertTools.getPartFromDN(dn, "CN") + o;
+            retval = DnComponents.getPartFromDN(dn, "CN") + o;
         } else {
             if (reqAdmin != null) {
                 for (final Principal principal : reqAdmin.getPrincipals()) {
@@ -155,12 +158,7 @@ public class ApprovalDataVOView implements Serializable {
                         final String ipAddress = principal.toString();
                         retval = EjbcaJSFHelper.getBean().getEjbcaWebBean().getText("RAWEB", true) + ": " + ipAddress;;
                         break;
-                    } else if (principal instanceof PublicWebPrincipal) {
-                        // Mostly self-registration in the Public Web
-                        final String ipAddress = ((PublicWebPrincipal) principal).getClientIPAddress();
-                        retval = EjbcaJSFHelper.getBean().getEjbcaWebBean().getText("PUBLICWEB", true) + ": " + ipAddress;
-                        break;
-                    } else if (principal instanceof WebPrincipal) {
+                    }  else if (principal instanceof WebPrincipal) {
                         // Other things, such as CMP, SCEP, etc. We can get here of requests require approval, such as PENDING and GETCERTINITIAL in SCEP
                         retval = principal.toString(); // e.g. "NameOfServlet: 198.51.100.123"
                         break;
@@ -206,7 +204,7 @@ public class ApprovalDataVOView implements Serializable {
      */
     public String getApproveActionWindowLink() {
         final String link = EjbcaJSFHelper.getBean().getEjbcaWebBean().getBaseUrl()
-                + EjbcaJSFHelper.getBean().getEjbcaWebBean().getGlobalConfiguration().getAdminWebPath() + "approval/approvalaction.xhtml?uniqueId="
+                + GlobalConfiguration.ADMIN_WEB_PATH + "approval/approvalaction.xhtml?uniqueId="
                 + data.getId();
         return "window.open('" + link + "', 'ViewApproveAction', 'width=650,height=800,scrollbars=yes,toolbar=no,resizable=yes').focus()";
     }
@@ -222,7 +220,7 @@ public class ApprovalDataVOView implements Serializable {
             String link;
             try {
                 link = EjbcaJSFHelper.getBean().getEjbcaWebBean().getBaseUrl()
-                        + EjbcaJSFHelper.getBean().getEjbcaWebBean().getGlobalConfiguration().getAdminWebPath()
+                        + GlobalConfiguration.ADMIN_WEB_PATH
                         + "viewcertificate.xhtml?certsernoparameter="
                         + java.net.URLEncoder.encode(data.getReqadmincertsn() + "," + data.getReqadmincertissuerdn(), "UTF-8");
             } catch (final UnsupportedEncodingException e) {
@@ -277,7 +275,7 @@ public class ApprovalDataVOView implements Serializable {
         for (int i = 0; i < certificateSerialNumbers.size(); i++) {
             try {
                 link = EjbcaJSFHelper.getBean().getEjbcaWebBean().getBaseUrl()
-                        + EjbcaJSFHelper.getBean().getEjbcaWebBean().getGlobalConfiguration().getAdminWebPath()
+                        + GlobalConfiguration.ADMIN_WEB_PATH
                         + "viewcertificate.xhtml?certsernoparameter="
                         + java.net.URLEncoder.encode(certificateSerialNumbers.get(i) + "," + certificateIssuerDN.get(i), "UTF-8");
             } catch (final UnsupportedEncodingException e) {

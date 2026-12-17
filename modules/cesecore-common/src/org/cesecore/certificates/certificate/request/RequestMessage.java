@@ -22,9 +22,11 @@ import java.security.PublicKey;
 import java.security.cert.Certificate;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extensions;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 
 /**
  * Base interface for request messages sent to the CA. Implementors of this interface must also
@@ -68,7 +70,9 @@ public interface RequestMessage extends Serializable {
      *
      * @return serial number of CA certificate for the CA target of the request, or null.
      */
-    BigInteger getSerialNo();
+    default BigInteger getSerialNo() {
+        return null;
+    }
 
     /**
      * Tries to get the Key Sequence of the target CA, if available in the request.
@@ -139,14 +143,18 @@ public interface RequestMessage extends Serializable {
      *
      * @return issuerDN of CA issuing CRL or null.
      */
-    String getCRLIssuerDN();
+    default String getCRLIssuerDN() {
+        return null;
+    }
 
     /**
      * Gets the number (of CA cert) from IssuerAndSerialNumber when this is a CRL request.
      *
      * @return serial number of CA certificate for CA issuing CRL or null.
      */
-    BigInteger getCRLSerialNo();
+    default BigInteger getCRLSerialNo() {
+        return null;
+    }
 
     /**
      * Get the key from a certification request.
@@ -159,6 +167,16 @@ public interface RequestMessage extends Serializable {
      */
     PublicKey getRequestPublicKey()
             throws InvalidKeyException, NoSuchAlgorithmException, NoSuchProviderException;
+
+    /**
+     * Get the key, in SubjectPublicKeyInfo format, from a certification request if the request format supports this
+     * This is separate from the {@link #getRequestPublicKey()}, because the
+     * SubjectPublicKeyInfo can be empty, or contain only an algorithmIdentifier in case when server generated keys are requested.
+     *
+     * @see #getRequestPublicKey()
+     * @return SubjectPublicKeyInfo, with the same public key as getRequestPublicKey, or null, or only an algorithmIdentifier.
+     */
+    SubjectPublicKeyInfo getRequestSubjectPublicKeyInfo();
 
     /**
      * Verifies signatures, popo etc on the request message. If verification fails the request
@@ -192,7 +210,8 @@ public interface RequestMessage extends Serializable {
      *
      * @see #requireKeyInfo()
      */
-    void setKeyInfo(Certificate cert, PrivateKey key, String provider);
+    default void setKeyInfo(Certificate cert, PrivateKey key, String provider) {
+    }
 
     /**
      * Returns an error number after an error has occurred processing the request
@@ -206,7 +225,9 @@ public interface RequestMessage extends Serializable {
      *
      * @return class specific error message
      */
-    String getErrorText();
+    default String getErrorText() {
+        return null;
+    }
 
     /**
      * Returns a senderNonce if present in the request
@@ -227,7 +248,9 @@ public interface RequestMessage extends Serializable {
      *
      * @return request key info
      */
-    byte[] getRequestKeyInfo();
+    default byte[] getRequestKeyInfo() {
+        return new byte[0];
+    }
 
     /**
      * Returns the name of the preferred Digest algorithm to be used in the response if applicable.
@@ -236,7 +259,6 @@ public interface RequestMessage extends Serializable {
      * @return oid of digest algorithm ex CMSSignedGenerator.DIGEST_SHA1, SHA256 etc
      */
     String getPreferredDigestAlg();
-
 
     /** If the CA certificate should be included in the response or not, default to true = yes.
      * Not applicable for all request/response types.
@@ -265,7 +287,8 @@ public interface RequestMessage extends Serializable {
      * @param key private key.
      * @param provider the provider to use, if the private key is on a HSM you must use a special provider. If null is given, the default BC provider is used.
      */
-    void setResponseKeyInfo(PrivateKey key, String provider);
+    default void setResponseKeyInfo(PrivateKey key, String provider) {
+    }
 
     /**
      * Gets the list of additional CA certificates
@@ -292,4 +315,30 @@ public interface RequestMessage extends Serializable {
      * @param additionalExtraCertificates the list of CA certificates.
      */
     void setAdditionalExtraCertsCertificates(final List<Certificate> additionalExtraCertificates);
+
+    default Integer getEncryptionCryptoTokenId() {
+        return null;
+    }
+
+    default String getEncryptionKeyAlias() {
+        return null;
+    }
+    
+    default Integer getSigningCryptoTokenId() {
+        return null;
+    }
+
+    default String getSigningKeyAlias() {
+        return null;
+    }
+    
+    default Certificate getSigningCertificate() {
+        return null;
+    }
+
+    default Map<String, Certificate> getSigningCertificates() {
+        return null;
+    }
+
+
 }

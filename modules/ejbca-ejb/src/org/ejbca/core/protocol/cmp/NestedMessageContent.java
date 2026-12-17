@@ -14,7 +14,6 @@
 package org.ejbca.core.protocol.cmp;
 
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.security.InvalidKeyException;
@@ -22,7 +21,6 @@ import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.security.Signature;
 import java.security.SignatureException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateExpiredException;
@@ -33,14 +31,16 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 
+import com.keyfactor.util.CertTools;
+
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.cmp.PKIHeader;
 import org.bouncycastle.asn1.cmp.PKIMessage;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extensions;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.cesecore.certificates.certificate.request.RequestMessage;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.config.CmpConfiguration;
 
 /**
@@ -87,7 +87,7 @@ public class NestedMessageContent extends BaseCmpMessage implements RequestMessa
         try {
             this.pkimsgbytes = msg.toASN1Primitive().getEncoded();
         } catch (IOException e) {
-            log.error("Error getting encoded bytes from PKIMessage: ", e);
+            log.error("Error getting encoded bytes from PKIMessage: ", LogRedactionUtils.getRedactedException(e));
         }
         setMessage(msg);
     }
@@ -107,13 +107,14 @@ public class NestedMessageContent extends BaseCmpMessage implements RequestMessa
             }
             for (final X509Certificate cert : racerts) {
                 if (log.isDebugEnabled()) {
-                    log.debug("Trying to verifying the NestedMessageContent using the RA certificate with subjectDN '" + cert.getSubjectDN() + "'");
+                    log.debug("Trying to verifying the NestedMessageContent using the RA certificate with subjectDN '"
+                            + LogRedactionUtils.getSubjectDnLogSafe(cert.getSubjectX500Principal().toString()) + "'");
                 }
                 try {
                     cert.checkValidity();
                 } catch (CertificateExpiredException | CertificateNotYetValidException e) {                  
                     if (log.isDebugEnabled()) {
-                        log.debug("Certificate with subjectDN '" + CertTools.getSubjectDN(cert) + "' is not valid: " + e.getMessage());
+                        log.debug("Certificate with subjectDN '" + LogRedactionUtils.getSubjectDnLogSafe(CertTools.getSubjectDN(cert)) + "' is not valid: " + e.getMessage());
                     }
                     continue;
                 }
@@ -127,18 +128,16 @@ public class NestedMessageContent extends BaseCmpMessage implements RequestMessa
                     if (log.isDebugEnabled()) {
                         log.debug("Verifying message signature using algorithm id: "+algId);
                     }
-                    Signature sig = Signature.getInstance(algId, BouncyCastleProvider.PROVIDER_NAME);
-                    sig.initVerify(cert.getPublicKey());
-                    sig.update(CmpMessageHelper.getProtectedBytes(raSignedMessage));
-                    ret = sig.verify(raSignedMessage.getProtection().getBytes());
+
+                    ret = CmpMessageHelper.verifySignature(raSignedMessage, cert.getPublicKey());
                     if (log.isDebugEnabled()) {
-                        log.debug("Verifying the NestedMessageContent using the RA certificate with subjectDN '" + cert.getSubjectDN() + "' returned " + ret);
+                        log.debug("Verifying the NestedMessageContent using the RA certificate with subjectDN '" + LogRedactionUtils.getSubjectDnLogSafe(cert.getSubjectX500Principal().toString()) + "' returned " + ret);
                     }
                 } else {
                     log.info("No signature was found in NestedMessageContent");
                 }
             }
-        } catch (NoSuchAlgorithmException | NoSuchProviderException | InvalidKeyException | SignatureException e) {
+        } catch (SignatureException e) {
             if (log.isDebugEnabled()) {
                 log.debug(e.getMessage());
             }
@@ -162,19 +161,23 @@ public class NestedMessageContent extends BaseCmpMessage implements RequestMessa
             log.debug("Looking for trusted RA certificate in " + raCertsPath);
         }
         final File raCertDirectory = new File(raCertsPath);
-        final String[] files = raCertDirectory.list();
+        final File[] files = raCertDirectory.listFiles();
         if (files != null) {
             if (log.isDebugEnabled()) {
                 log.debug("Found " + files.length + " trusted RA certificate in " + raCertsPath);
             }
-            for (final String certFile : files) {
-                final String filepath = raCertsPath + "/" + certFile;
+            for (final File certFile : files) {
                 try {
-                    racerts.add(CertTools.getCertsFromPEM(filepath, X509Certificate.class).iterator().next());
-                    if (log.isDebugEnabled()) {
-                        log.debug("Added " + certFile + " to the list of trusted RA certificates");
+                    if (certFile.isFile()) {
+                        racerts.add(CertTools.getCertsFromPEM(certFile.getCanonicalPath(), X509Certificate.class).iterator().next());
+                        if (log.isDebugEnabled()) {
+                            log.debug("Added " + certFile + " to the list of trusted RA certificates");
+                        }
+                    } else if (log.isDebugEnabled()) {
+                        log.debug(certFile + " is a directory, ignoring directories for the list of trusted RA certificates");
                     }
-                } catch (CertificateParsingException | FileNotFoundException e) {
+
+                } catch (CertificateParsingException | IOException e) {
                     if (log.isDebugEnabled()) {
                         log.debug("Failed to add " + certFile + " to the list of trusted RA certificates: " + e.getMessage());
                     }
@@ -250,6 +253,10 @@ public class NestedMessageContent extends BaseCmpMessage implements RequestMessa
     @Override
     public PublicKey getRequestPublicKey() throws InvalidKeyException,
             NoSuchAlgorithmException, NoSuchProviderException {
+        return null;
+    }
+    @Override
+    public SubjectPublicKeyInfo getRequestSubjectPublicKeyInfo() {
         return null;
     }
 

@@ -15,44 +15,38 @@ package org.ejbca.ui.web.admin.ca;
 import java.io.Serializable;
 import java.util.Map;
 
-import javax.annotation.PostConstruct;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ViewScoped;
-import javax.faces.context.FacesContext;
-import javax.servlet.http.HttpServletRequest;
+import jakarta.annotation.PostConstruct;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.log4j.Logger;
+import org.apache.commons.lang3.StringUtils;
 import org.cesecore.authorization.control.StandardRules;
+import org.cesecore.certificates.ca.CAInfo;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.ui.web.admin.BaseManagedBean;
 import org.ejbca.ui.web.admin.attribute.AttributeMapping.SESSION;
 import org.ejbca.ui.web.admin.cainterface.CAInterfaceBean;
 
+
 /**
  * 
  * JSF MBean backing the displayresult xhtml page.
  *
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class DisplayResultMBean extends BaseManagedBean implements Serializable {
 
     private static final long serialVersionUID = 1L;
-    private static final Logger log = Logger.getLogger(DisplayResultMBean.class);
-    
-    private CAInterfaceBean caBean;
 
-
-    private GlobalConfiguration globalconfiguration;
     private String headline;
     
     private String[] headlines = {"CERTREQGEN","CERTIFICATEGENERATED"};
 
     private String resultString = null;
     private int filemode;
-    private String filePath;
 
     private String pemlink = null;
     private String binarylink =  null;
@@ -66,20 +60,14 @@ public class DisplayResultMBean extends BaseManagedBean implements Serializable 
     @PostConstruct
     public void init() {
         EditCaUtil.navigateToManageCaPageIfNotPostBack();
-        
-        final HttpServletRequest request = (HttpServletRequest) FacesContext.getCurrentInstance().getExternalContext().getRequest();
-        try {
-            globalconfiguration = getEjbcaWebBean().initialize(request, AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.CAVIEW.resource());
-        } catch (Exception e) {
-            log.error("Error while initializing the global configuration!", e);
-        }
 
         final Map<String, Object> requestMap = FacesContext.getCurrentInstance().getExternalContext().getRequestMap();
         
         filemode = (Integer) requestMap.get("filemode");
         caName = (String) requestMap.get("caname");
-        caBean = (CAInterfaceBean) requestMap.get(SESSION.CA_INTERFACE_BEAN);
-        filePath = getEjbcaWebBean().getBaseUrl() + globalconfiguration.getCaPath();
+        final CAInterfaceBean caBean = (CAInterfaceBean) requestMap.get(SESSION.CA_INTERFACE_BEAN);
+        final int caType = (Integer) requestMap.get("caType");
+        final String filePath = getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.CA_PATH;
 
         if (filemode == EditCaUtil.CERTGENMODE) {
             try {
@@ -89,7 +77,7 @@ public class DisplayResultMBean extends BaseManagedBean implements Serializable 
             }
         } else {
             try {
-                resultString = caBean.getRequestDataAsString();
+                resultString = caBean.getRequestDataAsString(caType);
             } catch (Exception e) {
                 if (e.getMessage() == null) {
                     // For some reason e doesn't provide a message for example in CVC certificate parser case
@@ -99,21 +87,8 @@ public class DisplayResultMBean extends BaseManagedBean implements Serializable 
                 }
             }
         }
-
-        if (filemode == EditCaUtil.CERTGENMODE) {
-            pemlink = filePath + "/editcas/cacertreq?cmd=cert";
-            binarylink = filePath + "/editcas/cacertreq?cmd=cert&format=binary";
-            pkcs7link = filePath + "/editcas/cacertreq?cmd=certpkcs7";
-        } else {
-            if(!caBean.isCaTypeCits()) {
-                pemlink = filePath + "/editcas/cacertreq?cmd=certreq";
-                binarylink = filePath + "/editcas/cacertreq?cmd=certreq&format=binary";
-            } else {
-                binarylink = filePath + "/editcas/cacertreq?cmd=itsecacsr&caname=" + caName;
-            }
-            pkcs7link = StringUtils.EMPTY;
-        }
-
+        
+        initializeDownloadLinks(caType, filePath);
         headline = getEjbcaWebBean().getText(headlines[filemode]);
     }
 
@@ -147,5 +122,21 @@ public class DisplayResultMBean extends BaseManagedBean implements Serializable 
     
     public boolean isRenderPemLink() {
         return pemlink!=null;
+    }
+    
+    private void initializeDownloadLinks(final int caType, final String filePath) {
+        if (filemode == EditCaUtil.CERTGENMODE) {
+            pemlink = filePath + "/editcas/cacertreq?cmd=cert";
+            binarylink = filePath + "/editcas/cacertreq?cmd=cert&format=binary";
+            pkcs7link = filePath + "/editcas/cacertreq?cmd=certpkcs7";
+        } else {
+            if (caType != CAInfo.CATYPE_CITS) {
+                pemlink = filePath + "/editcas/cacertreq?cmd=certreq&caType=" + caType;
+                binarylink = filePath + "/editcas/cacertreq?cmd=certreq&format=binary&caType=" + caType;
+            } else {
+                binarylink = filePath + "/editcas/cacertreq?cmd=itsecacsr&caname=" + caName + "&caType=" + caType;
+            }
+            pkcs7link = StringUtils.EMPTY;
+        }
     }
 }

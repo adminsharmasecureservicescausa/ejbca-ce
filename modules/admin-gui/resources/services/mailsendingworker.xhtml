@@ -1,9 +1,10 @@
 <?xml version='1.0' encoding='UTF-8' ?>
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml"
-    xmlns:f="http://xmlns.jcp.org/jsf/core"
-    xmlns:h="http://xmlns.jcp.org/jsf/html"
-    xmlns:ui="http://xmlns.jcp.org/jsf/facelets">
+    xmlns:f="jakarta.faces.core"
+    xmlns:h="jakarta.faces.html"
+    xmlns:ui="jakarta.faces.facelets"
+	xmlns:p="http://primefaces.org/ui">
 	<ui:remove>
 		<!--
     /*************************************************************************
@@ -18,8 +19,6 @@
      *  See terms of license at gnu.org.                                     *
      *                                                                       *
      *************************************************************************/
-     
-     $Id$
      -->
 	</ui:remove>
 
@@ -30,14 +29,12 @@
 			style="font-weight:bold;" />
 	</h:panelGroup>
 	<h:panelGroup>
-		<h:selectBooleanCheckbox id="certCheckSendUserNotification"
+		<p:selectBooleanCheckbox id="certCheckSendUserNotification"
 			value="#{editService.notifyingType.useEndUserNotifications}"
-			disabled="#{not editService.hasEditRights}" >
+			disabled="#{not editService.hasEditRights}" itemLabel="#{web.text.USE}">
 			<f:ajax render=":editForm:workerPage:certCheckEndUserSubjectTextField :editForm:workerPage:certCheckEndUserMessageTextArea"/>
-		</h:selectBooleanCheckbox>	
-		<h:outputLabel 
-			value="#{web.text.USE}" />
-		<f:verbatim>&#xA0;&#xA0;&#xA0;&#xA0;&#xA0;</f:verbatim>
+		</p:selectBooleanCheckbox>
+		<h:outputText>&#xA0;&#xA0;&#xA0;&#xA0;&#xA0;</h:outputText>
 		<h:outputText styleClass="help"
 			value="#{web.text.SENDNOTIFICATIONTOENDUSER_HELP}" />
 	</h:panelGroup>
@@ -69,15 +66,12 @@
 			style="font-weight:bold;" />
 	</h:panelGroup>
 	<h:panelGroup>
-		<h:selectBooleanCheckbox id="certCheckSendAdminNotification"
+		<p:selectBooleanCheckbox id="certCheckSendAdminNotification"
 			value="#{editService.notifyingType.useAdminNotifications}"
-			disabled="#{not editService.hasEditRights}" >
+			disabled="#{not editService.hasEditRights}" itemLabel="#{web.text.USE}">
 		<f:ajax render=":editForm:workerPage:certCheckAdminSubjectTextField :editForm:workerPage:certCheckAdminMessageTextArea"/>
-		</h:selectBooleanCheckbox>
-			
-		<h:outputLabel 
-			value="#{web.text.USE}" />
-		<f:verbatim>&#xA0;&#xA0;&#xA0;&#xA0;&#xA0;</f:verbatim>
+		</p:selectBooleanCheckbox>
+		<h:outputText>&#xA0;&#xA0;&#xA0;&#xA0;&#xA0;</h:outputText>
 		<h:outputText styleClass="help"
 			value="#{web.text.SENDNOTIFICATIONTOADMIN_HELP}" />
 	</h:panelGroup>

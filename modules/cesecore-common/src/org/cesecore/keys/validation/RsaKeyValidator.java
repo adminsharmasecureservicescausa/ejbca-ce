@@ -23,18 +23,21 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.math.Primes;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.keys.util.KeyTools;
+import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.profiles.Profile;
 import org.cesecore.util.ui.DynamicUiActionCallback;
 import org.cesecore.util.ui.DynamicUiCallbackException;
 import org.cesecore.util.ui.DynamicUiProperty;
+
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyTools;
 
 /**
  * Default RSA key validator.
@@ -73,7 +76,7 @@ public class RsaKeyValidator extends KeyValidatorBase {
     public static final int CAB_FORUM_BLR_142_PUBLIC_MODULUS_SMALLEST_FACTOR = 752;
 
     /** The key validator type. */
-    private static final String TYPE_IDENTIFIER = "RSA_KEY_VALIDATOR";
+    protected static final String TYPE_IDENTIFIER = "RSA_KEY_VALIDATOR";
 
     protected static final String BIT_LENGTHS = "bitLengths";
 
@@ -88,6 +91,8 @@ public class RsaKeyValidator extends KeyValidatorBase {
     protected static final String PUBLIC_KEY_MODULUS_DONT_ALLOW_POWER_OF_PRIME = "publicKeyModulusDontAllowPowerOfPrime";
 
     protected static final String PUBLIC_KEY_MODULUS_DONT_ALLOW_ROCA_WEAK_KEYS = "publicKeyModulusDontAllowRocaWeakKeys";
+
+    protected static final String PUBLIC_KEY_MODULUS_DONT_ALLOW_CLOSE_PRIMES = "publicKeyModulusDontAllowClosePrimes";
 
     protected static final String PUBLIC_KEY_MODULUS_MIN_FACTOR = "publicKeyModulusMinFactor";
 
@@ -113,7 +118,7 @@ public class RsaKeyValidator extends KeyValidatorBase {
         // SP 800-89 requires use of an approved DRBG.
 //        SecureRandom testRandom = FipsDRBG.SHA256.fromEntropySource(new SecureRandom(), false)
 //            .build(Pack.longToBigEndian(System.currentTimeMillis()), false, Strings.toByteArray(Thread.currentThread().toString()));
-        SecureRandom testRandom = new SecureRandom(); // we cheat a little and use regular SecureRandom, which is good
+        SecureRandom testRandom = RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm());
         Primes.MROutput mr = Primes.enhancedMRProbablePrimeTest(modulus, testRandom, iterations);
         if (!mr.isProvablyComposite())
         {
@@ -151,7 +156,60 @@ public class RsaKeyValidator extends KeyValidatorBase {
         }
         return false;
     }
-
+    
+    /**
+     * Check public key modulus for close primes using Fermat's Factorization Method
+     * https://fermatattack.secvuln.info/
+     * @param n Is the modulus to test
+     * @return closePrimesFound true if close primes found 
+     */
+    protected static final boolean testClosePrimes(final BigInteger n) {
+        //An RSA modulus is the product of two primes. Primes has only 1 and itself as factors: 
+        //n = pq 
+        //The modulus 'n' is an odd, positive integer and thus equal to a difference of squares of integers:
+        //n = a^2 - b^2
+        //n = (a + b)(a - b)
+        //Prime 'p' will be: (a + b)
+        //Prime 'q' will be: (a - b)
+        BigInteger a;
+        BigInteger b;
+        BigInteger a_toThePowerOfTwo;
+        BigInteger b_toThePowerOfTwo;
+        BigInteger b_verifyPerfectSquare;
+        boolean closePrimesFound = false;
+        a = n.sqrt();
+        //Check if 'a' is a perfect square and thus both our primes p and q
+        if (a.pow(2).compareTo(n) == 0){
+            closePrimesFound = true;
+            log.debug("RSA key validation failed. RSA modulus " + n + " is the product of close primes.");
+            return closePrimesFound;
+        }
+        //Try starting with an integer 'a' from the ceil of the square root of 'n'. BigInteger.sqrt() returns the floor, so we add 1.
+        //Given n = a²-b², then 'a' can never be less than the square root of 'n'.
+        a = n.sqrt().add(BigInteger.ONE);
+        //We calculate our 'a²' 
+        a_toThePowerOfTwo = a.pow(2);
+        //Try by creating 'b²', an integer value we call 'b_toThePowerOfTwo' based on our current 'a'. If n = a² - b², then b² = a² - n 
+        b_toThePowerOfTwo = a_toThePowerOfTwo.subtract(n);
+        int rounds = 0;
+        for(rounds = 1; rounds < 100; rounds++) {
+            //The square root of 'b_toThePowerOfTwo' is our 'b' to test
+            b = b_toThePowerOfTwo.sqrt();
+            //We want to verify that 'b' is a perfect square...
+            b_verifyPerfectSquare = b.multiply(b);
+            if (b_verifyPerfectSquare.compareTo(b_toThePowerOfTwo) == 0){
+                closePrimesFound = true;
+                log.debug("RSA key validation failed. RSA modulus close primes found in " + rounds + " rounds using Fermat Factorization: n = " 
+                        + n + " p = " + a.add(b) + " q = " + a.subtract(b));
+                break;
+            }
+            //Increase 'a' by 1 and re-calculate 'b_toThePowerOfTwo' for next round
+            a = a.add(BigInteger.ONE);
+            a_toThePowerOfTwo = a.pow(2);
+            b_toThePowerOfTwo = (a_toThePowerOfTwo.subtract(n));
+        }        
+        return closePrimesFound;
+    }
 
     /**
      * Public constructor needed for deserialization.
@@ -185,9 +243,12 @@ public class RsaKeyValidator extends KeyValidatorBase {
         if (null == data.get(PUBLIC_KEY_MODULUS_DONT_ALLOW_ROCA_WEAK_KEYS)) {
             setPublicKeyModulusDontAllowRocaWeakKeys(true);
         }
+        if (null == data.get(PUBLIC_KEY_MODULUS_DONT_ALLOW_CLOSE_PRIMES)) {
+            setPublicKeyModulusDontAllowClosePrimes(false);
+        }
     }
 
-    @SuppressWarnings({ "serial", "unchecked" })
+    @SuppressWarnings({ "unchecked" })
     public void initDynamicUiModel() {
         super.initDynamicUiModel();
         final DynamicUiProperty<Integer> settingsTemplate = new DynamicUiProperty<>(Integer.class, SETTINGS_TEMPLATE, getSettingsTemplate(), KeyValidatorSettingsTemplate.types());
@@ -195,6 +256,7 @@ public class RsaKeyValidator extends KeyValidatorBase {
         settingsTemplate.setLabels(KeyValidatorSettingsTemplate.map());
         settingsTemplate.setRequired(true);
         settingsTemplate.setActionCallback(new DynamicUiActionCallback() {
+            private static final long serialVersionUID = 1L;
             @Override
             public void action(final Object parameter) throws DynamicUiCallbackException {
                 final Map<Object, Object> oldValues = (Map<Object, Object>) data.clone();
@@ -208,6 +270,8 @@ public class RsaKeyValidator extends KeyValidatorBase {
         });
         uiModel.add(settingsTemplate);
         final DynamicUiProperty<String> bitLengths = new DynamicUiProperty<String>(String.class, BIT_LENGTHS, getBitLengthsAsString(), getAvailableBitLengths(0)) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isBitLengthsDisabled(); }
         };
@@ -216,38 +280,62 @@ public class RsaKeyValidator extends KeyValidatorBase {
         bitLengths.setRequired(true);
         uiModel.add(bitLengths);
         uiModel.add(new DynamicUiProperty<Boolean>(Boolean.class, PUBLIC_KEY_EXPONENT_ONLY_ALLOW_ODD, isPublicKeyExponentOnlyAllowOdd()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
         uiModel.add(new DynamicUiProperty<BigInteger>(BigInteger.class, PUBLIC_KEY_EXPONENT_MIN, getPublicKeyExponentMin()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
         uiModel.add(new DynamicUiProperty<BigInteger>(BigInteger.class, PUBLIC_KEY_EXPONENT_MAX, getPublicKeyExponentMax()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
         uiModel.add(new DynamicUiProperty<Boolean>(Boolean.class, PUBLIC_KEY_MODULUS_ONLY_ALLOW_ODD, isPublicKeyModulusOnlyAllowOdd()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
         uiModel.add(new DynamicUiProperty<Boolean>(Boolean.class, PUBLIC_KEY_MODULUS_DONT_ALLOW_POWER_OF_PRIME, isPublicKeyModulusDontAllowPowerOfPrime()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
         uiModel.add(new DynamicUiProperty<Boolean>(Boolean.class, PUBLIC_KEY_MODULUS_DONT_ALLOW_ROCA_WEAK_KEYS, isPublicKeyModulusDontAllowRocaWeakKeys()) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public boolean isDisabled() { return isPropertyDisabled(); }
+        });
+        uiModel.add(new DynamicUiProperty<Boolean>(Boolean.class, PUBLIC_KEY_MODULUS_DONT_ALLOW_CLOSE_PRIMES, isPublicKeyModulusDontAllowClosePrimes()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
         uiModel.add(new DynamicUiProperty<Integer>(Integer.class, PUBLIC_KEY_MODULUS_MIN_FACTOR, getPublicKeyModulusMinFactor()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
         uiModel.add(new DynamicUiProperty<BigInteger>(BigInteger.class, PUBLIC_KEY_MODULUS_MIN, getPublicKeyModulusMin()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
         uiModel.add(new DynamicUiProperty<BigInteger>(BigInteger.class, PUBLIC_KEY_MODULUS_MAX, getPublicKeyModulusMax()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
@@ -332,6 +420,7 @@ public class RsaKeyValidator extends KeyValidatorBase {
 
         // Not strictly a requirement according to the Baseline Requirements, but there is no reason to allow ROCA weak keys
         setPublicKeyModulusDontAllowRocaWeakKeys(true);
+        setPublicKeyModulusDontAllowClosePrimes(true);
     }
 
     @SuppressWarnings("unchecked")
@@ -395,7 +484,11 @@ public class RsaKeyValidator extends KeyValidatorBase {
      * @param value the string value for PublicKeyExponentMin
      */
     public void setPublicKeyExponentMinAsString(String value) {
-        setPublicKeyExponentMin(new BigInteger(value));
+        if (StringUtils.isEmpty(value)) {
+            setPublicKeyExponentMin(null);
+        } else {
+            setPublicKeyExponentMin(new BigInteger(value));
+        }
     }
 
     public BigInteger getPublicKeyExponentMax() {
@@ -437,7 +530,11 @@ public class RsaKeyValidator extends KeyValidatorBase {
      * @param value the string value for PublicKeyExponentMax
      */
     public void setPublicKeyExponentMaxAsString(String value) {
-        setPublicKeyExponentMax(new BigInteger(value));
+        if (StringUtils.isEmpty(value)) {
+            setPublicKeyExponentMax(null);
+        } else {
+            setPublicKeyExponentMax(new BigInteger(value));
+        }
     }
 
     public boolean isPublicKeyModulusOnlyAllowOdd() {
@@ -463,6 +560,15 @@ public class RsaKeyValidator extends KeyValidatorBase {
 
     public void setPublicKeyModulusDontAllowRocaWeakKeys(boolean allowed) {
         data.put(PUBLIC_KEY_MODULUS_DONT_ALLOW_ROCA_WEAK_KEYS, allowed);
+    }
+
+    public boolean isPublicKeyModulusDontAllowClosePrimes() {
+        Boolean ret = (Boolean) data.get(PUBLIC_KEY_MODULUS_DONT_ALLOW_CLOSE_PRIMES);
+        return ret != null ? ret : false;
+    }
+
+    public void setPublicKeyModulusDontAllowClosePrimes(boolean allowed) {
+        data.put(PUBLIC_KEY_MODULUS_DONT_ALLOW_CLOSE_PRIMES, allowed);
     }
 
     public Integer getPublicKeyModulusMinFactor() {
@@ -524,7 +630,11 @@ public class RsaKeyValidator extends KeyValidatorBase {
      * @param value the string value for PublicKeyModulusMin
      */
     public void setPublicKeyModulusMinAsString(String value) {
-        setPublicKeyModulusMin(new BigInteger(value));
+        if(StringUtils.isEmpty(value)) {
+            setPublicKeyModulusMin(null);
+        } else {
+            setPublicKeyModulusMin(new BigInteger(value));
+        }
     }
 
     public BigInteger getPublicKeyModulusMax() {
@@ -566,7 +676,11 @@ public class RsaKeyValidator extends KeyValidatorBase {
      * @param value the string value for PublicKeyModulusMax
      */
     public void setPublicKeyModulusMaxAsString(String value) {
-        setPublicKeyModulusMax(new BigInteger(value));
+        if(StringUtils.isEmpty(value)) {
+            setPublicKeyModulusMax(null);
+        } else {
+            setPublicKeyModulusMax(new BigInteger(value));
+        }
     }
 
     @Override
@@ -657,6 +771,13 @@ public class RsaKeyValidator extends KeyValidatorBase {
                 log.trace("isPublicKeyModulusDontAllowRocaWeakKeys passed");
             }
         }
+        if (isPublicKeyModulusDontAllowClosePrimes()) {
+            if (testClosePrimes(publicKeyModulus)) {
+                messages.add("Invalid: RSA public key modulus from close primes detected.");
+            } else {
+                log.trace("isPublicKeyModulusDontAllowClosePrimes passed");
+            }
+        }
         if (null != getPublicKeyModulusMinFactor()) {
             if (hasSmallerFactorThan(publicKeyModulus, getPublicKeyModulusMinFactor() + 1)) {
                 messages.add("Invalid: RSA public key modulus smallest factor is less than " + getPublicKeyModulusMinFactor());
@@ -740,5 +861,10 @@ public class RsaKeyValidator extends KeyValidatorBase {
     @Override
     protected Class<? extends Profile> getImplementationClass() {
         return RsaKeyValidator.class;
+    }
+
+    @Override
+    public boolean isValidatorAlwaysApplicable() {
+        return false;
     }
 }

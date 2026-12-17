@@ -15,14 +15,28 @@ package org.ejbca.core.protocol.ws.objects;
 
 import java.io.IOException;
 
+import jakarta.xml.bind.annotation.XmlAccessType;
+import jakarta.xml.bind.annotation.XmlAccessorType;
+import jakarta.xml.bind.annotation.XmlType;
+
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.ejbca.core.model.token.TokenConstants;
 
 /**
  * Deprecated class, kept for web service compatibility. It was used for Hard Tokens, which is a removed feature.
  * @deprecated Since EJBCA 7.1.0
- * @version $Id$
  */
+@XmlAccessorType(XmlAccessType.FIELD)
+@XmlType(name = "tokenCertificateRequestWS", propOrder = {
+    "cAName",
+    "certificateProfileName",
+    "keyalg",
+    "keyspec",
+    "pkcs10Data",
+    "tokenType",
+    "type",
+    "validityIdDays"
+})
 @Deprecated
 public class TokenCertificateRequestWS {
     	

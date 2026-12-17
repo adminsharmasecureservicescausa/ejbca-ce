@@ -14,15 +14,17 @@
 package org.cesecore.util;
 
 import java.text.ParseException;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.TimeZone;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.time.DateUtils;
-import org.apache.commons.lang.time.FastDateFormat;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.time.DateUtils;
+import org.apache.commons.lang3.time.FastDateFormat;
 import org.apache.log4j.Logger;
 
 /**
@@ -55,6 +57,8 @@ public class ValidityDate {
     private static final String ISO_TIME_REGEX = "\\d{4,}-(0\\d|10|11|12)-[0123]\\d( \\d\\d:\\d\\d(:\\d\\d)?)?([+-]\\d\\d:\\d\\d)?"; // example: 2019-12-31 or 2019-12-31 23:59:59+00:00
     public static final String VALIDITY_TIME_REGEX = "^(" + RELATIVE_TIME_REGEX + "|" + ISO_TIME_REGEX + ")$";
     private static final Pattern VALIDITY_TIME_PATTERN = Pattern.compile(VALIDITY_TIME_REGEX);
+
+	private static final Pattern TIMEZONE_PATTERN = Pattern.compile("[+-]\\d{2}:\\d{2}$");
 	
     // Can't be instantiated
     private ValidityDate() {
@@ -133,65 +137,31 @@ public class ValidityDate {
 	public static String getISO8601FromImpliedUTC(final String dateString, final TimeZone timeZone) throws ParseException {
 		return formatAsISO8601(parseAsUTC(dateString), timeZone);
 	}
-	
-	/**
-	 * Encoding of the validity for a CA or certificate profile. Either delta time or end date.
-	 * @param validity *y *mo *d or absolute date in the form "yyyy-MM-dd HH:mm:ssZZ"
-	 * @return delta time in days if h*m*d*; milliseconds since epoch if valid absolute date; -1 if neither
-	 * @throws IllegalArgumentException if the argument is null
-	 */
-	@Deprecated
-	public static long encodeBeforeVersion661(final String validity) {
-		long result = -1;
-        try {
-            // parse ISO8601 time stamp, i.e 'yyyy-MM-dd HH:mm:ssZZ'.
-            result = parseAsIso8601(validity).getTime();
-        } catch (ParseException e) {
-            try {
-                // parse SimpleTime string with format '*y *mo *d ...'.
-                final long days = SimpleTime.getDaysFormat().parseMillis(validity) / (1000 * 60 * 60 *24);
-                if (days > 0) {
-                    if (isDeltaTimeBeforeVersion661(days)) {
-                        result = days;
-                    } else {
-                        result = Integer.MAX_VALUE-1;
-                        log.info(validity + " is relative time format, but too far in the future. Limiting to " + result + " days.");
-                    }
-                }
-            } catch(NumberFormatException nfe) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Cannot decode '" + validity + "' as ISO8601 date or relative time format ('3y 6mo 10d').");
-                }
-            }
-        }
-		return result;
-	}
 
 	/**
-	 * Decodes encoded value to string in the form "yyyy-MM-dd HH:mm:ssZZ" or "1234d" (relative days).
-	 * @param lEncoded If this is below Integer.MAX_VALUE it is interpreted as a number of days to firstDate, otherwise an unix timestamp.
+	 * Extracts the timezone offset from an date string ending with Z (for UTC) or +/-HH:MM (for timzone offsets.
+	 * These formats are used by ISO-8601 and RFC-3339.
+	 * <p>
+	 * Note that +/-01 syntax (without colon/minutes) is NOT supported, since it would be ambiguous with dates, for
+	 * example in 2026-01-01.
+	 *
+	 * @param dateString the date string to extract the timezone from
+	 * @param defaultTimeZone returned if the timezone is not specified in the date string
 	 */
-	@Deprecated
-	public static String getStringBeforeVersion661(final long lEncoded) {
-		if (isDeltaTimeBeforeVersion661(lEncoded)) {
-			return SimpleTime.toString(lEncoded * 24 * 60 * 60 * 1000, SimpleTime.TYPE_DAYS);
+	public static TimeZone extractTimeZone(final String dateString, final TimeZone defaultTimeZone) {
+		if (dateString.endsWith("Z")) {
+			return TIMEZONE_UTC;
+		} else {
+			final Matcher matcher = TIMEZONE_PATTERN.matcher(dateString);
+			if (!matcher.find()) {
+				return defaultTimeZone;
+			}
+			final String timezoneOffsetString = matcher.group();
+			final ZoneOffset zoneOffset = ZoneOffset.of(timezoneOffsetString);
+			return TimeZone.getTimeZone(zoneOffset);
 		}
-		return formatAsISO8601ServerTZ(lEncoded, TIMEZONE_SERVER);		
 	}
-	
-	/**
-	 * Decodes encoded value to Date.
-	 * @param lEncoded encoded value. If this is below Integer.MAX_VALUE it is interpreted as a number of days to firstDate, otherwise an unix timestamp.
-	 * @param firstDate date to be used if encoded value is a delta time. Can never be null.
-	 */
-	@Deprecated
-	public static Date getDateBeforeVersion661(final long lEncoded, final Date firstDate) {
-		if (isDeltaTimeBeforeVersion661(lEncoded) ) {
-			return new Date(firstDate.getTime() + (lEncoded * 24 * 60 * 60 * 1000) - 1000);
-		}
-		return new Date(lEncoded);
-	}
-    
+
 	/**
      * Decodes encoded value to Date.
      * <p>
@@ -217,7 +187,7 @@ public class ValidityDate {
 	public static Date getDate(final String encodedValidity, final Date firstDate, final boolean notAfterIsInclusive) {
 	    try {
 	        // We think this is the most common, so try this first, it's fail-fast
-	        final long millis = SimpleTime.parseMillies(encodedValidity);
+	        final long millis = SimpleTime.parseMillis(encodedValidity);
 	        final long endSecond = notAfterIsInclusive ? NOT_AFTER_INCLUSIVE_OFFSET: 0;
 	        final Date endDate = new Date(firstDate.getTime() + millis - endSecond);
 	        return endDate;
@@ -233,43 +203,7 @@ public class ValidityDate {
 	        }
 	    }
 	}
-
-	/** If below the integer capacity we have stored a relative date in days, otherwise it is an absolute time in milliseconds. */
-	@Deprecated
-	public static boolean isDeltaTimeBeforeVersion661(final long lEncoded) {
-		return lEncoded < Integer.MAX_VALUE;	// This could probably be <= instead??
-	}
-	
-	/**
-	 * Parse a date as either "yyyy-MM-dd HH:mm:ssZZ" or a relative hex encoded UNIX time stamp (in seconds).
-	 * Use for parsing of the build time property "ca.toolateexpiredate" in ejbca.properties.
-	 * @return the date or the largest possible Date if unable to parse the argument.
-	 */
-	public static Date parseCaLatestValidDateTime(final String sDate) {
-		Date tooLateExpireDate = null;
-        if (sDate.length()>0) {
-        	//First, try to parse the date in ISO8601 date time format.
-    		try {
-    			return parseAsIso8601(sDate);
-    		} catch (ParseException e) {
-        		log.debug("tooLateExpireDate could not be parsed as an ISO8601 date: " + e.getMessage());
-    		}
-    		// Second, try to parse it as a hexadecimal value (without markers of any kind.. just a raw value).
-        	try {
-        		tooLateExpireDate = new Date(Long.parseLong(sDate, 16)*1000);
-        	} catch (NumberFormatException e) {
-        		log.debug("tooLateExpireDate could not be parsed as a hex value: " + e.getMessage());
-        	}
-        }
-        if (tooLateExpireDate == null) {
-        	log.debug("Using default value for ca.toolateexpiredate.");
-            tooLateExpireDate = new Date(Long.MAX_VALUE);
-        } else if (log.isDebugEnabled()) {
-        	log.debug("tooLateExpireData is set to: "+tooLateExpireDate);
-        }
-        return tooLateExpireDate;
-	} 
-	
+		
 	/**
 	 * Rolls the given date one day forward or backward, until a date with a day not included in the restrictions (list of weekdays) is reached.
 	 * @param date the date to change.
@@ -322,7 +256,27 @@ public class ValidityDate {
 	public static boolean isAbsoluteTimeOrDaysHoursMinutes(final String dateString) {
 	    return VALIDITY_TIME_PATTERN.matcher(dateString).matches();
 	}
-	
+
+	/**
+	 * Check if the validity date is a relative date string of days:hours:minutes format
+	 * @param dateString	a date string
+	 */
+	public static boolean isRelativeTime(final String dateString) {
+		return dateString.matches(RELATIVE_TIME_REGEX);
+	}
+
+	/**
+	 * Check if the relative date in day:hours:minutes format is valid. Mainly checking
+	 * hours and minutes columns.
+	 * @param dateString	a date string in relative format
+	 * @return
+	 */
+	public static boolean isValidRelativeTime(final String dateString) {
+		final String[] endTimeArray = dateString.split(":");
+
+		return Long.parseLong(endTimeArray[1]) <= 23 && Long.parseLong(endTimeArray[2]) <= 59;
+	}
+
 	/**
 	 * Parse date from relative time format of days:hours:minutes. Follows same convention as getDate(String, Date, boolean).
 	 * 

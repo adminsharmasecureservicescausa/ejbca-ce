@@ -25,10 +25,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 
 import org.cesecore.authorization.user.AccessMatchType;
-import org.cesecore.authorization.user.AccessUserAspectData;
-import org.cesecore.roles.RoleData;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.roles.RoleInformation;
-import org.cesecore.util.Base64;
 import org.cesecore.util.LookAheadObjectInputStream;
 import org.cesecore.util.ProfileID;
 import org.cesecore.util.ui.DynamicUiProperty;
@@ -38,13 +36,14 @@ import org.cesecore.util.ui.MultiLineString;
 import org.cesecore.util.ui.RadioButton;
 import org.cesecore.util.ui.UrlString;
 
+import com.keyfactor.util.Base64;
+
 /**
  * This class represents an approval step, to sum of which is a collective series of events, in serial order, which must occur for an approval
  * to pass. Once the final step passes, the approval automatically passes.
  *
  * Steps are stored in the ApprovalProfile without order, but instead track their own order in the form of a doubly linked list.
  */
-@SuppressWarnings("deprecation")
 public class ApprovalStep implements Serializable {
 
     private static final long serialVersionUID = 1L;
@@ -89,7 +88,7 @@ public class ApprovalStep implements Serializable {
             ois.setEnabledMaxObjects(false);
             ois.setAcceptedClasses(Arrays.asList(ApprovalStep.class, ApprovalPartition.class, LinkedHashMap.class, HashMap.class,
                     DynamicUiProperty.class, DynamicUiPropertyCallback.class, Enum.class, ArrayList.class, DynamicUiPropertyValidator.class,
-                    RoleInformation.class, HashSet.class, AccessUserAspectData.class, AccessMatchType.class, RoleData.class, RadioButton.class, MultiLineString.class, 
+                    RoleInformation.class, HashSet.class, AccessMatchType.class, RoleDataDto.class, RadioButton.class, MultiLineString.class,
                     UrlString.class));
             ois.setEnabledInterfaceImplementations(true, "org.cesecore.util.ui");
             final ApprovalStep step = (ApprovalStep) ois.readObject();

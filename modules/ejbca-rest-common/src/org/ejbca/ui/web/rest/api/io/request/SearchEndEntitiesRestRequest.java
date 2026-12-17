@@ -12,16 +12,19 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.io.request;
 
-import io.swagger.annotations.ApiModelProperty;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.cesecore.util.ValidityDate;
 import org.ejbca.core.model.era.RaEndEntitySearchRequest;
 import org.ejbca.ui.web.rest.api.exception.RestException;
 import org.ejbca.ui.web.rest.api.validator.ValidSearchEndEntityCriteriaRestRequestList;
 import org.ejbca.ui.web.rest.api.validator.ValidSearchEndEntityMaxNumberOfResults;
 
-import javax.validation.Valid;
-import javax.ws.rs.core.Response;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
+
+import jakarta.validation.Valid;
+import jakarta.ws.rs.core.Response;
 import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Date;
@@ -37,11 +40,17 @@ import java.util.List;
  * @see org.ejbca.ui.web.rest.api.validator.ValidSearchEndEntityMaxNumberOfResults
  *
  */
+@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class) 
 public class SearchEndEntitiesRestRequest {
 
+    @Schema(description = "Maximum number of results", example = "10")
     @ValidSearchEndEntityMaxNumberOfResults
     private Integer maxNumberOfResults;
-    @ApiModelProperty(value = "A List of search criteria." )
+
+    @Schema(description = "Current page number", example = "0")
+    private int currentPage;
+
+    @Schema(description = "A List of search criteria." )
     @ValidSearchEndEntityCriteriaRestRequestList
     @Valid
     private List<SearchEndEntityCriteriaRestRequest> criteria = new ArrayList<>();
@@ -52,6 +61,14 @@ public class SearchEndEntitiesRestRequest {
 
     public void setMaxNumberOfResults(Integer maxNumberOfResults) {
         this.maxNumberOfResults = maxNumberOfResults;
+    }
+
+    public int getCurrentPage() {
+        return currentPage;
+    }
+
+    public void setCurrentPage(int currentPage) {
+        this.currentPage = currentPage;
     }
 
     public List<SearchEndEntityCriteriaRestRequest> getCriteria() {
@@ -74,12 +91,18 @@ public class SearchEndEntitiesRestRequest {
     public static class SearchEndEntitiesRestRequestBuilder {
         private Integer maxNumberOfResults;
         private List<SearchEndEntityCriteriaRestRequest> criteria;
+        private int currentPage;
 
         private SearchEndEntitiesRestRequestBuilder() {
         }
 
         public SearchEndEntitiesRestRequestBuilder maxNumberOfResults(final Integer maxNumberOfResults) {
             this.maxNumberOfResults = maxNumberOfResults;
+            return this;
+        }
+
+        public SearchEndEntitiesRestRequestBuilder currentPage(final Integer currentPage) {
+            this.currentPage = currentPage;
             return this;
         }
 
@@ -92,6 +115,7 @@ public class SearchEndEntitiesRestRequest {
             final SearchEndEntitiesRestRequest searchEndEntitiesRestRequest = new SearchEndEntitiesRestRequest();
             searchEndEntitiesRestRequest.setMaxNumberOfResults(maxNumberOfResults);
             searchEndEntitiesRestRequest.setCriteria(criteria);
+            searchEndEntitiesRestRequest.setCurrentPage(currentPage);
             return searchEndEntitiesRestRequest;
         }
     }
@@ -112,6 +136,7 @@ public class SearchEndEntitiesRestRequest {
                 throw new RestException(Response.Status.BAD_REQUEST.getStatusCode(), "Malformed request.");
             }
             final RaEndEntitySearchRequest raEndEntitySearchRequest = new RaEndEntitySearchRequest();
+            raEndEntitySearchRequest.setPageNumber(Math.max(0, searchEndEntitiesRestRequest.getCurrentPage()));
             raEndEntitySearchRequest.setMaxResults(searchEndEntitiesRestRequest.getMaxNumberOfResults());
             raEndEntitySearchRequest.setEepIds(new ArrayList<Integer>());
             raEndEntitySearchRequest.setCpIds(new ArrayList<Integer>());
@@ -136,6 +161,18 @@ public class SearchEndEntitiesRestRequest {
 	                    raEndEntitySearchRequest.setUsernameSearchString(criteriaValue);
 	                    break;
 	                }
+	                case USERNAME: {
+                        raEndEntitySearchRequest.setUsernameSearchExact(criteriaOperation == SearchEndEntityCriteriaRestRequest.CriteriaOperation.EQUAL ||
+                                                            criteriaOperation == SearchEndEntityCriteriaRestRequest.CriteriaOperation.EQUAL_CASE_SENSITIVE);
+                        raEndEntitySearchRequest.setUsernameSearchString(criteriaValue);
+                        break;
+                    }
+                    case SUBJECT_DN: {
+                        raEndEntitySearchRequest.setSubjectDnSearchExact(criteriaOperation == SearchEndEntityCriteriaRestRequest.CriteriaOperation.EQUAL ||
+                                                criteriaOperation == SearchEndEntityCriteriaRestRequest.CriteriaOperation.EQUAL_CASE_SENSITIVE);
+                        raEndEntitySearchRequest.setSubjectDnSearchString(criteriaValue);
+                        break;
+                    }
                     case END_ENTITY_PROFILE: {
                     	raEndEntitySearchRequest.getEepIds().add(searchEndEntityCriteriaRestRequest.getIdentifier());
                         break;
@@ -149,7 +186,7 @@ public class SearchEndEntitiesRestRequest {
                         break;
                     }
                     case STATUS: {
-                        final SearchEndEntityCriteriaRestRequest.EndEntityStatus endEntityStatus = SearchEndEntityCriteriaRestRequest.EndEntityStatus.resolveEndEntityStatusByName(criteriaValue);
+                        final EndEntityStatus endEntityStatus = EndEntityStatus.resolveEndEntityStatusByName(criteriaValue);
                         if(endEntityStatus == null) {
                             throw new RestException(Response.Status.BAD_REQUEST.getStatusCode(), "Malformed request.");
                         }

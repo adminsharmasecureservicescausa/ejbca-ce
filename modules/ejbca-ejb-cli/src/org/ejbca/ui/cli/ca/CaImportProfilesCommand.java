@@ -22,9 +22,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionRemote;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
@@ -32,13 +33,10 @@ import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfileExistsException;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionRemote;
 import org.cesecore.certificates.endentity.EndEntityConstants;
-import org.cesecore.util.CryptoProviderTools;
 import org.cesecore.util.EjbRemoteHelper;
-import org.cesecore.util.FileTools;
 import org.cesecore.util.SecureXMLDecoder;
 import org.ejbca.core.ejb.ca.publisher.PublisherSessionRemote;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.ca.publisher.BasePublisher;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileExistsException;
@@ -48,6 +46,9 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
+
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.FileTools;
 
 /**
  * Import profiles from XML-files to the database.
@@ -80,11 +81,8 @@ public class CaImportProfilesCommand extends BaseCaAdminCommand {
 
     @Override
     public CommandResult execute(ParameterContainer parameters) {
+        // Error for inputDir == null is handled in ParameterHandler.
         final String inputDir = parameters.get(DIRECTORY_KEY);
-        if(inputDir == null) {
-            getLogger().error("Directory parameter is mandatory.");
-            return CommandResult.CLI_FAILURE;
-        }
         final String caName = parameters.get(CA_NAME_KEY);
         Integer caId = null;
         if (caName != null) {
@@ -201,7 +199,7 @@ public class CaImportProfilesCommand extends BaseCaAdminCommand {
                                     final List<Integer> availableCAs = new ArrayList<>();
                                     for (int currentCaId : cas) {
                                         // The constant ALLCAS will not be searched for among available CAs
-                                        if (currentCaId != SecConst.ALLCAS) {
+                                        if (currentCaId != CAConstants.ALLCAS) {
                                             if (!getCaSession().existsCa(currentCaId)) {
                                                 getLogger().warn("CA with id " + currentCaId + " was not found and will not be used in end entity profile '" + profileInfo.getProfileName() + "'.");
                                                 if (defaultCA == currentCaId) {
@@ -211,13 +209,13 @@ public class CaImportProfilesCommand extends BaseCaAdminCommand {
                                                 availableCAs.add(currentCaId);
                                             }
                                         } else {
-                                            availableCAs.add(SecConst.ALLCAS);
+                                            availableCAs.add(CAConstants.ALLCAS);
                                         }
                                     }
                                     if (availableCAs.isEmpty()) {
                                         if (caId == null) {
                                             getLogger().error("No CAs left in end entity profile '" + profileInfo.getProfileName() + "' and no CA specified on command line. Using ALLCAs.");
-                                            availableCAs.add(SecConst.ALLCAS);
+                                            availableCAs.add(CAConstants.ALLCAS);
                                         } else {
                                             availableCAs.add(caId);
                                             getLogger().warn("No CAs left in end entity profile '" + profileInfo.getProfileName() + "'. Using CA supplied on command line with id '" + caId + "'.");

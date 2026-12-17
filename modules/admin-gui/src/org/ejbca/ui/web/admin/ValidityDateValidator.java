@@ -15,25 +15,27 @@ package org.ejbca.ui.web.admin;
 
 import java.text.ParseException;
 
-import javax.faces.application.FacesMessage;
-import javax.faces.component.UIComponent;
-import javax.faces.context.FacesContext;
-import javax.faces.validator.Validator;
-import javax.faces.validator.ValidatorException;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.component.UIComponent;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.validator.FacesValidator;
+import jakarta.faces.validator.Validator;
+import jakarta.faces.validator.ValidatorException;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.util.SimpleTime;
-import org.cesecore.util.StringTools;
 import org.cesecore.util.TimeUnitFormat;
 import org.cesecore.util.ValidityDate;
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
 
+import com.keyfactor.util.StringTools;
+
 /** JSF validator to check that the input does not contain any invalid characters and is a valid time unit format (i.e. '3y 6mo -10d 6h 30m 30s') 
  *  or a validity end date (ISO8601 format, i.e. 'yyyy-MM-dd HH:mm:ssZZ', 'yyyy-MM-dd HH:mmZZ' or 'yyyy-MM-ddZZ' with optional '+00:00' appended). 
  * 
- * @version $Id$
  */
+@FacesValidator("validityDateValidator")
 public class ValidityDateValidator implements Validator<Object> {
 
     private static final Logger log = Logger.getLogger(ValidityDateValidator.class);
@@ -54,6 +56,10 @@ public class ValidityDateValidator implements Validator<Object> {
         if (null != component.getAttributes().get("allowNull")) {
             allowNull = Boolean.parseBoolean((String) component.getAttributes().get("allowNull")); 
         }
+        boolean disallowRelativeDates = false;
+        if (null != component.getAttributes().get("disallowRelativeDates")) {
+            disallowRelativeDates = Boolean.parseBoolean((String) component.getAttributes().get("disallowRelativeDates"));
+        }
         boolean failed = true;
         if (allowNull && StringUtils.isEmpty(value)) {
             failed = false;
@@ -66,7 +72,7 @@ public class ValidityDateValidator implements Validator<Object> {
                 } catch (ParseException e) {
                     // NOOP
                 }
-                if (failed) {
+                if (failed && !disallowRelativeDates) {
                     // Parse time unit format.
                     try {
                         final long millis = format.parseMillis(value);

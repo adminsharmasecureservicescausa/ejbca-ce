@@ -13,21 +13,23 @@
  
 package org.ejbca.core.model.ca.publisher;
 
-import java.io.UnsupportedEncodingException;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.CRLException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509CRL;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Optional;
 import java.util.StringTokenizer;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x500.RDN;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -38,15 +40,17 @@ import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.certificates.util.DNFieldExtractor;
 import org.cesecore.oscp.OcspResponseData;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.ExternalScriptsAllowlist;
-import org.cesecore.util.StringTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.util.LdapNameStyle;
 import org.ejbca.util.LdapTools;
 import org.ejbca.util.TCPTool;
 
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
 import com.novell.ldap.LDAPAttribute;
 import com.novell.ldap.LDAPAttributeSet;
 import com.novell.ldap.LDAPConnection;
@@ -207,16 +211,16 @@ public class LdapPublisher extends BasePublisher {
     			}
     			dn = constructLDAPDN(certdn, userDN);
     			if (log.isDebugEnabled()) {
-    				log.debug("LDAP DN for user " +username +" is '" + dn+"'");
+    				log.debug("LDAP DN for user " +username +" is '" + LogRedactionUtils.getSubjectDnLogSafe(dn) +"'");
     			}
     		} catch (Exception e) {
     			String msg = intres.getLocalizedMessage("publisher.errorldapdecode", "certificate");
-    			log.error(msg, e);            
+    			log.error(msg, LogRedactionUtils.getRedactedException(e));
     			throw new PublisherException(msg);            
     		}
 
     		// Extract the users email from the cert.
-    		String email = CertTools.getEMailAddress(incert);
+    		String email = DnComponents.getEMailAddress(incert);
 
     		// Check if the entry is already present, we will update it with the new certificate.
     		// To work well with the LdapSearchPublisher we need to pass the full certificate DN to the 
@@ -250,23 +254,23 @@ public class LdapPublisher extends BasePublisher {
     					if (getAddMultipleCertificates()) {
     						modSet.add(new LDAPModification(LDAPModification.ADD, certAttr));                        
     						if (log.isDebugEnabled()) {
-    							log.debug("Appended new certificate in user entry; " + username+": "+oldDn);
+    							log.debug("Appended new certificate in user entry; " + username + ": " + LogRedactionUtils.getSubjectDnLogSafe(oldDn));
     						}
     					} else {
     						modSet.add(new LDAPModification(LDAPModification.REPLACE, certAttr));                                            
     						if (log.isDebugEnabled()) {
-    							log.debug("Replaced certificate in user entry; " + username+": "+oldDn);
+    							log.debug("Replaced certificate in user entry; " + username + ": " + LogRedactionUtils.getSubjectDnLogSafe(oldDn));
     						}
     					}
     				} else {
     					attributeSet.add(certAttr);
     					if (log.isDebugEnabled()) {
-    						log.debug("Added new certificate to user entry; " + username+": "+dn);
+    						log.debug("Added new certificate to user entry; " + username + ": " + LogRedactionUtils.getSubjectDnLogSafe(dn));
     					}
     				}
     			} catch (CertificateEncodingException e) {
     				String msg = intres.getLocalizedMessage("publisher.errorldapencodestore", "certificate");
-    				log.error(msg, e);
+    				log.error(msg, LogRedactionUtils.getRedactedException(e));
     				throw new PublisherException(msg);                
     			}
     		} else if (type == CertificateConstants.CERTTYPE_SUBCA ||
@@ -299,7 +303,7 @@ public class LdapPublisher extends BasePublisher {
     				}
     			} catch (CertificateEncodingException e) {
     				String msg = intres.getLocalizedMessage("publisher.errorldapencodestore", "certificate");
-    				log.error(msg, e);
+    				log.error(msg, LogRedactionUtils.getRedactedException(e));
     				throw new PublisherException(msg);            
     			}
     		} else {
@@ -316,8 +320,7 @@ public class LdapPublisher extends BasePublisher {
     			connectionFailed = false;
     			String currentServer = servers.next();
     			try {
-    				TCPTool.probeConnectionLDAP(currentServer, Integer.parseInt(getPort()), getConnectionTimeOut());	// Avoid waiting for halfdead-servers
-    				lc.connect(currentServer, Integer.parseInt(getPort()));
+					probeAndConnectLdapServer(currentServer, lc);
     				// Execute a STARTTLS handshake if it was requested.
     				if (getConnectionSecurity() == ConnectionSecurity.STARTTLS) {
                         if (log.isDebugEnabled()) {
@@ -326,41 +329,41 @@ public class LdapPublisher extends BasePublisher {
     				    lc.startTLS();
     				}
     				// authenticate to the server
-    				lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes("UTF8"), ldapBindConstraints);            
+                    lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes(StandardCharsets.UTF_8), ldapBindConstraints);
     				// Add or modify the entry
     				if (oldEntry != null && getModifyExistingUsers()) {
     					LDAPModification[] mods = new LDAPModification[modSet.size()]; 
     					mods = (LDAPModification[])modSet.toArray(mods);
     					String oldDn = oldEntry.getDN();
     					if (log.isDebugEnabled()) {
-    						log.debug("Writing modification to DN: "+oldDn);
+    						log.debug("Writing modification to DN: " + LogRedactionUtils.getSubjectDnLogSafe(oldDn));
     					}
     					lc.modify(oldDn, mods, ldapStoreConstraints);
-    					String msg = intres.getLocalizedMessage("publisher.ldapmodify", "CERT", oldDn);
-    					log.info(msg);  
+    					String msg = intres.getLocalizedMessage("publisher.ldapmodify", "CERT", LogRedactionUtils.getSubjectDnLogSafe(oldDn));
+    					log.info(msg);
     				} else {
     					if(this.getCreateNonExistingUsers()){     
     						if (oldEntry == null) {           
     							// Check if the intermediate parent node is present, and if it is not
     							// we can create it, of allowed to do so by the publisher configuration
     							if(getCreateIntermediateNodes()) {
-    								final String parentDN = CertTools.getParentDN(dn);
+    								final String parentDN = DnComponents.getParentDN(dn);
     								try {
     									lc.read(parentDN, ldapSearchConstraints);
     								} catch(LDAPException e) {
     									if(e.getResultCode() == LDAPException.NO_SUCH_OBJECT) {
     										this.createIntermediateNodes(lc, dn);
-    										String msg = intres.getLocalizedMessage("publisher.ldapaddedintermediate", "CERT", parentDN);
+    										String msg = intres.getLocalizedMessage("publisher.ldapaddedintermediate", "CERT", LogRedactionUtils.getSubjectDnLogSafe(parentDN));
     										log.info(msg);
     									}
     								}
     							}
     							newEntry = new LDAPEntry(dn, attributeSet);
     							if (log.isDebugEnabled()) {
-    								log.debug("Adding DN: "+dn);
+    								log.debug("Adding DN: " + LogRedactionUtils.getSubjectDnLogSafe(dn));
     							}
     							lc.add(newEntry, ldapStoreConstraints);
-    							String msg = intres.getLocalizedMessage("publisher.ldapadd", "CERT", dn);
+    							String msg = intres.getLocalizedMessage("publisher.ldapadd", "CERT", LogRedactionUtils.getSubjectDnLogSafe(dn));
     							log.info(msg);
     						}
     					}  
@@ -370,25 +373,23 @@ public class LdapPublisher extends BasePublisher {
     				// If multiple certificates are allowed per entity, and the certificate is already published, 
     				// an exception will be thrown. Catch this type of exception and just log an informational message.
     				if (e.getResultCode() == LDAPException.ATTRIBUTE_OR_VALUE_EXISTS) {
-                        final String msg = intres.getLocalizedMessage("publisher.certalreadyexists", CertTools.getFingerprintAsString(incert), dn, e.getMessage());
+                        final String msg = intres.getLocalizedMessage("publisher.certalreadyexists", CertTools.getFingerprintAsString(incert),
+																	  LogRedactionUtils.getSubjectDnLogSafe(dn), LogRedactionUtils.getRedactedMessage(e.getMessage()));
     				    log.info(msg);
     				} else if (servers.hasNext()) {
     					log.warn("Failed to publish to " + currentServer + ". Trying next in list.");
     				} else {
-    					String msg = intres.getLocalizedMessage("publisher.errorldapstore", "certificate", attribute, objectclass, dn, e.getMessage());
-    					log.error(msg, e);  
+    					String msg = intres.getLocalizedMessage("publisher.errorldapstore", "certificate", attribute, objectclass,
+																LogRedactionUtils.getSubjectDnLogSafe(dn), LogRedactionUtils.getRedactedMessage(e.getMessage()));
+    					log.error(msg, LogRedactionUtils.getRedactedException(e));
     					throw new PublisherException(msg);            
     				}
-    			} catch (UnsupportedEncodingException e) {
-    				String msg = intres.getLocalizedMessage("publisher.errorpassword", getLoginPassword());
-    				log.error(msg, e);
-    				throw new PublisherException(msg);            
     			} finally {
     				// disconnect with the server
     				try {
     					lc.disconnect(ldapDisconnectConstraints);
     				} catch (LDAPException e) {
-    					String msg = intres.getLocalizedMessage("publisher.errordisconnect", getLoginPassword());
+                        String msg = intres.getLocalizedMessage("publisher.errordisconnect");
     					log.error(msg, e);
     				}
     			}
@@ -429,11 +430,11 @@ public class LdapPublisher extends BasePublisher {
 					try {
 						lc.add(entry, ldapStoreConstraints);
 						if (log.isDebugEnabled()) {
-							log.debug("Created node " + dnFragment);
+							log.debug("Created node " + LogRedactionUtils.getSubjectDnLogSafe(dnFragment));
 						}
 					} catch(LDAPException e1) {
-						String msg = intres.getLocalizedMessage("publisher.ldapaddedintermediate", dnFragment);
-						log.error(msg, e1);
+						String msg = intres.getLocalizedMessage("publisher.ldapaddedintermediate", LogRedactionUtils.getSubjectDnLogSafe(dnFragment));
+						log.error(msg, LogRedactionUtils.getRedactedException(e1));
 						throw new PublisherException(msg);            
 					}
 				}
@@ -480,7 +481,7 @@ public class LdapPublisher extends BasePublisher {
 		try {
 			// Extract the users DN from the crl. Use the least number of encodings...
 			final X509CRL crl = CertTools.getCRLfromByteArray(incrl);
-			crldn = CertTools.stringToBCDNString(crl.getIssuerDN().toString());
+			crldn = DnComponents.stringToBCDNString(crl.getIssuerX500Principal().toString());
 			// Is it a delta CRL?
 			if (crl.getExtensionValue(Extension.deltaCRLIndicator.getId()) != null) {
 				isDeltaCRL = true;
@@ -540,9 +541,7 @@ public class LdapPublisher extends BasePublisher {
 			connectionFailed = false;
 			String currentServer = servers.next();
 			try {
-				TCPTool.probeConnectionLDAP(currentServer, Integer.parseInt(getPort()), getConnectionTimeOut());	// Avoid waiting for halfdead-servers
-				// connect to the server
-				lc.connect(currentServer, Integer.parseInt(getPort()));
+				probeAndConnectLdapServer(currentServer, lc);
 				// Execute a STARTTLS handshake if it was requested.
 				if (getConnectionSecurity() == ConnectionSecurity.STARTTLS) {
                     if (log.isDebugEnabled()) {
@@ -551,33 +550,30 @@ public class LdapPublisher extends BasePublisher {
 					lc.startTLS();
 				}
 				// authenticate to the server
-				lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes("UTF8"), ldapBindConstraints);
+                lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes(StandardCharsets.UTF_8), ldapBindConstraints);
 				// Add or modify the entry
 				if (oldEntry != null) {
 					LDAPModification[] mods = new LDAPModification[modSet.size()]; 
 					mods = (LDAPModification[])modSet.toArray(mods);
 					lc.modify(dn, mods, ldapStoreConstraints);
-					String msg = intres.getLocalizedMessage("publisher.ldapmodify", "CRL", dn);
-					log.info(msg);  
+					String msg = intres.getLocalizedMessage("publisher.ldapmodify", "CRL", LogRedactionUtils.getSubjectDnLogSafe(dn));
+					log.info(msg);
 				} else {
 					lc.add(newEntry, ldapStoreConstraints);
-					String msg = intres.getLocalizedMessage("publisher.ldapadd", "CRL", dn);
-					log.info(msg);  
+					String msg = intres.getLocalizedMessage("publisher.ldapadd", "CRL", LogRedactionUtils.getSubjectDnLogSafe(dn));
+					log.info(msg);
 				}
 			} catch (LDAPException e) {
 				connectionFailed = true;
 				if (servers.hasNext()) {
 					log.warn("Failed to publish to " + currentServer + ". Trying next in list.");
 				} else {
-					String msg = intres.getLocalizedMessage("publisher.errorldapstore", "CRL", getCRLAttribute(), getCAObjectClass(), dn, e.getMessage());
-					log.error(msg, e);
+					String msg = intres.getLocalizedMessage("publisher.errorldapstore", "CRL", getCRLAttribute(), getCAObjectClass(),
+															LogRedactionUtils.getSubjectDnLogSafe(dn), LogRedactionUtils.getRedactedMessage(e.getMessage()));
+					log.error(msg, LogRedactionUtils.getRedactedException(e));
 					log.info("If you are trying to publish a CRL, and the LDAP server is complaining about a missing CA certificate attribute, you need first publish the CA certificates to the LDAP server.");
 					throw new PublisherException(msg);            
 				}
-			} catch (UnsupportedEncodingException e) {
-				String msg = intres.getLocalizedMessage("publisher.errorpassword", getLoginPassword());
-				log.error(msg, e);
-				throw new PublisherException(msg);            
 			} finally {
 				// disconnect with the server
 				try {
@@ -592,6 +588,101 @@ public class LdapPublisher extends BasePublisher {
 			log.trace("<storeCRL");
 		}
 		return true;
+	}
+
+	/**
+	 * Retrieves the LDAP attribute representing the user's certificate from the given LDAP entry.
+	 * The method first determines the attribute name associated with the user certificate,
+	 * then attempts to retrieve it from the specified LDAP entry. If the attribute is not found
+	 * by its base name, it tries using the full name of the attribute.
+	 *
+	 * @param oldEntry the existing LDAP entry from which the user certificate attribute is to be retrieved;
+	 *                 can be null. If null, the method will return null.
+	 * @return the LDAPAttribute representing the user's certificate if it exists in the given LDAP entry,
+	 *         otherwise null.
+	 */
+	LDAPAttribute getLdapAttributeUserCert(final LDAPEntry oldEntry) {
+		final LDAPAttribute attr = new LDAPAttribute(getUserCertAttribute());
+		if (oldEntry == null) {
+			return null;
+		}
+
+		final LDAPAttribute oldAttrByBaseName = oldEntry.getAttribute(attr.getBaseName());
+		final LDAPAttribute oldAttrByName = oldEntry.getAttribute(attr.getName());
+
+		return Optional.ofNullable(oldAttrByBaseName).orElse(oldAttrByName);
+	}
+
+	/*
+	 * The reason for this logic is that OpenLDAP and AD from Microsoft might have different implementations when
+	 * it comes to deleting certificates. One of them requires the base name (the part before ;) and the other one
+	 * requires the full name.
+	 */
+	boolean isDeleteUserCertAttribute(final LDAPEntry oldEntry, final LDAPAttribute attr) {
+		if (attr != null) {
+			final LDAPAttribute oldAttrByBaseName = oldEntry.getAttribute(attr.getBaseName());
+			final LDAPAttribute oldAttrByName = oldEntry.getAttribute(attr.getName());
+
+			// Don't try to remove the cert if it doesn't exist
+			if (oldAttrByBaseName != null || oldAttrByName != null) {
+				return true;
+			}
+		}
+		String msg = intres.getLocalizedMessage("publisher.inforevokenocert");
+		log.info(msg);
+		return false;
+	}
+
+	/**
+	 * @param certificate The certificate to encode
+	 * @return The byte array representation of a certificate or null if it cannot be encoded.
+	 */
+	private byte[] getEncoded(final Certificate certificate) {
+        try {
+            return certificate.getEncoded();
+        } catch (CertificateEncodingException e) {
+			// Exception should not happen!
+			String msg = "Unexpected certificate encoding issue. Cannot remove the certificate from LDAP.";
+			log.warn(msg);
+            return null;
+        }
+
+    }
+
+	/**
+	 * @return Returns if ldapAttribute contains one or more certificates.
+	 */
+	private boolean containsCertificates(final LDAPAttribute ldapAttribute) {
+		return ldapAttribute.getByteValueArray().length >= 1;
+	}
+
+	/**
+	 * @param ldapAttribute The LDAPAttribute to iterate
+	 * @param encodedCertificate The certificate to search for
+	 * @return If ldapAttribute contains the encoded certificate
+	 */
+	private boolean containsCertificate(final LDAPAttribute ldapAttribute, final byte[] encodedCertificate) {
+		for (final var array : ldapAttribute.getByteValueArray()) {
+			if (Arrays.equals(array, encodedCertificate)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * @param certificate The certificate to extract from
+	 * @return The Subject DN from a certificate
+	 * @throws PublisherException If the extraction fails
+	 */
+	private String getSubjectDN(final Certificate certificate) throws PublisherException {
+		try {
+			return CertTools.getSubjectDN(certificate);
+		} catch (Exception e) {
+			String msg = intres.getLocalizedMessage("publisher.errorldapdecode", "certificate");
+			log.error(msg, LogRedactionUtils.getRedactedException(e));
+			throw new PublisherException(msg);
+		}
 	}
 
 	/**
@@ -629,43 +720,47 @@ public class LdapPublisher extends BasePublisher {
 		int ldapVersion = LDAPConnection.LDAP_V3;
 		LDAPConnection lc = createLdapConnection();
 
-		final String dn;
-		final String certdn;
-		try {
-			// Extract the users DN from the cert.
-			certdn = CertTools.getSubjectDN(cert);
-			dn = constructLDAPDN(certdn, userDN);
-		} catch (Exception e) {
-			String msg = intres.getLocalizedMessage("publisher.errorldapdecode", "certificate");
-			log.error(msg, e);            
-			throw new PublisherException(msg);            
-		}
+		final String certdn = getSubjectDN(cert);
+		final String dn = constructLDAPDN(certdn, userDN);
 
 		// Extract the users email from the cert.
-		String email = CertTools.getEMailAddress(cert);
+		String email = DnComponents.getEMailAddress(cert);
 
 		// Check if the entry is already present, we will update it with the new certificate.
 		final LDAPEntry oldEntry;
 
 		ArrayList<LDAPModification> modSet = null;
 
+		boolean removedCertOrUser = false;
 		if (!CertTools.isCA(cert)) {
 			oldEntry = searchOldEntity(username, ldapVersion, lc, certdn, userDN, email);
 			if (log.isDebugEnabled()) {
 				log.debug("Removing end user certificate from first available server of " + getHostnames());
 			}
-			if (oldEntry != null) {          
+			if (oldEntry != null) {
 				if (removecert) {
-					// Don't try to remove the cert if there does not exist any
-					LDAPAttribute oldAttr = oldEntry.getAttribute(getUserCertAttribute());
-					if (oldAttr != null) {
+                    // Get the current set of certificates
+                    final LDAPAttribute oldAttr = getLdapAttributeUserCert(oldEntry);
+					if (isDeleteUserCertAttribute(oldEntry, oldAttr)) {
 						modSet = getModificationSet(oldEntry, certdn, null, false, true, null, cert);
-						LDAPAttribute attr = new LDAPAttribute(getUserCertAttribute());
-						modSet.add(new LDAPModification(LDAPModification.DELETE, attr));                    
-					} else {
-						String msg = intres.getLocalizedMessage("publisher.inforevokenocert");
-						log.info(msg);
-					}            		
+						final var encoded = getEncoded(cert);
+						if (encoded == null) {
+							return;
+						}
+						if (containsCertificate(oldAttr, encoded)) {
+							oldAttr.removeValue(encoded);
+							removedCertOrUser = true;
+							if (containsCertificates(oldAttr)) {
+								modSet.add(new LDAPModification(LDAPModification.REPLACE, oldAttr));
+								removeuser = false;
+							} else {
+								modSet.add(new LDAPModification(LDAPModification.DELETE, oldAttr));
+							}
+						} else if (containsCertificates(oldAttr)) {
+							log.debug("User " + username + " still have certificates in the LDAP user entry, so the user entry will not be removed.");
+							removeuser = false;
+						}
+					}
 				}
 			} else {
 				String msg = intres.getLocalizedMessage("publisher.errorrevokenoentry");
@@ -692,8 +787,7 @@ public class LdapPublisher extends BasePublisher {
 				log.debug("currentServer: "+currentServer);
 			}
 			try {
-				TCPTool.probeConnectionLDAP(currentServer, Integer.parseInt(getPort()), getConnectionTimeOut());	// Avoid waiting for halfdead-servers
-				lc.connect(currentServer, Integer.parseInt(getPort()));
+				probeAndConnectLdapServer(currentServer, lc);
 				// Execute a STARTTLS handshake if it was requested.
 				if (getConnectionSecurity() == ConnectionSecurity.STARTTLS) {
                     if (log.isDebugEnabled()) {
@@ -702,19 +796,22 @@ public class LdapPublisher extends BasePublisher {
 					lc.startTLS();
 				}
 				// authenticate to the server
-				lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes("UTF8"), ldapBindConstraints);            
+                lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes(StandardCharsets.UTF_8), ldapBindConstraints);
 				// Add or modify the entry
 				if (modSet != null && getModifyExistingUsers()) {
-					if (removecert) {
-						LDAPModification[] mods = new LDAPModification[modSet.size()]; 
+					if (removecert && removedCertOrUser) {
+						LDAPModification[] mods = new LDAPModification[modSet.size()];
 						mods = (LDAPModification[])modSet.toArray(mods);
-						lc.modify(oldEntry.getDN(), mods, ldapStoreConstraints);            		
+						lc.modify(oldEntry.getDN(), mods, ldapStoreConstraints);
 					}
 					if (removeuser) {
-						lc.delete(oldEntry.getDN(), ldapStoreConstraints);            		
+						lc.delete(oldEntry.getDN(), ldapStoreConstraints);
+						removedCertOrUser = true;
 					}
-					String msg = intres.getLocalizedMessage("publisher.ldapremove", dn);
-					log.info(msg);  
+					if (removedCertOrUser) {
+						String msg = intres.getLocalizedMessage("publisher.ldapremove", LogRedactionUtils.getSubjectDnLogSafe(dn));
+						log.info(msg);
+					}
 				} else {
 					if (log.isDebugEnabled()) {
 						if (modSet == null) {
@@ -730,14 +827,10 @@ public class LdapPublisher extends BasePublisher {
 				if (servers.hasNext()) {
 					log.warn("Failed to publish to " + currentServer + ". Trying next in list.");
 				} else {
-					String msg = intres.getLocalizedMessage("publisher.errorldapremove", dn);
-					log.error(msg, e);  
+					String msg = intres.getLocalizedMessage("publisher.errorldapremove", LogRedactionUtils.getSubjectDnLogSafe(dn));
+					log.error(msg, LogRedactionUtils.getRedactedException(e));
 					throw new PublisherException(msg);            
 				}
-			} catch (UnsupportedEncodingException e) {
-				String msg = intres.getLocalizedMessage("publisher.errorpassword", getLoginPassword());
-				log.error(msg, e);
-				throw new PublisherException(msg);            
 			} finally {
 				// disconnect with the server
 				try {
@@ -771,9 +864,7 @@ public class LdapPublisher extends BasePublisher {
 			}
 			final String ldapdn = constructLDAPDN(certDN, userDN);
 			try {
-				TCPTool.probeConnectionLDAP(currentServer, Integer.parseInt(getPort()), getConnectionTimeOut());	// Avoid waiting for halfdead-servers
-				// connect to the server
-				lc.connect(currentServer, Integer.parseInt(getPort()));
+				probeAndConnectLdapServer(currentServer, lc);
 				// Execute a STARTTLS handshake if it was requested.
 				if (getConnectionSecurity() == ConnectionSecurity.STARTTLS) {
                     if (log.isDebugEnabled()) {
@@ -782,37 +873,34 @@ public class LdapPublisher extends BasePublisher {
 					lc.startTLS();
 				}
 				// authenticate to the server
-				lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes("UTF8"), ldapBindConstraints);
+                lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes(StandardCharsets.UTF_8), ldapBindConstraints);
 				// try to read the old object
 				if (log.isDebugEnabled()) {
-					log.debug("Searching for old entry with DN '" + ldapdn+"'");
+					log.debug("Searching for old entry with DN '" + LogRedactionUtils.getSubjectDnLogSafe(ldapdn) +"'");
 				}
 				oldEntry = lc.read(ldapdn, ldapSearchConstraints);
 				if (log.isDebugEnabled()) {
 					if (oldEntry != null) {
-						log.debug("Found an old entry with DN '" + ldapdn+"'");
+						log.debug("Found an old entry with DN '" + LogRedactionUtils.getSubjectDnLogSafe(ldapdn) +"'");
 					} else {
-						log.debug("Did not find an old entry with DN '" + ldapdn+"'");
+						log.debug("Did not find an old entry with DN '" + LogRedactionUtils.getSubjectDnLogSafe(ldapdn) +"'");
 					}					
 				}
 			} catch (LDAPException e) {
 				if (e.getResultCode() == LDAPException.NO_SUCH_OBJECT) {
 					if (log.isDebugEnabled()) {
-						log.debug("No old entry exist for '" + ldapdn + "'.");
+						log.debug("No old entry exist for '" + LogRedactionUtils.getSubjectDnLogSafe(ldapdn) + "'.");
 					}
 				} else {
 					connectionFailed = true;
 					if (servers.hasNext()) {
 						log.warn("Failed to publish to " + currentServer + ". Trying next in list.");
 					} else {
-						String msg = intres.getLocalizedMessage("publisher.errorldapbind", e.getMessage());
-						log.error(msg, e);
+						String msg = intres.getLocalizedMessage("publisher.errorldapbind", LogRedactionUtils.getRedactedMessage(e.getMessage()));
+						log.error(msg, LogRedactionUtils.getRedactedException(e));
 						throw new PublisherException(msg);                                
 					}
 				}
-			} catch (UnsupportedEncodingException e) {
-				String msg = intres.getLocalizedMessage("publisher.errorpassword", getLoginPassword());
-				throw new PublisherException(msg);            
 			} finally {
 				// disconnect with the server
 				try {
@@ -840,9 +928,7 @@ public class LdapPublisher extends BasePublisher {
 			String currentServer = servers.next();
 			LDAPEntry entry = null;
 			try {
-				TCPTool.probeConnectionLDAP(currentServer, Integer.parseInt(getPort()), getConnectionTimeOut());	// Avoid waiting for halfdead-servers
-				// connect to the server
-				lc.connect(currentServer, Integer.parseInt(getPort()));
+				probeAndConnectLdapServer(currentServer, lc);
 				// Execute a STARTTLS handshake if it was requested.
 				if (getConnectionSecurity() == ConnectionSecurity.STARTTLS) {
                     if (log.isDebugEnabled()) {
@@ -851,7 +937,7 @@ public class LdapPublisher extends BasePublisher {
 					lc.startTLS();
 				}
 				// authenticate to the server
-				lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes("UTF8"), ldapBindConstraints);
+                lc.bind(ldapVersion, getLoginDN(), getLoginPassword().getBytes(StandardCharsets.UTF_8), ldapBindConstraints);
 				// try to read the base object
 				String baseDN = getBaseDN();
 				if (log.isDebugEnabled()) {
@@ -874,10 +960,6 @@ public class LdapPublisher extends BasePublisher {
 					log.error(msg, e);
 					throw new PublisherConnectionException(msg);                            
 				}
-			} catch (UnsupportedEncodingException e) {
-				String msg = intres.getLocalizedMessage("publisher.errorpassword", getLoginPassword());
-				log.error(msg, e);
-				throw new PublisherConnectionException(msg);            
 			} finally {
 				// disconnect with the server
 				try {
@@ -921,6 +1003,12 @@ public class LdapPublisher extends BasePublisher {
 
 		lc.setConstraints(ldapConnectionConstraints);
 		return lc;
+	}
+
+	protected void probeAndConnectLdapServer(final String currentServer, final LDAPConnection lc) throws LDAPException {
+		TCPTool.probeConnectionLDAP(currentServer, Integer.parseInt(getPort()), getConnectionTimeOut());	// Avoid waiting for halfdead-servers
+		// connect to the server
+		lc.connect(currentServer, Integer.parseInt(getPort()));
 	}
 
 	/**
@@ -1359,7 +1447,7 @@ public class LdapPublisher extends BasePublisher {
 	protected Collection<LDAPAttribute> getAttributesFromDN(String dn, String[] attributes) {
 		Collection<LDAPAttribute> attributeList= new LinkedList<LDAPAttribute>();
 		for (int i =0; i<attributes.length;i++){
-			String attribute = CertTools.getPartFromDN(dn, attributes[i]);
+			String attribute = DnComponents.getPartFromDN(dn, attributes[i]);
 			if (attribute != null) {
 				attributeList.add(new LDAPAttribute(attributes[i], attribute));
 			}
@@ -1381,14 +1469,14 @@ public class LdapPublisher extends BasePublisher {
 		boolean modifyExisting = getModifyExistingAttributes();
 		boolean addNonExisting = getAddNonExistingAttributes();
 		for (int i =0; i<attributes.length;i++){
-			String attribute = CertTools.getPartFromDN(dn, attributes[i]);
+			String attribute = DnComponents.getPartFromDN(dn, attributes[i]);
 			LDAPAttribute oldattribute = oldEntry.getAttribute(attributes[i]);
 			if (log.isDebugEnabled()) {
 				if (oldattribute!=null) {
-					log.debug("removeme, oldattribute="+oldattribute.toString());
+					log.debug("removeme, oldattributename=" + oldattribute.getName() + ", oldattribute="+LogRedactionUtils.getContentLogSafe(oldattribute.toString()));
 				}
 				if (dn!=null) {
-					log.debug("removeme, dn="+dn);
+					log.debug("removeme, dn=" + LogRedactionUtils.getSubjectDnLogSafe(dn));
 				}
 			}
 			if ( ((attribute != null) && (oldattribute == null) && addNonExisting) || ( ((attribute != null) && (oldattribute != null )) && modifyExisting) ) {
@@ -1416,7 +1504,8 @@ public class LdapPublisher extends BasePublisher {
 	protected LDAPAttributeSet getAttributeSet(Certificate cert, String objectclass, String dn, String email, boolean extra, boolean person,
 			String password, ExtendedInformation extendedinformation) {
 		if (log.isTraceEnabled()) {
-			log.trace(">getAttributeSet(dn="+dn+", email="+email+")");			
+			log.trace(">getAttributeSet(dn="+ LogRedactionUtils.getSubjectDnLogSafe(dn) +
+			        ", email=" + LogRedactionUtils.getContentLogSafe(email) + ")"); // email comes from SubjectDN and needs redaction
 		}
 		LDAPAttributeSet attributeSet = new LDAPAttributeSet();
 		LDAPAttribute attr = new LDAPAttribute("objectclass");
@@ -1447,8 +1536,8 @@ public class LdapPublisher extends BasePublisher {
 				// First get the easy ones where LDAP and EJBCA spelling is the same
 				attributeSet.addAll(getAttributesFromDN(dn, MATCHINGPERSONALATTRIBUTES));
 				// sn means surname in LDAP, and is required for persons
-				String cn = CertTools.getPartFromDN(dn, "CN");
-				String sn = CertTools.getPartFromDN(dn, "SURNAME");
+				String cn = DnComponents.getPartFromDN(dn, "CN");
+				String sn = DnComponents.getPartFromDN(dn, "SURNAME");
 				if ( (sn == null) && (cn != null) ) {
 					// Only construct this if we are the standard object class
 					if (objectclass.contains("inetOrgPerson")) {
@@ -1468,7 +1557,7 @@ public class LdapPublisher extends BasePublisher {
 					attributeSet.add(new LDAPAttribute("sn", sn));
 				}
 				// gn means givenname in LDAP, and is required for persons
-				String gn = CertTools.getPartFromDN(dn, "GIVENNAME");
+				String gn = DnComponents.getPartFromDN(dn, "GIVENNAME");
 				if ( (gn == null) && (cn != null) ) {
 					// Only construct this if we are the standard object class
 					if (objectclass.contains("inetOrgPerson")) {
@@ -1487,7 +1576,7 @@ public class LdapPublisher extends BasePublisher {
 				if (gn != null) {
 					attributeSet.add(new LDAPAttribute("givenName", gn));
 				}
-				String title = CertTools.getPartFromDN(dn, "T");
+				String title = DnComponents.getPartFromDN(dn, "T");
 				if (title != null) {
 					attributeSet.add(new LDAPAttribute("title", title));
 				}
@@ -1500,7 +1589,7 @@ public class LdapPublisher extends BasePublisher {
 				// Modifying the schema is as simple as adding serialNumber as MAY in the inetOrgPerson object class in inetorgperson.schema.
 				Collection<Integer> usefields = getUseFieldInLdapDN();
 				if (usefields.contains(Integer.valueOf(DNFieldExtractor.SN))) {
-					String serno = CertTools.getPartFromDN(dn, "SN");
+					String serno = DnComponents.getPartFromDN(dn, "SN");
 					if (serno != null) {
 						attributeSet.add(new LDAPAttribute("serialNumber", serno));
 					}            		
@@ -1548,7 +1637,8 @@ public class LdapPublisher extends BasePublisher {
 	protected ArrayList<LDAPModification> getModificationSet(LDAPEntry oldEntry, String dn, String email, boolean extra,
 															 boolean person, String password, Certificate cert) {
 		if (log.isTraceEnabled()) {
-			log.trace(">getModificationSet(dn="+dn+", email="+email+")");			
+			log.trace(">getModificationSet(dn="+ LogRedactionUtils.getSubjectDnLogSafe(dn) +
+			        ", email=" + LogRedactionUtils.getContentLogSafe(email) + ")"); // email comes from SubjectDN and needs redaction
 		}
 		boolean modifyExisting = getModifyExistingAttributes();
 		boolean addNonExisting = getAddNonExistingAttributes();
@@ -1566,8 +1656,8 @@ public class LdapPublisher extends BasePublisher {
 			// handle that case.
 			if (person) {
 				// sn means surname in LDAP, and is required for inetOrgPerson
-				String cn = CertTools.getPartFromDN(dn, "CN");
-				String sn = CertTools.getPartFromDN(dn, "SURNAME");
+				String cn = DnComponents.getPartFromDN(dn, "CN");
+				String sn = DnComponents.getPartFromDN(dn, "SURNAME");
 				if ( (sn == null) && (cn != null) ) {
 					// Only construct this if we are the standard object class
                     if (objectclass.contains("inetOrgPerson")) {
@@ -1589,7 +1679,7 @@ public class LdapPublisher extends BasePublisher {
 					modSet.add(new LDAPModification(LDAPModification.REPLACE, attr));
 				}
 				// gn means givenname in LDAP, and is required for inetOrgPerson
-				String gn = CertTools.getPartFromDN(dn, "GIVENNAME");
+				String gn = DnComponents.getPartFromDN(dn, "GIVENNAME");
 				LDAPAttribute oldgn = oldEntry.getAttribute("GIVENNAME");
 				if ( (gn == null) && (cn != null) ) {
 					// Only construct this if we are the standard object class
@@ -1610,7 +1700,7 @@ public class LdapPublisher extends BasePublisher {
 						modSet.add(new LDAPModification(LDAPModification.REPLACE, attr));
 					}
 				}
-				String title = CertTools.getPartFromDN(dn, "T");
+				String title = DnComponents.getPartFromDN(dn, "T");
 				LDAPAttribute oldTitle = oldEntry.getAttribute("Title");
 				if ( ( (title != null) && (oldTitle == null) && addNonExisting) || ( (title != null) && (oldTitle != null ) && modifyExisting) ) {
 					LDAPAttribute attr = new LDAPAttribute("givenName", title);
@@ -1628,7 +1718,7 @@ public class LdapPublisher extends BasePublisher {
 				// This is not present in the normal objectClass (inetOrgPerson)
 				Collection<Integer> usefields = getUseFieldInLdapDN();
 				if (usefields.contains(Integer.valueOf(DNFieldExtractor.SN))) {
-					String serno = CertTools.getPartFromDN(dn, "SN");
+					String serno = DnComponents.getPartFromDN(dn, "SN");
 					LDAPAttribute oldserno = oldEntry.getAttribute("SN");
 					if (((serno != null) && (oldserno == null) && addNonExisting) || ( (serno != null) && (oldserno != null ) && modifyExisting)) {
 						LDAPAttribute attr = new LDAPAttribute("serialNumber", serno);
@@ -1671,9 +1761,9 @@ public class LdapPublisher extends BasePublisher {
 	 * @param userDataDN user data DN
 	 * @return LDAP DN to be used.
 	 */
-	protected String constructLDAPDN(String certDN, String userDataDN){
+	protected String constructLDAPDN(String certDN, String userDataDN) {
 		if (log.isDebugEnabled()) {
-			log.debug("DN in certificate '"+certDN+"'. DN in user data '"+userDataDN+"'.");
+			log.debug("DN in certificate '" + LogRedactionUtils.getSubjectDnLogSafe(certDN) + "'. DN in user data '" + LogRedactionUtils.getSubjectDnLogSafe(userDataDN) + "'.");
 		}
 		final DNFieldExtractor certExtractor = new DNFieldExtractor(certDN, DNFieldExtractor.TYPE_SUBJECTDN);
 		final DNFieldExtractor userDataExtractor = userDataDN!=null ? new DNFieldExtractor(userDataDN, DNFieldExtractor.TYPE_SUBJECTDN) : null;
@@ -1690,16 +1780,18 @@ public class LdapPublisher extends BasePublisher {
             if (StringUtils.isEmpty(dnField) && userDataExtractor!=null) {
                 dnField = userDataExtractor.getFieldString(fieldNum);
             }
-            
-            if (StringUtils.isNotEmpty(dnField)) {
-                RDN rdn = new X500Name(LdapNameStyle.INSTANCE, dnField).getRDNs()[0];
-                nameBuilder.addRDN(rdn.getFirst());
-            }
+
+			if (StringUtils.isNotEmpty(dnField)) {
+				RDN[] rdns = new X500Name(LdapNameStyle.INSTANCE, dnField).getRDNs();
+				for (RDN rdn : rdns) {
+					nameBuilder.addRDN(rdn.getFirst());
+				}
+			}
 		}
 		
 		String retval = nameBuilder.build().toString() + "," + this.getBaseDN(); 
 		if (log.isDebugEnabled()) {
-			log.debug("LdapPublisher: constructed DN: " + retval );
+			log.debug("LdapPublisher: constructed DN: " + LogRedactionUtils.getSubjectDnLogSafe(retval) );
 		}
 		return retval;	
 	}
@@ -1742,7 +1834,7 @@ public class LdapPublisher extends BasePublisher {
 		return clone;	
 	}
 
-	/* *
+	/**
 	 * @see org.ejbca.core.model.ca.publisher.BasePublisher#getLatestVersion()
 	 */
 	public float getLatestVersion() {		
@@ -1756,7 +1848,7 @@ public class LdapPublisher extends BasePublisher {
 		log.trace(">upgrade");
 		if(Float.compare(LATEST_VERSION, getVersion()) != 0) {
 			// New version of the class, upgrade
-			String msg = intres.getLocalizedMessage("publisher.upgrade", new Float(getVersion()));
+			String msg = intres.getLocalizedMessage("publisher.upgrade", Float.valueOf(getVersion()));
 			log.info(msg);
 			if(data.get(ADDMULTIPLECERTIFICATES) == null) {
 				setAddMultipleCertificates(false);                
@@ -1795,13 +1887,13 @@ public class LdapPublisher extends BasePublisher {
 				}
 			}
 				
-			data.put(VERSION, new Float(LATEST_VERSION));
+			data.put(VERSION, Float.valueOf(LATEST_VERSION));
 		}
 		log.trace("<upgrade");
 	}
 	
     @Override
-    public boolean willPublishCertificate(int status, int revocationReason) {
+    public boolean willPublishCertificate(int status, long revocationDate) {
         return true;
     }
 
@@ -1820,6 +1912,7 @@ public class LdapPublisher extends BasePublisher {
     public boolean isCallingExternalScript() {
         return false;        
     }
+
     @Override
     public void setExternalScriptsAllowlist(ExternalScriptsAllowlist allowList) {
         // Method not applicable for this publisher type!        

@@ -17,12 +17,7 @@ import java.io.IOException;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 
-import javax.ejb.EJB;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -31,9 +26,6 @@ import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificate.request.PKCS10RequestMessage;
 import org.cesecore.certificates.certificate.request.RequestMessageUtils;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
 import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionLocal;
 import org.ejbca.core.ejb.ca.sign.SignSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
@@ -46,6 +38,16 @@ import org.ejbca.cvc.exception.ParseException;
 import org.ejbca.ui.web.RequestHelper;
 import org.ejbca.ui.web.admin.bean.SessionBeans;
 import org.ejbca.ui.web.pub.ServletUtils;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+
+import jakarta.ejb.EJB;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * Servlet used to handle certificate requests between CAs.<br>
@@ -70,6 +72,7 @@ public class CACertReqServlet extends BaseAdminServlet {
 
     private static final String COMMAND_PROPERTY_NAME = "cmd";
     private static final String COMMAND_PROPERTY_CAID = "caid";
+    private static final String COMMAND_PROPERTY_CATYPE = "caType";
     private static final String COMMAND_CERTREQ = "certreq";
 	private static final String COMMAND_CERT           = "cert";    
 	private static final String COMMAND_CERTPKCS7 = "certpkcs7";
@@ -114,7 +117,8 @@ public class CACertReqServlet extends BaseAdminServlet {
             	String filename = null;
                 CVCertificate cvccert = null;
                 boolean isx509cert = false;
-                if(caBean.getRequestInfo().getCAType()!=CAInfo.CATYPE_CITS) {
+                final int caType = Integer.parseInt(req.getParameter(COMMAND_PROPERTY_CATYPE));
+                if(caType != CAInfo.CATYPE_CITS) {
                     try {
                         CVCObject parsedObject = CertificateParser.parseCVCObject(request);
                         // We will handle both the case if the request is an
@@ -135,7 +139,7 @@ public class CACertReqServlet extends BaseAdminServlet {
                         // Apparently it wasn't a CVC certificate, was it a certificate request?
                         try {
                             PKCS10RequestMessage p10 = RequestMessageUtils.genPKCS10RequestMessage(request);
-                            filename = CertTools.getPartFromDN(p10.getRequestX500Name().toString(), "CN") + "_csr";
+                            filename = DnComponents.getPartFromDN(p10.getRequestX500Name().toString(), "CN") + "_csr";
                             String subjectDN = p10.getRequestDN();
                             isAuthorizedToCABySubjectDN(caBean, subjectDN);
                         } catch (AuthorizationDeniedException e) {
@@ -143,7 +147,7 @@ public class CACertReqServlet extends BaseAdminServlet {
                         } catch (Exception e) { // NOPMD
                             // Nope, not a certificate request either, see if it was an X.509 certificate
                             Certificate cert = CertTools.getCertfromByteArray(request, Certificate.class);
-                            filename = CertTools.getPartFromDN(CertTools.getSubjectDN(cert), "CN");
+                            filename = DnComponents.getPartFromDN(CertTools.getSubjectDN(cert), "CN");
                             if (filename == null) {
                                 filename = "cert";
                             }
@@ -153,7 +157,7 @@ public class CACertReqServlet extends BaseAdminServlet {
                 }
                 int length = request.length;
                 byte[] outbytes = request;
-            	if (!StringUtils.equals(format, "binary")) {
+            	if (!Strings.CS.equals(format, "binary")) {
             		String begin = RequestHelper.BEGIN_CERTIFICATE_REQUEST_WITH_NL;
             		String end = RequestHelper.END_CERTIFICATE_REQUEST_WITH_NL;
             		if (isx509cert) {
@@ -200,7 +204,7 @@ public class CACertReqServlet extends BaseAdminServlet {
 		if (command.equalsIgnoreCase(COMMAND_CERT)) {
 			 try {
 			 	Certificate cert = caBean.getProcessedCertificate();
-            	if (!StringUtils.equals(format, "binary")) {
+            	if (!Strings.CS.equals(format, "binary")) {
     				byte[] b64cert = Base64.encode(cert.getEncoded());	
     				RequestHelper.sendNewB64Cert(b64cert, res, CertTools.BEGIN_CERTIFICATE_WITH_NL, CertTools.END_CERTIFICATE_WITH_NL);
             	} else {
@@ -264,7 +268,7 @@ public class CACertReqServlet extends BaseAdminServlet {
     }
 
     private void isAuthorizedToCABySubjectDN(CAInterfaceBean caBean, String subjectDN) throws AuthorizationDeniedException {
-        final String bcdn = CertTools.stringToBCDNString(subjectDN);
+        final String bcdn = DnComponents.stringToBCDNString(subjectDN);
         final CAData cadata = caSession.findBySubjectDN(bcdn);
         if (cadata != null) {
             boolean authorized = caSession.authorizedToCA(caBean.getAuthenticationToken(), cadata.getCaId());

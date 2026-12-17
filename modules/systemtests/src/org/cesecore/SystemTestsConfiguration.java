@@ -17,9 +17,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Properties;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.cesecore.keys.token.p11.Pkcs11SlotLabelType;
+
+import com.keyfactor.util.keys.token.pkcs11.Pkcs11SlotLabelType;
 
 /**
  * Helper class for running the system tests on a system where the default
@@ -46,7 +47,12 @@ public abstract class SystemTestsConfiguration {
     public static final String TARGET_SERVERCERT_CA = "target.servercert.ca";
     // Used by tests that spawn servers
     public static final String TESTSERVERS_BINDADDRESS = "testservers.bindaddress";
+    public static final String TESTSERVERS_IPV6BINDADDRESS = "testservers.ipv6bindaddress";
     public static final String TESTSERVERS_HOSTNAME = "testservers.hostname";
+    
+    public static final String ENABLE_LOG_REDACTON = "enable.log.redact";
+    public static final String SERVER_LOG_PATH = "server.log.path";
+    private static final String SERVER_LOG_PATH_DEFAULT = "/opt/wildfly/standalone/log/server.log";
 
     private static final String[] COMMON_PKCS11_PATHS = {
         "/etc/utimaco/libcs2_pkcs11.so", // Utimaco (Linux)
@@ -60,6 +66,7 @@ public abstract class SystemTestsConfiguration {
         "/usr/lib/softhsm/libsofthsm2.so", // SoftHSM 2 (Linux)
         "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so", // SoftHSM 2 (Linux multiarch, 64-bit)
     };
+    private static final String CLEAR_DATABASE = "clear.database";
 
     private static final Logger log = Logger.getLogger(SystemTestsConfiguration.class);
     private static final String PROPERTYFILE = "/systemtests.properties";
@@ -95,6 +102,14 @@ public abstract class SystemTestsConfiguration {
     public static String getRemotePortHttp(final String defaultValue) {
         return StringUtils.trim(getProperties().getProperty("target.port.http", defaultValue));
     }
+    
+    public static boolean getEnableLogRedact() {
+        return Boolean.parseBoolean(StringUtils.trim(getProperties().getProperty(ENABLE_LOG_REDACTON, "false")));
+    }
+    
+    public static String getServerLogFilePath() {
+        return StringUtils.trim(getProperties().getProperty(SERVER_LOG_PATH, SERVER_LOG_PATH_DEFAULT));
+    }
 
     /** @return the HTTPS port of the host that the test should access for protocols (e.g. the HTTPS port of an http proxy in front of EJBCA)*/
     public static String getRemotePortHttps(final String defaultValue) {
@@ -117,6 +132,10 @@ public abstract class SystemTestsConfiguration {
     public static String getTestServersBindAddress() {
         return StringUtils.trim(getProperties().getProperty(TESTSERVERS_BINDADDRESS, "127.0.0.1"));
     }
+    
+    public static String getTestServersIPv6BindAddress() {
+        return StringUtils.trim(getProperties().getProperty(TESTSERVERS_IPV6BINDADDRESS, "0:0:0:0:0:0:0:1"));
+    }
 
     /** Hostname of that EJBCA should connect to, to reach servers spawned by tests. */
     public static String getTestServersHostname() {
@@ -129,7 +148,11 @@ public abstract class SystemTestsConfiguration {
     }
     
     public static char[] getPkcs11SlotPin(String defaultValue) {
-        return StringUtils.trim(getProperties().getProperty(PKCS11_SLOT_PIN, defaultValue)).toCharArray();
+        String token = getProperties().getProperty(PKCS11_SLOT_PIN, defaultValue);
+        if (token == null || StringUtils.trim(token) == null) {
+            throw new IllegalStateException("PKCS11(NG) systemtest settings are not properly configured. Property '"+PKCS11_SLOT_PIN+"' is missing");
+        }
+        return StringUtils.trim(token).toCharArray();
     }
     
     public static String getPkcs11SecurityProvider(String defaultValue) {
@@ -239,4 +262,9 @@ public abstract class SystemTestsConfiguration {
         }
         return ret;
     }
+
+    public static boolean getClearDatabase() {
+        return Boolean.parseBoolean(StringUtils.trim(getProperties().getProperty(CLEAR_DATABASE, "false")));
+    }
+
 }

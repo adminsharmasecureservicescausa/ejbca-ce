@@ -12,30 +12,37 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin;
 
-import java.io.Serializable;
-
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.RequestScoped;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.authorization.control.AuditLogRules;
 import org.cesecore.authorization.control.CryptoTokenRules;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.keybind.InternalKeyBindingRules;
+import org.cesecore.license.LicenseState;
+import org.cesecore.license.LicenseStateContainer;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.config.InternalConfiguration;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
+import org.primefaces.model.DefaultStreamedContent;
+import org.primefaces.model.StreamedContent;
+
+import jakarta.ejb.EJB;
+import jakarta.enterprise.context.RequestScoped;
+import jakarta.faces.context.FacesContext;
+import jakarta.inject.Named;
+import jakarta.servlet.ServletContext;
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.ByteArrayInputStream;
+import java.io.Serializable;
 
 /**
  * Backing bean for the menu on the left (in the default theme) in the AdminWeb.
- * @version $Id$
  */
 @RequestScoped
-@ManagedBean
+@Named
 public class AdminMenuBean extends BaseManagedBean implements Serializable {
     
     private static final long serialVersionUID = 1L;
@@ -99,19 +106,20 @@ public class AdminMenuBean extends BaseManagedBean implements Serializable {
     public boolean isAuthorizedToViewEndEntity() {
         return authorizationSession.isAuthorizedNoLogging(getAdmin(), AccessRulesConstants.REGULAR_VIEWENDENTITY);
     }
-    
-    public boolean isAuthorizedToEditUserDataSources() {
-        return authorizationSession.isAuthorizedNoLogging(getAdmin(), AccessRulesConstants.REGULAR_EDITUSERDATASOURCES);
-    }
+ 
     
     public boolean isAuthorizedToViewRAHeader() {
         return getEjbcaErrorWebBean().isRunningBuildWithCA()
                 && (isAuthorizedToCreateEndEntity()
                 || isAuthorizedToViewEndEntityProfiles()
-                || isAuthorizedToViewEndEntity()
-                || isAuthorizedToEditUserDataSources());
+                || isAuthorizedToViewEndEntity());
     }
-    
+
+    public boolean isAuthorizedToViewVAHeader() {
+        return getEjbcaErrorWebBean().isRunningBuildWithVA()
+                && isAuthorizedViewInternalKeyBindings();
+    }
+
     /*===SUPERVISION FUNCTIONS===*/
     
     public boolean isAuthorizedToViewApprovalProfiles() {
@@ -218,14 +226,6 @@ public class AdminMenuBean extends BaseManagedBean implements Serializable {
         return authorizationSession.isAuthorizedNoLogging(getAdmin(), AccessRulesConstants.ROLE_ADMINISTRATOR);
     }
     
-    public boolean isAuthorizedToViewPublicWeb() {
-        return getEjbcaErrorWebBean().isRunningBuildWithCA();
-    }
-
-    public boolean isPublicWebHidden() {
-        return getEjbcaWebBean().getGlobalConfiguration().getHidePublicWeb();
-    }
-    
     public boolean isAuthorizedToViewRaWeb() {
         return getEjbcaErrorWebBean().isRunningBuildWithRAWeb();
     }
@@ -238,31 +238,84 @@ public class AdminMenuBean extends BaseManagedBean implements Serializable {
         return EjbcaJSFHelper.getBean().getEjbcaWebBean().getGlobalConfiguration().getUseSessionTimeout();
     }
     
-    public String getHeadBannerUrl() {
-        return EjbcaJSFHelper.getBean().getEjbcaWebBean().getBaseUrl() + getGlobalConfiguration().getHeadBanner();
-    }
-    
-    public boolean isNonDefaultHeadBanner() {
-        return getGlobalConfiguration().isNonDefaultHeadBanner();
-    }
-    
     public String getAppNameCapital() {
         return InternalConfiguration.getAppNameCapital();
     }
     
     public String getLogoUrl() {
-        return getEjbcaWebBean().getImagePath("banner_"+InternalConfiguration.getAppNameLower()+"-admin.png");
+        return getEjbcaWebBean().getImagePath(getEjbcaWebBean().getEditionFolder() + "/keyfactor-"+ InternalConfiguration.getAppNameLower() +"-logo.png");
     }
-    
+
+    public String getFaviconUrl() {
+        return getEjbcaWebBean().getImagePath(getEjbcaWebBean().getEditionFolder() + "/favicon.png");
+    }
+
     /** 
      * @return the URL to EJBCA Admin UI, i.e. https://hostname:8443/ejbca/adminweb/, always ends with a '/'
      */
     public String getAdminWebUrl() {
-        String url = getEjbcaWebBean().getBaseUrl() + getGlobalConfiguration().getAdminWebPath();
+        String url = getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.ADMIN_WEB_PATH;
         // This most likely always ends with a / but make damn sure
-        if (!StringUtils.endsWith(url, "/")) {
+        if (!Strings.CS.endsWith(url, "/")) {
             url += "/";
         }
         return url;
+    }
+    
+    public String getBadLicenseInvalidMessage() {
+        return LicenseStateContainer.getLicenseInvalidWarning();
+    }
+    
+    public boolean isShowLicenseWarning() {
+        return LicenseStateContainer.getLicenseState().ordinal() >= LicenseState.TO_BE_EXPIRED_60_DAYS.ordinal() &&
+                LicenseStateContainer.getLicenseState().ordinal() <= LicenseState.EXPIRED_LONG_BACK.ordinal();
+    }
+    
+    public boolean isLicenseExpireIn60Days() {
+        return LicenseStateContainer.getLicenseState()==LicenseState.TO_BE_EXPIRED_60_DAYS;
+    }
+    
+    public boolean isLicenseExpireIn30Days() {
+        return LicenseStateContainer.getLicenseState()==LicenseState.TO_BE_EXPIRED_30_DAYS;
+    }
+    
+    public boolean isLicenseExpireIn5Days() {
+        return LicenseStateContainer.getLicenseState()==LicenseState.TO_BE_EXPIRED_5_DAYS;
+    }
+    
+    public boolean isLicenseExpired() {
+        return LicenseStateContainer.getLicenseState()==LicenseState.EXPIRED || 
+                LicenseStateContainer.getLicenseState()==LicenseState.EXPIRED_LONG_BACK;
+    }
+    
+    private transient StreamedContent headerLogoImage;
+    
+    public StreamedContent getHeaderLogoImage() {
+
+        if (headerLogoImage == null || headerLogoImage.getContentLength() == 0) {
+
+            byte[] imageBytes = getGlobalConfiguration().getHeadBannerLogo();
+
+            if (imageBytes == null || imageBytes.length == 0) {
+
+                FacesContext facesContext = FacesContext.getCurrentInstance();
+                ServletContext context = (ServletContext) facesContext.getExternalContext().getContext();
+                final String adminWebLogoPath = context.getRealPath("/") + getEjbcaWebBean().getImagePath(getEjbcaWebBean().getEditionFolder()
+                        + "/keyfactor-" + org.ejbca.config.InternalConfiguration.getAppNameLower() + "-logo.png");
+                imageBytes = getGlobalConfiguration().initHeadBannerLogo(adminWebLogoPath);
+            }
+
+            ByteArrayInputStream inputStream = new ByteArrayInputStream(imageBytes); 
+            
+            // Set cache control headers to prevent browser caching
+            FacesContext facesContext = FacesContext.getCurrentInstance();
+            HttpServletResponse response = (HttpServletResponse) facesContext.getExternalContext().getResponse();
+            response.setHeader("Cache-Control", "no-cache, no-store, must-revalidate"); // HTTP 1.1
+            response.setHeader("Pragma", "no-cache"); // HTTP 1.0
+            response.setDateHeader("Expires", 0); // Proxies
+
+            headerLogoImage = DefaultStreamedContent.builder().contentType("image/png").stream(() -> inputStream).build();
+        }
+        return headerLogoImage;
     }
 }

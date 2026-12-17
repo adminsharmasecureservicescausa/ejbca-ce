@@ -13,7 +13,7 @@
 
 package org.ejbca.ui.cli.roles;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationTokenMetaData;
 import org.cesecore.authentication.tokens.X509CertificateAuthenticationTokenMetaData;
@@ -23,12 +23,11 @@ import org.cesecore.authorization.user.matchvalues.AccessMatchValue;
 import org.cesecore.authorization.user.matchvalues.AccessMatchValueReverseLookupRegistry;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionRemote;
-import org.cesecore.roles.Role;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.roles.management.RoleSessionRemote;
 import org.cesecore.roles.member.RoleMember;
 import org.cesecore.roles.member.RoleMemberSessionRemote;
 import org.cesecore.util.EjbRemoteHelper;
-import org.ejbca.core.ejb.approval.ApprovalSessionRemote;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
 import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
@@ -52,17 +51,17 @@ public class RemoveAdminCommand extends BaseRolesCommand {
 
     {
         registerParameter(new Parameter(ROLE_NAME_KEY, "Role Name", MandatoryMode.MANDATORY, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
-                "Role to list rules of."));
+                "Role to remove admin from"));
         registerParameter(new Parameter(CA_NAME_KEY, "CA Name", MandatoryMode.MANDATORY, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
                 "Name of the issuing CA"));
         registerParameter(new Parameter(MATCH_WITH_KEY, "Value", MandatoryMode.MANDATORY, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
-                "The MatchWith Value"));
+                "The MatchWith value"));
         registerParameter(new Parameter(MATCH_TYPE_KEY, "Type", MandatoryMode.OPTIONAL, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
                 "(Deprected) Match operator type. Kept to prevent legacy scripts from breaking. Currently implied by " + MATCH_WITH_KEY +" switch."));
         registerParameter(new Parameter(MATCH_VALUE_KEY, "Value", MandatoryMode.MANDATORY, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
-                "The value to match against."));
+                "The value to match against"));
         registerParameter(new Parameter(ROLE_NAMESPACE_KEY, "Role Namespace", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
-                "The namespace the role belongs to."));
+                "The namespace the role belongs to"));
     }
 
     @Override
@@ -74,7 +73,7 @@ public class RemoveAdminCommand extends BaseRolesCommand {
     public CommandResult execute(ParameterContainer parameters) {
         final String roleName = parameters.get(ROLE_NAME_KEY);
         final String namespace = parameters.get(ROLE_NAMESPACE_KEY);
-        final Role role;
+        final RoleDataDto role;
         try {
             role = EjbRemoteHelper.INSTANCE.getRemoteSession(RoleSessionRemote.class).getRole(getAuthenticationToken(), namespace, roleName);
         } catch (AuthorizationDeniedException e) {
@@ -87,7 +86,7 @@ public class RemoveAdminCommand extends BaseRolesCommand {
         }
         final String matchWithKeyParam = parameters.get(MATCH_WITH_KEY);
         if (StringUtils.isEmpty(matchWithKeyParam)) {
-            getLogger().error("No such thing to match with as '" + parameters.get(MATCH_WITH_KEY) + "'.");
+            getLogger().error("Match with parameter is mandatory '" + parameters.get(MATCH_WITH_KEY) + "'.");
             return CommandResult.FUNCTIONAL_FAILURE;
         }
         final String tokenType;
@@ -154,7 +153,7 @@ public class RemoveAdminCommand extends BaseRolesCommand {
         final RoleMemberSessionRemote roleMemberSession = EjbRemoteHelper.INSTANCE.getRemoteSession(RoleMemberSessionRemote.class);
         try {
             boolean foundMatch = false;
-            for (final RoleMember roleMember : roleMemberSession.getRoleMembersByRoleId(getAuthenticationToken(), role.getRoleId())) {
+            for (final RoleMember roleMember : roleMemberSession.getRoleMembersByRoleId(getAuthenticationToken(), role.id())) {
                 if (tokenType.equals(roleMember.getTokenType()) &&
                         tokenIssuerId == roleMember.getTokenIssuerId() &&
                         accessMatchValue.getNumericValue()==roleMember.getTokenMatchKey() &&
@@ -164,11 +163,6 @@ public class RemoveAdminCommand extends BaseRolesCommand {
                     foundMatch = true;
                     getLogger().info("Removed role member: " + "'" + caName + "' " + accessMatchValue + " " + accessMatchType + " '" +
                             tokenMatchValue + "' from role " + super.getFullRoleName(namespace, roleName));
-                    try {
-                        EjbRemoteHelper.INSTANCE.getRemoteSession(ApprovalSessionRemote.class).updateApprovalRights(getAuthenticationToken(), role.getRoleId(), roleName);
-                    } catch (AuthorizationDeniedException e) {
-                        getLogger().warn("Approval rights were not updated after removing role member due to insufficient rights.");
-                    }
                 }
             }
             if (!foundMatch) {

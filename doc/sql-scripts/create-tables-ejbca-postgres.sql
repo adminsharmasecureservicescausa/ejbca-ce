@@ -1,35 +1,3 @@
-CREATE TABLE AccessRulesData (
-    pK INT4 NOT NULL,
-    accessRule TEXT NOT NULL,
-    isRecursive BOOLEAN NOT NULL,
-    rowProtection TEXT,
-    rowVersion INT4 NOT NULL,
-    rule INT4 NOT NULL,
-    AdminGroupData_accessRules INT4,
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminEntityData (
-    pK INT4 NOT NULL,
-    cAId INT4 NOT NULL,
-    matchType INT4 NOT NULL,
-    matchValue TEXT,
-    matchWith INT4 NOT NULL,
-    rowProtection TEXT,
-    rowVersion INT4 NOT NULL,
-    tokenType TEXT,
-    AdminGroupData_adminEntities INT4,
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminGroupData (
-    pK INT4 NOT NULL,
-    adminGroupName TEXT NOT NULL,
-    rowProtection TEXT,
-    rowVersion INT4 NOT NULL,
-    PRIMARY KEY (pK)
-);
-
 CREATE TABLE AdminPreferencesData (
     id TEXT NOT NULL,
     data BYTEA NOT NULL,
@@ -145,6 +113,7 @@ CREATE TABLE CertificateData (
     expireDate INT8 NOT NULL,
     issuerDN TEXT NOT NULL,
     notBefore INT8,
+    invalidityDate INT8,
     revocationDate INT8 NOT NULL,
     revocationReason INT4 NOT NULL,
     rowProtection TEXT,
@@ -348,16 +317,6 @@ CREATE TABLE UserData (
     PRIMARY KEY (username)
 );
 
-CREATE TABLE UserDataSourceData (
-    id INT4 NOT NULL,
-    data TEXT,
-    name TEXT NOT NULL,
-    rowProtection TEXT,
-    rowVersion INT4 NOT NULL,
-    updateCounter INT4 NOT NULL,
-    PRIMARY KEY (id)
-);
-
 CREATE TABLE NoConflictCertificateData (
     id TEXT NOT NULL,
     fingerprint TEXT NOT NULL,
@@ -369,6 +328,7 @@ CREATE TABLE NoConflictCertificateData (
     expireDate INT8 NOT NULL,
     issuerDN TEXT NOT NULL,
     notBefore INT8,
+    invalidityDate INT8,
     revocationDate INT8 NOT NULL,
     revocationReason INT4 NOT NULL,
     rowProtection TEXT,
@@ -427,6 +387,10 @@ CREATE TABLE AcmeChallengeData (
 
 CREATE TABLE AcmeAuthorizationData (
     authorizationId TEXT NOT NULL,
+    identifier TEXT,
+    identifierType TEXT,
+    expires INT8,
+    status TEXT,
     orderId TEXT,
     accountId TEXT NOT NULL,
     rawData TEXT,
@@ -436,7 +400,7 @@ CREATE TABLE AcmeAuthorizationData (
 );
 
 CREATE TABLE SctData (
-	pk TEXT NOT NULL,
+    pk TEXT NOT NULL,
     logId INT4 NOT NULL,
     fingerprint TEXT NOT NULL,
     certificateExpirationDate INT8 NOT NULL,
@@ -448,7 +412,7 @@ CREATE TABLE SctData (
 
 CREATE TABLE OcspResponseData (
     id TEXT NOT NULL,
-	serialNumber TEXT NOT NULL,
+    serialNumber TEXT NOT NULL,
     producedAt INT8 NOT NULL,
     nextUpdate INT8,
     ocspResponse BYTEA,
@@ -466,8 +430,3 @@ CREATE TABLE IncompleteIssuanceJournalData (
     rowVersion INT4 NOT NULL,
     PRIMARY KEY (serialNumberAndCaId)
 );
-
-alter table AccessRulesData add constraint FKABB4C1DFDBBC970 foreign key (AdminGroupData_accessRules) references AdminGroupData;
-
-alter table AdminEntityData add constraint FKD9A99EBCB3A110AD foreign key (AdminGroupData_adminEntities) references AdminGroupData;
-

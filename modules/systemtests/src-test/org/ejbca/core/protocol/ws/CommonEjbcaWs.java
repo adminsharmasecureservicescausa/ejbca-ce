@@ -12,6 +12,13 @@
  *************************************************************************/
 package org.ejbca.core.protocol.ws;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -19,6 +26,8 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URL;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyManagementException;
@@ -28,7 +37,6 @@ import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.security.SecureRandom;
 import java.security.UnrecoverableKeyException;
 import java.security.cert.CRLException;
 import java.security.cert.CertificateException;
@@ -40,7 +48,9 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
@@ -51,10 +61,9 @@ import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
-import javax.xml.bind.DatatypeConverter;
 import javax.xml.namespace.QName;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1EncodableVector;
 import org.bouncycastle.asn1.ASN1InputStream;
@@ -96,6 +105,7 @@ import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.authorization.user.AccessMatchType;
 import org.cesecore.authorization.user.matchvalues.X500PrincipalAccessMatchValue;
+import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAExistsException;
 import org.cesecore.certificates.ca.CAInfo;
@@ -127,23 +137,16 @@ import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.certificates.endentity.ExtendedInformation;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.DnComponents;
 import org.cesecore.certificates.util.cert.CrlExtensions;
-import org.cesecore.keys.token.CryptoTokenAuthenticationFailedException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.util.KeyTools;
+import org.cesecore.config.CesecoreConfiguration;
+import org.cesecore.dto.RoleDataDto;
+import org.cesecore.dto.RoleDataDtoBuilder;
 import org.cesecore.keys.util.PublicKeyWrapper;
 import org.cesecore.mock.authentication.tokens.TestAlwaysAllowLocalAuthenticationToken;
-import org.cesecore.roles.Role;
 import org.cesecore.roles.RoleExistsException;
 import org.cesecore.roles.management.RoleSessionRemote;
 import org.cesecore.roles.member.RoleMember;
 import org.cesecore.roles.member.RoleMemberSessionRemote;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
-import org.cesecore.util.EJBTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.config.WebConfiguration;
 import org.ejbca.core.EjbcaException;
@@ -159,7 +162,7 @@ import org.ejbca.core.ejb.ra.EndEntityExistsException;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionRemote;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
-import org.ejbca.core.model.SecConst;
+import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
 import org.ejbca.core.model.ca.publisher.CustomPublisherContainer;
 import org.ejbca.core.model.ca.publisher.DummyCustomPublisher;
@@ -176,7 +179,6 @@ import org.ejbca.core.protocol.ws.client.gen.CertificateResponse;
 import org.ejbca.core.protocol.ws.client.gen.EjbcaException_Exception;
 import org.ejbca.core.protocol.ws.client.gen.EjbcaWS;
 import org.ejbca.core.protocol.ws.client.gen.EjbcaWSService;
-import org.ejbca.core.protocol.ws.client.gen.EndEntityProfileNotFoundException_Exception;
 import org.ejbca.core.protocol.ws.client.gen.ErrorCode;
 import org.ejbca.core.protocol.ws.client.gen.ExtendedInformationWS;
 import org.ejbca.core.protocol.ws.client.gen.IllegalQueryException_Exception;
@@ -198,18 +200,21 @@ import org.ejbca.cvc.CVCertificate;
 import org.ejbca.cvc.CardVerifiableCertificate;
 import org.ejbca.cvc.CertificateParser;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CeSecoreNameStyle;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
+import jakarta.xml.bind.DatatypeConverter;
 
 
-/**
- *
- * @version $Id$
- */
 public abstract class CommonEjbcaWs extends CaTestCase {
 
     private static final Logger log = Logger.getLogger(CommonEjbcaWs.class);
@@ -224,7 +229,8 @@ public abstract class CommonEjbcaWs extends CaTestCase {
 
     protected final static String WS_ADMIN_ROLENAME = "WsTestRole";
 
-    
+    protected static final InternalEjbcaResources intres = InternalEjbcaResources.getInstance();
+
     protected EjbcaWS ejbcaraws;
     /** Either ManagementCA or AdminCA1, or whatever is configured in target.clientcert.name */
     protected static String managementCaName;
@@ -290,20 +296,21 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         managementCaName = CaTestUtils.getClientCertCaName(intAdmin);
     }
 
-    protected void setAccessRulesForWsAdmin(final List<String> resourcesAllowed, final List<String> resourcesDenied) throws AuthorizationDeniedException {
-        final Role role = roleSession.getRole(intAdmin, null, WS_ADMIN_ROLENAME);
+    protected void setAccessRulesForWsAdmin(final List<String> resourcesAllowed, final List<String> resourcesDenied) throws AuthorizationDeniedException, RoleExistsException {
+        final RoleDataDto role = roleSession.getRole(intAdmin, null, WS_ADMIN_ROLENAME);
         assertNotNull("Role " + WS_ADMIN_ROLENAME + " does not exist!", role);
-        role.getAccessRules().clear();
+        Map<String, Boolean> accessRules = new HashMap<>();
         if (resourcesAllowed!=null) {
             for (final String resource : resourcesAllowed) {
-                role.getAccessRules().put(resource, Role.STATE_ALLOW);
+                accessRules.put(resource, RoleDataDto.STATE_ALLOW);
             }
         }
         if (resourcesDenied!=null) {
             for (final String resource : resourcesDenied) {
-                role.getAccessRules().put(resource, Role.STATE_DENY);
+                accessRules.put(resource, RoleDataDto.STATE_DENY);
             }
         }
+        roleSession.persistRole(intAdmin, role.withAccessRules(accessRules));
     }
 
     protected void adminSetUpAdmin() throws Exception {
@@ -322,9 +329,9 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         createEjbcaWSPort("https://" + hostname + ":" + httpsPort + "/ejbca/ejbcaws/ejbcaws?wsdl");
     }
 
-    private void createEjbcaWSPort(final String url) throws MalformedURLException {
+    private void createEjbcaWSPort(final String url) throws MalformedURLException, URISyntaxException {
         QName qname = new QName("http://ws.protocol.core.ejbca.org/", "EjbcaWSService");
-        EjbcaWSService service = new EjbcaWSService(new URL(url), qname);
+        EjbcaWSService service = new EjbcaWSService(new URI(url).toURL(), qname);
         this.ejbcaraws = service.getEjbcaWSPort();
     }
 
@@ -347,7 +354,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         endEntityInformation1.setEmail(null);
         endEntityInformation1.setSubjectAltName(null);
         endEntityInformation1.setStatus(EndEntityConstants.STATUS_NEW);
-        endEntityInformation1.setTokenType(SecConst.TOKEN_SOFT_JKS);
+        endEntityInformation1.setTokenType(EndEntityConstants.TOKEN_SOFT_JKS);
         endEntityInformation1.setEndEntityProfileId(EndEntityConstants.EMPTY_END_ENTITY_PROFILE);
         endEntityInformation1.setCertificateProfileId(CertificateProfileConstants.CERTPROFILE_FIXED_ENDUSER);
         endEntityInformation1.setType(new EndEntityType(EndEntityTypes.ENDUSER, EndEntityTypes.ADMINISTRATOR));
@@ -366,7 +373,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         endEntityInformation2.setEmail(null);
         endEntityInformation2.setSubjectAltName(null);
         endEntityInformation2.setStatus(EndEntityConstants.STATUS_NEW);
-        endEntityInformation2.setTokenType(SecConst.TOKEN_SOFT_JKS);
+        endEntityInformation2.setTokenType(EndEntityConstants.TOKEN_SOFT_JKS);
         endEntityInformation2.setEndEntityProfileId(EndEntityConstants.EMPTY_END_ENTITY_PROFILE);
         endEntityInformation2.setCertificateProfileId(CertificateProfileConstants.CERTPROFILE_FIXED_ENDUSER);
         endEntityInformation2.setType(EndEntityTypes.ENDUSER.toEndEntityType());
@@ -385,18 +392,20 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         } catch (NoSuchEndEntityException e) {
             throw new IllegalStateException("End entity not created.", e);
         }
-        // Setup Role and RoleMember
+        // Setup RoleDataDto and RoleMember
         final RoleSessionRemote roleSession = EjbRemoteHelper.INSTANCE.getRemoteSession(RoleSessionRemote.class);
         final RoleMemberSessionRemote roleMemberSession = EjbRemoteHelper.INSTANCE.getRemoteSession(RoleMemberSessionRemote.class);
-        Role role = roleSession.getRole(intAdmin, null, wsadminRoleName);
+        RoleDataDto role = roleSession.getRole(intAdmin, null, wsadminRoleName);
         if (role == null) {
             log.info("Creating new role: " + wsadminRoleName);
-            final Role newRole = new Role(null, wsadminRoleName);
-            newRole.getAccessRules().put(StandardRules.ROLE_ROOT.resource(), Role.STATE_ALLOW);
+            final RoleDataDto newRole = new RoleDataDtoBuilder()
+                    .setName(wsadminRoleName)
+                    .setAccessRules(Map.of(StandardRules.ROLE_ROOT.resource(), RoleDataDto.STATE_ALLOW))
+                    .build();
             role = roleSession.persistRole(intAdmin, newRole);
         }
         boolean adminExists = false;
-        for (final RoleMember roleMember : roleMemberSession.getRoleMembersByRoleId(intAdmin, role.getRoleId())) {
+        for (final RoleMember roleMember : roleMemberSession.getRoleMembersByRoleId(intAdmin, role.id())) {
             if (TEST_ADMIN_USERNAME.equals(roleMember.getTokenMatchValue())) {
                 adminExists = true;
                 break;
@@ -405,8 +414,8 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         if (!adminExists) {
             log.info("Adding member to role: " + wsadminRoleName);
             roleMemberSession.persist(intAdmin, new RoleMember(X509CertificateAuthenticationTokenMetaData.TOKEN_TYPE,
-                    caInfo.getCAId(), X500PrincipalAccessMatchValue.WITH_COMMONNAME.getNumericValue(), AccessMatchType.TYPE_EQUALCASE.getNumericValue(),
-                    TEST_ADMIN_USERNAME, role.getRoleId(), null));
+                    caInfo.getCAId(), RoleMember.NO_PROVIDER, X500PrincipalAccessMatchValue.WITH_COMMONNAME.getNumericValue(), AccessMatchType.TYPE_EQUALCASE.getNumericValue(),
+                    TEST_ADMIN_USERNAME, role.id(), null));
         }
         return fileHandles;
     }
@@ -456,18 +465,14 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         }
         // Remove Role
         final RoleSessionRemote roleSession = EjbRemoteHelper.INSTANCE.getRemoteSession(RoleSessionRemote.class);
-        final Role role = roleSession.getRole(intAdmin, null, wsadminRoleName);
+        final RoleDataDto role = roleSession.getRole(intAdmin, null, wsadminRoleName);
         if (role != null) {
-            roleSession.deleteRoleIdempotent(intAdmin, role.getRoleId());
+            roleSession.deleteRoleIdempotent(intAdmin, role.id());
         }
     }
 
     protected String getDN(String userName) {
         return "CN=" + userName + ",O=" + userName.charAt(userName.length() - 1) + "Test";
-    }
-
-    private String getReversedDN(String userName) {
-        return "O=" + userName.charAt(userName.length() - 1) + "Test,CN=" + userName;
     }
 
     /** A simple host name verifier for passing HTTPS connections without verifying the hostname against the cert,
@@ -507,9 +512,9 @@ public abstract class CommonEjbcaWs extends CaTestCase {
     /** Return a HttpsURLConnection for a GET, using client certificate authentication to the url. The url should be EJBCA client protected https port, i.e. 8443
      * @param url the URL to connect to, i.e. https://localhost:8443/ejbca/adminweb/index.xhtml
      */
-    protected HttpURLConnection getHttpsURLConnection(String url) throws IOException, UnrecoverableKeyException, KeyManagementException, NoSuchAlgorithmException, KeyStoreException, CertificateException {
+    protected HttpURLConnection getHttpsURLConnection(String url) throws IOException, UnrecoverableKeyException, KeyManagementException, NoSuchAlgorithmException, KeyStoreException, CertificateException, URISyntaxException {
         final HttpsURLConnection con;
-        URL u = new URL(url);
+        URL u = new URI(url).toURL();
         con = (HttpsURLConnection)u.openConnection();
         con.setHostnameVerifier(new SimpleVerifier());
         con.setSSLSocketFactory(getSSLFactory(TEST_ADMIN_FILE, PASSWORD.toCharArray()));
@@ -550,7 +555,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
     
     private void editUser(String userName, String caName) throws ApprovalException_Exception, AuthorizationDeniedException_Exception,
             CADoesntExistsException_Exception, EjbcaException_Exception, UserDoesntFullfillEndEntityProfile_Exception,
-            WaitingForApprovalException_Exception, IllegalQueryException_Exception, EndEntityProfileNotFoundException_Exception {
+            WaitingForApprovalException_Exception, IllegalQueryException_Exception {
         createUser(userName, "CN="+userName, caName, WS_EEPROF_EI, WS_CERTPROF_EI);
         UserMatch usermatch = new UserMatch();
         usermatch.setMatchwith(UserMatch.MATCH_WITH_USERNAME);
@@ -579,11 +584,11 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         boolean foundrevreason = false;
         boolean founddirattrs = false;
         for (ExtendedInformationWS item : userei) {
-            if (StringUtils.equals(item.getName(), ExtendedInformation.CUSTOMDATA + ExtendedInformation.CUSTOM_REVOCATIONREASON)) {
+            if (Strings.CS.equals(item.getName(), ExtendedInformation.CUSTOMDATA + ExtendedInformation.CUSTOM_REVOCATIONREASON)) {
                 assertEquals(Integer.toString(RevokedCertInfo.REVOCATION_REASON_CERTIFICATEHOLD), item.getValue());
                 foundrevreason = true;
             }
-            if (StringUtils.equals(item.getName(), ExtendedInformation.SUBJECTDIRATTRIBUTES)) {
+            if (Strings.CS.equals(item.getName(), ExtendedInformation.SUBJECTDIRATTRIBUTES)) {
                 assertEquals("DATEOFBIRTH=19761123", item.getValue());
                 founddirattrs = true;
             }
@@ -607,11 +612,11 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         foundrevreason = false;
         founddirattrs = false;
         for (ExtendedInformationWS item : userei) {
-            if (StringUtils.equals(item.getName(), ExtendedInformation.CUSTOMDATA + ExtendedInformation.CUSTOM_REVOCATIONREASON)) {
+            if (Strings.CS.equals(item.getName(), ExtendedInformation.CUSTOMDATA + ExtendedInformation.CUSTOM_REVOCATIONREASON)) {
                 assertEquals(Integer.toString(RevokedCertInfo.REVOCATION_REASON_CERTIFICATEHOLD), item.getValue());
                 foundrevreason = true;
             }
-            if (StringUtils.equals(item.getName(), ExtendedInformation.SUBJECTDIRATTRIBUTES)) {
+            if (Strings.CS.equals(item.getName(), ExtendedInformation.SUBJECTDIRATTRIBUTES)) {
                 assertEquals("DATEOFBIRTH=19761123", item.getValue());
                 founddirattrs = true;
             }
@@ -642,12 +647,11 @@ public abstract class CommonEjbcaWs extends CaTestCase {
     protected void editUser() throws CADoesntExistsException, CAExistsException, CryptoTokenOfflineException,
             CryptoTokenAuthenticationFailedException, AuthorizationDeniedException, ApprovalException_Exception,
             AuthorizationDeniedException_Exception, CADoesntExistsException_Exception, EjbcaException_Exception,
-            UserDoesntFullfillEndEntityProfile_Exception, WaitingForApprovalException_Exception, IllegalQueryException_Exception,
-            EndEntityProfileNotFoundException_Exception {
+            UserDoesntFullfillEndEntityProfile_Exception, WaitingForApprovalException_Exception, IllegalQueryException_Exception {
         createTestCA(CA1);
         createTestCA(CA2);
         int certificateProfileId = createCertificateProfile(WS_CERTPROF_EI);
-        createEndEndtityProfile(WS_EEPROF_EI, certificateProfileId);
+        createEndEntityProfile(WS_EEPROF_EI, certificateProfileId);
         editUser(CA1_WSTESTUSER1, CA1);
         editUser(CA1_WSTESTUSER2, CA1);
         editUser(CA2_WSTESTUSER1, CA2);
@@ -666,7 +670,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         return certificateProfileSession.getCertificateProfileId(profileName);
     }
     
-    protected void createEndEndtityProfile(String profileName, int certificateProfileId) throws  AuthorizationDeniedException {
+    protected void createEndEntityProfile(String profileName, int certificateProfileId) throws  AuthorizationDeniedException {
      // Create suitable EE prof
         try {
             EndEntityProfile profile = new EndEntityProfile();
@@ -677,7 +681,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             profile.addField(DnComponents.JURISDICTIONSTATE);
             profile.addField(DnComponents.JURISDICTIONCOUNTRY);
             profile.addField(DnComponents.DATEOFBIRTH);
-            profile.setValue(EndEntityProfile.AVAILCAS, 0, Integer.toString(SecConst.ALLCAS));
+            profile.setValue(EndEntityProfile.AVAILCAS, 0, Integer.toString(CAConstants.ALLCAS));
             profile.setUse(EndEntityProfile.CLEARTEXTPASSWORD, 0, false); // not allowing clear text password is the most common option
             profile.setUse(EndEntityProfile.ISSUANCEREVOCATIONREASON, 0, true);
             profile.setValue(EndEntityProfile.ISSUANCEREVOCATIONREASON, 0, "" + RevokedCertInfo.REVOCATION_REASON_CERTIFICATEHOLD);         
@@ -714,7 +718,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         assertNotNull(certenv);
         X509Certificate cert = (X509Certificate) CertificateHelper.getCertificate(certenv.getData());
         assertNotNull(cert);
-        assertEquals(getDN(CA1_WSTESTUSER1), cert.getSubjectDN().toString());
+        assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert.getSubjectX500Principal().getEncoded()).toString());
         byte[] ext = cert.getExtensionValue("1.2.3.4");
         // Certificate profile did not allow extension override
         assertNull("no extension should exist", ext);
@@ -731,7 +735,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             assertNotNull(certenv);
             cert = (X509Certificate) CertificateHelper.getCertificate(certenv.getData());
             assertNotNull(cert);
-            assertEquals(getDN(CA1_WSTESTUSER1), cert.getSubjectDN().toString());
+            assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert.getSubjectX500Principal().getEncoded()).toString());
             ext = cert.getExtensionValue("1.2.3.4");
             assertNotNull("there should be an extension", ext);
             try (ASN1InputStream asn1InputStream = new ASN1InputStream(new ByteArrayInputStream(ext))) {
@@ -767,7 +771,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         // as in the request.
         final X509Certificate cert = certificateResponse.getCertificate();
         assertNotNull(cert);
-        assertTrue(cert.getSubjectDN().toString().equals(userdata.getSubjectDN()));
+        assertEquals(userdata.getSubjectDN(), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert.getSubjectX500Principal().getEncoded()).toString());
 
         // Request a PKCS#7 via the WS API
         final CertificateResponse pkcs7Response = ejbcaraws.certificateRequest(userdata, requestdata, requesttype, null,
@@ -818,7 +822,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         Extensions exts = extgen.generate();
         attr.add(new DERSet(exts));
         attributes.add(new DERSequence(attr));
-        return CertTools.genPKCS10CertificationRequest(AlgorithmConstants.SIGALG_SHA256_WITH_RSA, CertTools.stringToBcX500Name("CN=NOUSED"),
+        return CertTools.genPKCS10CertificationRequest(AlgorithmConstants.SIGALG_SHA256_WITH_RSA, DnComponents.stringToBcX500Name("CN=NOUSED"),
                 keys.getPublic(), new DERSet(attributes), keys.getPrivate(), null);
     }
 
@@ -843,7 +847,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         // certificate for this key should be impossible
         final ErrorCode errorCode = certreqInternal(ca1userData2, p10_1, CertificateHelper.CERT_REQ_TYPE_PKCS10);
         assertNotNull("error code should not be null", errorCode);
-        assertEquals(org.cesecore.ErrorCode.CERTIFICATE_FOR_THIS_KEY_ALLREADY_EXISTS_FOR_ANOTHER_USER.getInternalErrorCode(),
+        assertEquals(com.keyfactor.ErrorCode.CERTIFICATE_FOR_THIS_KEY_ALREADY_EXISTS_FOR_ANOTHER_USER.getInternalErrorCode(),
                 errorCode.getInternalErrorCode());
 
         // test that the user that was denied a cert can get a cert with another
@@ -876,7 +880,8 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         final UserDataVOWS ca1userData2 = getUserData(CA1_WSTESTUSER2);
         final UserDataVOWS ca2userData1 = getUserData(CA2_WSTESTUSER1);
         final CAInfo ca1Info = caSession.getCAInfo(admin, CA1);
-        final int iRandom = SecureRandom.getInstance("SHA1PRNG").nextInt(); // to
+        String algorithm =  CesecoreConfiguration.getCaSerialNumberAlgorithm();
+        final int iRandom = RandomHelper.getInstance(algorithm).nextInt();
         // make sure a new DN is used in next test
         final String subjectDN_A = "CN=EnforcementOfUniqueSubjectDN Test A " + iRandom;
         final String subjectDN_B = "CN=EnforcementOfUniqueSubjectDN Test B " + iRandom;
@@ -897,7 +902,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         // certificate with this DN should fail
         final ErrorCode errorCode = certreqInternal(ca1userData2, getP10(), CertificateHelper.CERT_REQ_TYPE_PKCS10);
         assertNotNull("error code should not be null", errorCode);
-        assertEquals(org.cesecore.ErrorCode.CERTIFICATE_WITH_THIS_SUBJECTDN_ALREADY_EXISTS_FOR_ANOTHER_USER.getInternalErrorCode(),
+        assertEquals(com.keyfactor.ErrorCode.CERTIFICATE_WITH_THIS_SUBJECTDN_ALREADY_EXISTS_FOR_ANOTHER_USER.getInternalErrorCode(),
                 errorCode.getInternalErrorCode());
 
         // test that the user that was denied a cert can get a cert with another
@@ -979,7 +984,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             assertTrue(certificateResponse.getResponseType().equals(CertificateHelper.RESPONSETYPE_CERTIFICATE));
             final X509Certificate x509Certificate = certificateResponse.getCertificate();
             assertNotNull(x509Certificate);
-            assertTrue(x509Certificate.getSubjectDN().toString().equals(userDataVOWS.getSubjectDN()));
+            assertTrue(x509Certificate.getSubjectX500Principal().toString().equals(userDataVOWS.getSubjectDN()));
             certificateFingerprint = CertTools.getFingerprintAsString(x509Certificate);
             // Verify that no UserData was written to the database
             assertFalse("UserData was persisted dispite the CA being told not to store it.", endEntityManagementSession.existsUser(username));
@@ -1049,7 +1054,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             assertTrue(certificateResponse.getResponseType().equals(CertificateHelper.RESPONSETYPE_CERTIFICATE));
             final X509Certificate x509Certificate = certificateResponse.getCertificate();
             assertNotNull(x509Certificate);
-            assertTrue(x509Certificate.getSubjectDN().toString().equals(userDataVOWS.getSubjectDN()));
+            assertTrue(x509Certificate.getSubjectX500Principal().toString().equals(userDataVOWS.getSubjectDN()));
             certificateFingerprint = CertTools.getFingerprintAsString(x509Certificate);
             certSerNo = CertTools.getSerialNumber(x509Certificate);
             // The user, the CertificateData and the CertReqHistoryData should exist, but not the certificate itself.
@@ -1059,7 +1064,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             final List<CertificateDataWrapper> certDataList = certificateStoreSession.getCertificateDataBySerno(certSerNo);
             assertEquals("No CertificateData entry was created.", 1, certDataList.size());
             final CertificateDataWrapper certData = certDataList.get(0);
-            assertTrue("Wrong Subject DN in CertificateData", x509Certificate.getSubjectDN().toString().equals(userDataVOWS.getSubjectDN()));
+            assertTrue("Wrong Subject DN in CertificateData", x509Certificate.getSubjectX500Principal().toString().equals(userDataVOWS.getSubjectDN()));
             // Certificate itself should not exist
             assertNull("No certificate should exist.", certData.getCertificate());
             final java.security.cert.Certificate certificate = certificateStoreSession.findCertificateByFingerprint(certificateFingerprint);
@@ -1112,8 +1117,8 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         assertNotNull("No certificate response from CRMF request.", certificateResponse);
         X509Certificate cert = (X509Certificate) CertificateHelper.getCertificate(certificateResponse.getData());
         assertNotNull("No certificate in response from CRMF request.", cert);
-        log.info(cert.getSubjectDN().toString());
-        assertEquals(getDN(CA1_WSTESTUSER1), cert.getSubjectDN().toString());
+        log.info(cert.getSubjectX500Principal().toString());
+        assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert.getSubjectX500Principal().getEncoded()).toString());
         // Certificate profile did not allow extension override
         assertNull("No extension should exist in response certificate.", cert.getExtensionValue(EXTENSION_OID));
         // Allow extension override
@@ -1130,7 +1135,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             assertNotNull("No certificate response from CRMF request.", certificateResponse);
             cert = (X509Certificate) CertificateHelper.getCertificate(certificateResponse.getData());
             assertNotNull("No certificate in response from CRMF request.", cert);
-            assertEquals(getDN(CA1_WSTESTUSER1), cert.getSubjectDN().toString());
+            assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert.getSubjectX500Principal().getEncoded()).toString());
             final byte[] extensionValue = cert.getExtensionValue(EXTENSION_OID);
             assertNotNull("There should be an extension in the response certificate.", extensionValue);
             final ASN1OctetString extensionOctets = (DEROctetString)DEROctetString.fromByteArray(extensionValue);
@@ -1152,7 +1157,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
                 ejbcaraws.crmfRequest(CA1_WSTESTUSER1, PASSWORD, reqstr, null, CertificateHelper.RESPONSETYPE_CERTIFICATE);
                 fail("CRMF request with bad PKMAC should fail with ErrorCode.BAD_REQUEST_SIGNATURE.");
             } catch (EjbcaException_Exception e) {
-                assertEquals("Unexpected error.", org.cesecore.ErrorCode.BAD_REQUEST_SIGNATURE.getInternalErrorCode(), e.getFaultInfo().getErrorCode().getInternalErrorCode());
+                assertEquals("Unexpected error.", com.keyfactor.ErrorCode.BAD_REQUEST_SIGNATURE.getInternalErrorCode(), e.getFaultInfo().getErrorCode().getInternalErrorCode());
             }
         }
         // Try when the PKMAC is created with the wrong enrollment code
@@ -1166,7 +1171,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
                 ejbcaraws.crmfRequest(CA1_WSTESTUSER1, PASSWORD, reqstr, null, CertificateHelper.RESPONSETYPE_CERTIFICATE);
                 fail("CRMF request with bad PKMAC should fail with ErrorCode.BAD_REQUEST_SIGNATURE.");
             } catch (EjbcaException_Exception e) {
-                assertEquals("Unexpected error.", org.cesecore.ErrorCode.BAD_REQUEST_SIGNATURE.getInternalErrorCode(), e.getFaultInfo().getErrorCode().getInternalErrorCode());
+                assertEquals("Unexpected error.", com.keyfactor.ErrorCode.BAD_REQUEST_SIGNATURE.getInternalErrorCode(), e.getFaultInfo().getErrorCode().getInternalErrorCode());
             }
         }
     }
@@ -1236,7 +1241,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         final CertReqMsg certReqMsg = CertReqMsg.getInstance(certificateRequestMessage.getEncoded());
         // Sanity check the created request
         if (useProofOfPossession && publicKeyMacPassword!=null) {
-            final POPOSigningKey popoSigningKey = POPOSigningKey.getInstance(certReqMsg.getPopo().getObject());
+            final POPOSigningKey popoSigningKey = POPOSigningKey.getInstance(certReqMsg.getPop().getObject());
             assertNotNull("PublicKeyMAC was null in request!", popoSigningKey.getPoposkInput().getPublicKeyMAC());
             assertNull("Subject should not be set.", certReqMsg.getCertReq().getCertTemplate().getSubject());
         }
@@ -1265,8 +1270,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         X509Certificate cert = (X509Certificate) CertificateHelper.getCertificate(certenv.getData());
 
         assertNotNull(cert);
-
-        assertEquals(getDN(CA1_WSTESTUSER1), cert.getSubjectDN().toString());
+        assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert.getSubjectX500Principal().getEncoded()).toString());
     }
 
     protected void generatePkcs12() throws Exception {
@@ -1327,9 +1331,9 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         Enumeration<String> en = ks.aliases();
         String alias = en.nextElement();
         X509Certificate cert = (X509Certificate) ks.getCertificate(alias);
-        assertEquals(cert.getSubjectDN().toString(), getDN(CA1_WSTESTUSER1));
+        assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert.getSubjectX500Principal().getEncoded()).toString());
         PrivateKey privK1 = (PrivateKey) ks.getKey(alias, "foo456".toCharArray());
-        log.info("test04GeneratePkcs12() Certificate " + cert.getSubjectDN().toString() + " equals " + getDN(CA1_WSTESTUSER1));
+        log.info("test04GeneratePkcs12() Certificate " + X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert.getSubjectX500Principal().getEncoded()).toString() + " equals " + getDN(CA1_WSTESTUSER1));
 
         // Generate a new one and make sure it is a new one and that key
         // recovery does not kick in by mistake
@@ -1352,7 +1356,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         en = ks2.aliases();
         alias = en.nextElement();
         X509Certificate cert2 = (X509Certificate) ks2.getCertificate(alias);
-        assertEquals(cert2.getSubjectDN().toString(), getDN(CA1_WSTESTUSER1));
+        assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert2.getSubjectX500Principal().getEncoded()).toString());
         PrivateKey privK2 = (PrivateKey) ks2.getKey(alias, "foo456".toCharArray());
 
         // Compare certificates, must not be the same
@@ -1362,19 +1366,17 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         String key2 = new String(Hex.encode(privK2.getEncoded()));
         assertFalse(key1.equals(key2));
 
-        // Test the method for adding/editing and requesting a PKCS#12 KeyStore
-        // in a single transaction
+        // Test the method for adding/editing and requesting a PKCS#12 KeyStore in a single transaction
         ksenv2 = ejbcaraws.softTokenRequest(userdatas.get(0), null, "1024", AlgorithmConstants.KEYALGORITHM_RSA);
         ks2 = KeyStoreHelper.getKeyStore(ksenv2.getKeystoreData(), "PKCS12", "foo456");
         assertNotNull(ks2);
         en = ks2.aliases();
         alias = en.nextElement();
         cert2 = (X509Certificate) ks2.getCertificate(alias);
-        assertEquals(cert2.getSubjectDN().toString(), getDN(CA1_WSTESTUSER1));
+        assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert2.getSubjectX500Principal().getEncoded()).toString());
         privK2 = (PrivateKey) ks2.getKey(alias, "foo456".toCharArray());
 
-        // Test the method for adding/editing and requesting a JKS KeyStore in a
-        // single transaction
+        // Test the method for adding/editing and requesting a JKS KeyStore in a single transaction
         userdatas.get(0).setTokenType(UserDataVOWS.TOKEN_TYPE_JKS);
         ksenv2 = ejbcaraws.softTokenRequest(userdatas.get(0), null, "1024", AlgorithmConstants.KEYALGORITHM_RSA);
         ks2 = KeyStoreHelper.getKeyStore(ksenv2.getKeystoreData(), "JKS", "foo456");
@@ -1382,7 +1384,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         en = ks2.aliases();
         alias = en.nextElement();
         cert2 = (X509Certificate) ks2.getCertificate(alias);
-        assertEquals(cert2.getSubjectX500Principal().getName(), getReversedDN(CA1_WSTESTUSER1));
+        assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert2.getSubjectX500Principal().getEncoded()).toString());
         privK2 = (PrivateKey) ks2.getKey(alias, "foo456".toCharArray());
         log.trace("<generatePkcs12");
     }
@@ -1431,7 +1433,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         final P12TestUser p12TestUser = new P12TestUser();
         final X509Certificate cert = p12TestUser.getCertificate(null);
 
-        final String issuerdn = cert.getIssuerDN().toString();
+        final String issuerdn = cert.getIssuerX500Principal().toString();
         final String serno = cert.getSerialNumber().toString(16);
         final String sDate = "2012-06-07T23:55:59+02:00";
 
@@ -1510,7 +1512,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         // Create a new user and certificate
         final P12TestUser p12TestUser = new P12TestUser();
         final X509Certificate cert = p12TestUser.getCertificate("12345678");
-        String issuerdn = cert.getIssuerDN().toString();
+        String issuerdn = cert.getIssuerX500Principal().toString();
         String serno = cert.getSerialNumber().toString(16);
         
         // Newly issues, certificate is not revoked
@@ -1622,7 +1624,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         ejbcaraws.editUser(userdatas.get(0));
 
         KeyPair keys = KeyTools.genKeys("1024", AlgorithmConstants.KEYALGORITHM_RSA);
-        PKCS10CertificationRequest pkcs10 = CertTools.genPKCS10CertificationRequest("SHA1WithRSA", CertTools.stringToBcX500Name("CN=NOUSED"),
+        PKCS10CertificationRequest pkcs10 = CertTools.genPKCS10CertificationRequest("SHA1WithRSA", DnComponents.stringToBcX500Name("CN=NOUSED"),
                 keys.getPublic(), new DERSet(), keys.getPrivate(), null);
 
         // 1. Test successful invocations.
@@ -1633,7 +1635,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         assertTrue(certenv.getResponseType().equals(CertificateHelper.RESPONSETYPE_CERTIFICATE));
         X509Certificate cert = (X509Certificate) CertificateHelper.getCertificate(certenv.getData());
         assertNotNull(cert);
-        assertTrue(cert.getSubjectDN().toString().equals(getDN(CA1_WSTESTUSER1)));
+        assertEquals(getDN(CA1_WSTESTUSER1), X500Name.getInstance(CeSecoreNameStyle.INSTANCE, cert.getSubjectX500Principal().getEncoded()).toString());
 
         // 1.2 Test PKCS#10 request with PKCS#7 container returned.
         ejbcaraws.editUser(userdatas.get(0));
@@ -1653,7 +1655,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
                     CertificateHelper.RESPONSETYPE_CERTIFICATE);
             fail("Calling pkcs10Request for a user with status GENERATED should throw an exception.");
         } catch(EjbcaException_Exception e) {
-            assertTrue(e.getMessage().contains("Got request with status GENERATED (40), NEW, FAILED or INPROCESS required"));
+            assertTrue(e.getMessage().contains("Got request with status GENERATED (40). Status NEW, FAILED or INPROCESS required"));
         }
         
         // 2.2 Test user not found.
@@ -1675,7 +1677,8 @@ public abstract class CommonEjbcaWs extends CaTestCase {
                     CertificateHelper.RESPONSETYPE_CERTIFICATE);
             fail("Calling pkcs10Request for an existing user but invalid password should throw an exception.");
         } catch(EjbcaException_Exception e) {
-            assertTrue(e.getMessage().contains("Got request for user with invalid password"));
+            final String expectedSubString = intres.getLocalizedMessage("ra.wrongusernameorpassword");
+            assertTrue("Expected '" + expectedSubString + "' to be part of the exception message. But the exception message is '" + e.getMessage() + "'", e.getMessage().contains(expectedSubString));
         }
         
         // 2.4 Test some malformed PKCS#10 message.
@@ -1686,7 +1689,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
                     CertificateHelper.RESPONSETYPE_CERTIFICATE);
             fail("Calling pkcs10Request with a malformed PKCS#10 request should throw an exception.");
         } catch(EjbcaException_Exception e) {
-            assertEquals("Not expected error message: " + e.getMessage(), "corrupted stream - out of bounds length found: 97 >= 25", e.getMessage());
+            assertEquals("Not expected error message: " + e.getMessage(), "Failed to parse PKCS10 message: corrupted stream - out of bounds length found: 97 >= 25", e.getMessage());
         }
         // Tbd: Test CADoesntExistsException (not possible anymore because of NPE in changeUser (checks DB foreign key references now!).
         // Tbd: Test AuthorizationDeniedException (where possible).
@@ -1721,9 +1724,9 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         // Now find the real one instead
         cas = ejbcaraws.getAvailableCAsInProfile(id);
         assertNotNull(cas);
-        // This profile only has ALLCAS available, so this list will be empty
-        assertTrue(cas.size() == 0);
-
+        // This profile has ALLCAS available, so this will return a list with all authorized CAIds.
+        assertEquals("all CAs should be available in profile", caSession.getAuthorizedCaIds(intAdmin).size(), cas.size());
+        
         // TODO: make a test that actually returns something
 
     } // test24GetAvailableCAsInProfile
@@ -1886,7 +1889,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
                 adminUser.setEmail(null);
                 adminUser.setSubjectAltName(null);
                 adminUser.setStatus(EndEntityConstants.STATUS_NEW);
-                adminUser.setTokenType(SecConst.TOKEN_SOFT_JKS);
+                adminUser.setTokenType(EndEntityConstants.TOKEN_SOFT_JKS);
                 adminUser.setEndEntityProfileId(endEntityProfileSession.getEndEntityProfileId(WS_EEPROF_EI));
                 adminUser.setCertificateProfileId(cpid);
                 adminUser.setType(new EndEntityType(EndEntityTypes.ENDUSER, EndEntityTypes.ADMINISTRATOR));
@@ -1916,7 +1919,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             boolean certfound = false;
             for (final Certificate expirewscert : certs) {
                 java.security.cert.Certificate expirecert = CertificateHelper.getCertificate(expirewscert.getCertificateData());
-                if (StringUtils.equalsIgnoreCase(CertTools.getSubjectDN(cert1), CertTools.getSubjectDN(expirecert))) {
+                if (Strings.CI.equals(CertTools.getSubjectDN(cert1), CertTools.getSubjectDN(expirecert))) {
                     certfound = true;
                     break;
                 }
@@ -1962,10 +1965,10 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             boolean foundcert2 = false;
             for(Certificate expirewscert : certs) {
                 java.security.cert.Certificate expirecert = CertificateHelper.getCertificate(expirewscert.getCertificateData());
-                if(StringUtils.equalsIgnoreCase(CertTools.getSubjectDN(cert1), CertTools.getSubjectDN(expirecert)) && StringUtils.equalsIgnoreCase(CertTools.getIssuerDN(cert1), CertTools.getIssuerDN(expirecert))) {
+                if(Strings.CI.equals(CertTools.getSubjectDN(cert1), CertTools.getSubjectDN(expirecert)) && Strings.CI.equals(CertTools.getIssuerDN(cert1), CertTools.getIssuerDN(expirecert))) {
                     foundcert1 = true;
                 }
-                if(StringUtils.equalsIgnoreCase(CertTools.getSubjectDN(cert2), CertTools.getSubjectDN(expirecert)) && StringUtils.equalsIgnoreCase(CertTools.getIssuerDN(cert2), CertTools.getIssuerDN(expirecert))) {
+                if(Strings.CI.equals(CertTools.getSubjectDN(cert2), CertTools.getSubjectDN(expirecert)) && Strings.CI.equals(CertTools.getIssuerDN(cert2), CertTools.getIssuerDN(expirecert))) {
                     foundcert2 = true;
                 }
             }
@@ -1980,10 +1983,10 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             foundcert2 = false;
             for(Certificate expirewscert : certs) {
                 java.security.cert.Certificate expirecert = CertificateHelper.getCertificate(expirewscert.getCertificateData());
-                if(StringUtils.equalsIgnoreCase(CertTools.getSubjectDN(cert1), CertTools.getSubjectDN(expirecert)) && StringUtils.equalsIgnoreCase(CertTools.getIssuerDN(cert1), CertTools.getIssuerDN(expirecert))) {
+                if(Strings.CI.equals(CertTools.getSubjectDN(cert1), CertTools.getSubjectDN(expirecert)) && Strings.CI.equals(CertTools.getIssuerDN(cert1), CertTools.getIssuerDN(expirecert))) {
                     foundcert1 = true;
                 }
-                if(StringUtils.equalsIgnoreCase(CertTools.getSubjectDN(cert2), CertTools.getSubjectDN(expirecert)) && StringUtils.equalsIgnoreCase(CertTools.getIssuerDN(cert2), CertTools.getIssuerDN(expirecert))) {
+                if(Strings.CI.equals(CertTools.getSubjectDN(cert2), CertTools.getSubjectDN(expirecert)) && Strings.CI.equals(CertTools.getIssuerDN(cert2), CertTools.getIssuerDN(expirecert))) {
                     foundcert2 = true;
                 }
             }
@@ -2045,7 +2048,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             errorCode = e.getFaultInfo().getErrorCode();
         }
         assertNotNull("error code should not be null", errorCode);
-        assertEquals(errorCode.getInternalErrorCode(), org.cesecore.ErrorCode.CA_NOT_EXISTS.getInternalErrorCode());
+        assertEquals(errorCode.getInternalErrorCode(), com.keyfactor.ErrorCode.CA_NOT_EXISTS.getInternalErrorCode());
 
         // restore CA name
         user1.setCaName(getAdminCAName());
@@ -2060,7 +2063,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         }
 
         assertNotNull("error code should not be null", errorCode);
-        assertEquals(errorCode.getInternalErrorCode(), org.cesecore.ErrorCode.EE_PROFILE_NOT_EXISTS.getInternalErrorCode());
+        assertEquals(errorCode.getInternalErrorCode(), com.keyfactor.ErrorCode.EE_PROFILE_NOT_EXISTS.getInternalErrorCode());
 
         // restore EE profile
         user1.setEndEntityProfileName("EMPTY");
@@ -2075,7 +2078,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         }
 
         assertNotNull("error code should not be null", errorCode);
-        assertEquals(errorCode.getInternalErrorCode(), org.cesecore.ErrorCode.CERT_PROFILE_NOT_EXISTS.getInternalErrorCode());
+        assertEquals(errorCode.getInternalErrorCode(), com.keyfactor.ErrorCode.CERT_PROFILE_NOT_EXISTS.getInternalErrorCode());
 
         // restore Certificate profile
         user1.setCertificateProfileName("ENDUSER");
@@ -2090,7 +2093,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         }
 
         assertNotNull("error code should not be null", errorCode);
-        assertEquals(errorCode.getInternalErrorCode(), org.cesecore.ErrorCode.UNKOWN_TOKEN_TYPE.getInternalErrorCode());
+        assertEquals(errorCode.getInternalErrorCode(), com.keyfactor.ErrorCode.UNKOWN_TOKEN_TYPE.getInternalErrorCode());
     }
 
     protected void errorOnGeneratePkcs10() throws Exception {
@@ -2112,7 +2115,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         ErrorCode errorCode = null;
         // ///// Check Error.LOGIN_ERROR ///////
         KeyPair keys = KeyTools.genKeys("1024", AlgorithmConstants.KEYALGORITHM_RSA);
-        PKCS10CertificationRequest pkcs10 = CertTools.genPKCS10CertificationRequest(AlgorithmConstants.SIGALG_SHA256_WITH_RSA, CertTools.stringToBcX500Name("CN=WSTESTUSER30"),
+        PKCS10CertificationRequest pkcs10 = CertTools.genPKCS10CertificationRequest(AlgorithmConstants.SIGALG_SHA256_WITH_RSA, DnComponents.stringToBcX500Name("CN=WSTESTUSER30"),
                 keys.getPublic(), new DERSet(), keys.getPrivate(), null);
         try {
             ejbcaraws.pkcs10Request("WSTESTUSER30", PASSWORD, new String(Base64.encode(pkcs10.getEncoded())), null,
@@ -2121,12 +2124,12 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             errorCode = e.getFaultInfo().getErrorCode();
         }
         assertNotNull("error code should not be null", errorCode);
-        assertEquals(org.cesecore.ErrorCode.LOGIN_ERROR.getInternalErrorCode(), errorCode.getInternalErrorCode());
+        assertEquals(com.keyfactor.ErrorCode.LOGIN_ERROR.getInternalErrorCode(), errorCode.getInternalErrorCode());
         errorCode = null;
         // ///// Check Error.USER_WRONG_STATUS ///////
         user1.setStatus(EndEntityConstants.STATUS_REVOKED);
         ejbcaraws.editUser(user1);
-        pkcs10 = CertTools.genPKCS10CertificationRequest(AlgorithmConstants.SIGALG_SHA256_WITH_RSA, CertTools.stringToBcX500Name("CN=WSTESTUSER30"),
+        pkcs10 = CertTools.genPKCS10CertificationRequest(AlgorithmConstants.SIGALG_SHA256_WITH_RSA, DnComponents.stringToBcX500Name("CN=WSTESTUSER30"),
                 keys.getPublic(), new DERSet(), keys.getPrivate(), null);
         try {
             ejbcaraws.pkcs10Request("WSTESTUSER30", "foo1234", new String(Base64.encode(pkcs10.getEncoded())), null,
@@ -2135,12 +2138,12 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             errorCode = e.getFaultInfo().getErrorCode();
         }
         assertNotNull("error code should not be null", errorCode);
-        assertEquals(org.cesecore.ErrorCode.USER_WRONG_STATUS.getInternalErrorCode(), errorCode.getInternalErrorCode());
+        assertEquals(com.keyfactor.ErrorCode.USER_WRONG_STATUS.getInternalErrorCode(), errorCode.getInternalErrorCode());
         // PKCS#10 signed by a different key than the public key in the request (Proof Of Possession fail)
         user1.setStatus(EndEntityConstants.STATUS_NEW);
         ejbcaraws.editUser(user1);
         final KeyPair anotherKeyPair = KeyTools.genKeys("1024", AlgorithmConstants.KEYALGORITHM_RSA);
-        pkcs10 = CertTools.genPKCS10CertificationRequest(AlgorithmConstants.SIGALG_SHA256_WITH_RSA, CertTools.stringToBcX500Name("CN=WSTESTUSER30"),
+        pkcs10 = CertTools.genPKCS10CertificationRequest(AlgorithmConstants.SIGALG_SHA256_WITH_RSA, DnComponents.stringToBcX500Name("CN=WSTESTUSER30"),
                 keys.getPublic(), new DERSet(), anotherKeyPair.getPrivate(), null);
         log.info("About to request wrongly signed PKCS#10...");
         try {
@@ -2150,7 +2153,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
         } catch (EjbcaException_Exception e) {
             log.info(e.getMessage(), e);
             errorCode = e.getFaultInfo().getErrorCode();
-            assertEquals(org.cesecore.ErrorCode.BAD_REQUEST_SIGNATURE.getInternalErrorCode(), errorCode.getInternalErrorCode());
+            assertEquals(com.keyfactor.ErrorCode.BAD_REQUEST_SIGNATURE.getInternalErrorCode(), errorCode.getInternalErrorCode());
         }
         log.trace("<errorOnGeneratePkcs10");
     }
@@ -2180,7 +2183,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             ejbcaraws.pkcs12Req("WSTESTUSER31", "foo1234", null, "1024", AlgorithmConstants.KEYALGORITHM_RSA);
         } catch (EjbcaException_Exception ex) {
             errorCode = ex.getFaultInfo().getErrorCode();
-            assertEquals(org.cesecore.ErrorCode.BAD_USER_TOKEN_TYPE.getInternalErrorCode(), errorCode.getInternalErrorCode());
+            assertEquals(com.keyfactor.ErrorCode.BAD_USER_TOKEN_TYPE.getInternalErrorCode(), errorCode.getInternalErrorCode());
         }
         assertNotNull(errorCode);
         errorCode = null;
@@ -2193,7 +2196,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             ejbcaraws.pkcs12Req("WSTESTUSER31", PASSWORD, null, "1024", AlgorithmConstants.KEYALGORITHM_RSA);
         } catch (EjbcaException_Exception ex) {
             errorCode = ex.getFaultInfo().getErrorCode();
-            assertEquals(org.cesecore.ErrorCode.LOGIN_ERROR.getInternalErrorCode(), errorCode.getInternalErrorCode());
+            assertEquals(com.keyfactor.ErrorCode.LOGIN_ERROR.getInternalErrorCode(), errorCode.getInternalErrorCode());
         }
         assertNotNull(errorCode);
         errorCode = null;
@@ -2207,7 +2210,7 @@ public abstract class CommonEjbcaWs extends CaTestCase {
             ejbcaraws.pkcs12Req("WSTESTUSER31", "foo1234", null, "1024", AlgorithmConstants.KEYALGORITHM_RSA);
         } catch (EjbcaException_Exception ex) {
             errorCode = ex.getFaultInfo().getErrorCode();
-            assertEquals(org.cesecore.ErrorCode.USER_WRONG_STATUS.getInternalErrorCode(), errorCode.getInternalErrorCode());
+            assertEquals(com.keyfactor.ErrorCode.USER_WRONG_STATUS.getInternalErrorCode(), errorCode.getInternalErrorCode());
         }
         assertNotNull(errorCode);
     }

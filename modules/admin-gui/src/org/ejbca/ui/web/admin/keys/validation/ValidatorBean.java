@@ -13,28 +13,25 @@
 
 package org.ejbca.ui.web.admin.keys.validation;
 
+import java.io.IOException;
 import java.io.Serializable;
+import java.security.cert.CertificateParsingException;
+import java.security.cert.X509Certificate;
 import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.faces.application.FacesMessage;
-import javax.faces.component.UIComponent;
-import javax.faces.component.html.HtmlPanelGrid;
-import javax.faces.component.html.HtmlSelectOneMenu;
-import javax.faces.context.FacesContext;
-import javax.faces.event.AjaxBehaviorEvent;
-import javax.faces.model.SelectItem;
-import javax.faces.validator.ValidatorException;
+import com.keyfactor.CesecoreException;
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CertTools;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.cesecore.CesecoreException;
-import org.cesecore.ErrorCode;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificates.certificate.CertificateConstants;
@@ -47,9 +44,13 @@ import org.cesecore.keys.validation.KeyValidationFailedActions;
 import org.cesecore.keys.validation.KeyValidatorBase;
 import org.cesecore.keys.validation.KeyValidatorDateConditions;
 import org.cesecore.keys.validation.KeyValidatorDoesntExistsException;
+import org.cesecore.keys.validation.KeyValidatorExistsException;
 import org.cesecore.keys.validation.KeyValidatorSessionLocal;
 import org.cesecore.keys.validation.KeyValidatorSettingsTemplate;
-import org.cesecore.keys.validation.PhasedValidator;
+import org.cesecore.keys.validation.LinterProfile;
+import org.cesecore.keys.validation.StaticUserInterfaceValidator;
+import org.cesecore.keys.validation.TestableValidator;
+import org.cesecore.keys.validation.UiCallBackList;
 import org.cesecore.keys.validation.Validator;
 import org.cesecore.keys.validation.ValidatorBase;
 import org.cesecore.keys.validation.ValidatorFactory;
@@ -60,14 +61,30 @@ import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.ui.psm.jsf.JsfDynamicUiPsmFactory;
 import org.ejbca.ui.web.admin.BaseManagedBean;
+import org.primefaces.event.FileUploadEvent;
+import org.primefaces.model.file.UploadedFile;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.component.UIComponent;
+import jakarta.faces.component.html.HtmlPanelGrid;
+import jakarta.faces.component.html.HtmlSelectOneMenu;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.event.AjaxBehaviorEvent;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.model.SelectItemGroup;
+import jakarta.faces.validator.ValidatorException;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
 
 /**
  * JSF MBean backing the edit key validators page.
  *
  */
-// Declarations in faces-config.xml
-//@javax.faces.bean.ViewScoped
-//@javax.faces.bean.ManagedBean(name="validatorBean")
+@Named("validatorBean")
+@ViewScoped
 public class ValidatorBean extends BaseManagedBean implements Serializable {
 
     private static final long serialVersionUID = -2889613238729145716L;
@@ -84,32 +101,61 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
     @EJB
     private KeyValidatorSessionLocal keyValidatorSession;
 
-    // Declarations in faces-config.xml
-    // @javax.faces.bean.ManagedProperty(value="#{validatorsBean}")
+    @Inject
     private ValidatorsBean validatorsBean;
-
-    public ValidatorBean() {
-        super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.VALIDATORVIEW.resource());
-    }
     
     /** The validators ID. */
     private int validatorId;
     
-    /** Selected key validator. */
-    private Validator validator = null;
+    /** Map contains a potential validator of each type, so that we don't lose values when we switch. */
+    private Validator stagedValidator;
 
     /** Dynamic UI PIM component. */
     private DynamicUiModel uiModel;
 
     /** Dynamic UI PSM component. */
-    private HtmlPanelGrid dataGrid;
+    private transient HtmlPanelGrid dataGrid;
+    
+    /** UploadedFile for handling the upload process */
+    private transient UploadedFile testFile;
+    /** This holds the actual byte data of the uploaded file. This is here to make the upload play nicer with high availability. */
+    private byte[] testFileBytes;
+    private String testResults = "";
 
+    public ValidatorBean() {
+        super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.VALIDATORVIEW.resource());
+    }
+    
+    @PostConstruct
+    public void postConstruct() {    
+        //if ID is something other than -1, then we're editing an existing validator, otherwise creating one. 
+        final int identifier = (validatorsBean.getValidatorId() == null  || validatorsBean.wasCloned() ? -1 : validatorsBean.getValidatorId());
+        Validator validator;
+        
+        if (validatorsBean.wasCloned()) {
+            validator = keyValidatorSession.getValidator(validatorsBean.getValidatorId());
+            validator.setProfileId(-1);
+            validator.setProfileName("Copy of " + validator.getProfileName());
+        } else {
+            if (identifier == -1) {
+                //If new,  create a brand new one with the default type           
+                String validatorType = getSortedListOfValidators().get(0).getValidatorTypeIdentifier();
+                validator = ValidatorFactory.INSTANCE.getArcheType(validatorType);
+            } else {
+                validator = keyValidatorSession.getValidator(identifier);
+            }
+        }
+        setValidatorId(identifier);
+        initializeDynamicUI(validator);
+
+        this.stagedValidator = validator;
+    }
+    
     /**
      * Resets the dynamic UI properties PSM.
      */
     private void reset() {
         setValidatorId(-1);
-        validator = null;
     }
     
     /**
@@ -149,8 +195,7 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
     }
     
     public String getValidatorType() {
-        final Validator v = getValidator();
-        return v == null ? null : v.getValidatorTypeIdentifier();
+        return stagedValidator.getValidatorTypeIdentifier();
     }
   
     /**˛
@@ -158,16 +203,19 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
      * @param type the type {@link ValidatorBase#getValidatorTypeIdentifier()}.
      */
     public void setValidatorType(final String type) {
-        final String oldType = validator.getValidatorTypeIdentifier();
-        if (!oldType.equals(type)) {
-            if (log.isDebugEnabled()) {
-                log.debug("Change key validator type from " + oldType + " to " + type);
-            }
-            setValidator(ValidatorFactory.INSTANCE.getArcheType(type));
-            getValidator().setDataMap(getValidator().getDataMap());
-            getValidator().setProfileId(validatorsBean.getValidatorId());
-            getValidator().setProfileName(validatorsBean.getValidatorName());
+        if (!stagedValidator.getValidatorTypeIdentifier().equals(type)) {
+            //If we changed type, create a new validator with some of the same values
+            Validator validator = ValidatorFactory.INSTANCE.getArcheType(type);
+            validator.setProfileName(stagedValidator.getProfileName());
+            validator.setCertificateProfileIds(stagedValidator.getCertificateProfileIds());
+            validator.setDescription(stagedValidator.getDescription());
+            validator.setFailedAction(stagedValidator.getFailedAction());
+            validator.setNotApplicableAction(stagedValidator.getNotApplicableAction());
+            validator.setAllCertificateProfileIds(stagedValidator.isAllCertificateProfileIds());
+            initializeDynamicUI(validator);
+            this.stagedValidator = validator;
         }
+
     }
     /**
      * Processes the issuance phase changed event and renders the concrete validator view. 
@@ -203,20 +251,11 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
      * @return the Validator or null if no validator is selected.
      */
     public Validator getValidator() {
-        // @ViewScoped: If the back link was called it may happen that the same view is rendered again with another validator.
-        final int newId = ( validatorsBean.getValidatorId() != null ? validatorsBean.getValidatorId() : -1);
-        final int oldId = getValidatorId();
-        if (validator != null && oldId != newId) {
-            reset();
-        }
-        if (validator == null && newId != -1) {
-            if (log.isDebugEnabled()) {
-                log.debug("Request validator with id " + newId);
-            }
-            setValidatorId(newId);         
-            setValidator(keyValidatorSession.getValidator(newId));
-        }
-        // (Re-)initialize dynamic UI PSM.
+        return stagedValidator;
+     }
+    
+    private void initializeDynamicUI(final Validator validator) {
+     // (Re-)initialize dynamic UI PSM.
         if (validator instanceof DynamicUiModelAware) {
             if (uiModel == null || !uiModel.equals(((DynamicUiModelAware) validator).getDynamicUiModel())) {
                 ((DynamicUiModelAware) validator).initDynamicUiModel();
@@ -231,23 +270,14 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
                 }
             }
         }
-        return validator;
-     }
-    
-     /**
-      * Sets the current validator.
-      * @param validator the validator.
-      */
-     public void setValidator(final Validator validator) {
-         this.validator = validator;
-     }
+    }
 
      /**
       * Gets the validators ID.
-      * @return the ID.
+      * @return the ID in String format
       */
-    public int getValidatorId() {
-        return validatorId;
+    public String getValidatorId() {
+        return (validatorId != -1 ? String.valueOf(validatorId) : "ID will be assigned on clicking Save");
     }
 
     /**
@@ -257,6 +287,14 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
     public void setValidatorId(int validatorId) {
         this.validatorId = validatorId;
     }
+    
+    public String getValidatorName() {
+        return stagedValidator.getProfileName();
+    }  
+    
+    public void setValidatorName(final String validatorName) {
+        this.stagedValidator.setProfileName(validatorName);
+    }
 
     /**
      * Gets the dynamic UI properties PSM component as HTML data grid.
@@ -264,6 +302,11 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
      * @throws DynamicUiModelException if the PSM could not be initialized.
      */
     public HtmlPanelGrid getDataGrid() throws DynamicUiModelException {
+        // if this bean is deserialized on another VM, the UI components
+        // need to be regenerated
+        if (dataGrid == null) {
+            initializeDynamicUI(stagedValidator);
+        }
         return dataGrid;
     }
 
@@ -303,22 +346,27 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
      *
      * @return List of the available key validator types
      */
-    public List<SelectItem> getAvailableValidators() {
+    public List<SelectItem> getAvailableValidators() {      
+        final List<SelectItem> ret = new ArrayList<>();
+        for (final Validator validator : getSortedListOfValidators()) {
+            ret.add(new SelectItem(validator.getValidatorTypeIdentifier(), validator.getLabel()));
+        }
+        return ret;
+    }
+    
+    private List<Validator> getSortedListOfValidators() {
         final List<Class<?>> excludeClasses = new ArrayList<>();
         if (!((GlobalConfiguration) configurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID)).getEnableExternalScripts()) {
             excludeClasses.add(ExternalCommandCertificateValidator.class);
         }
-        final List<SelectItem> ret = new ArrayList<>();
-        for (final Validator validator : ValidatorFactory.INSTANCE.getAllImplementations(excludeClasses)) {
-            ret.add(new SelectItem(validator.getValidatorTypeIdentifier(), validator.getLabel()));
-        }
-        Collections.sort(ret, new Comparator<SelectItem>() {
+        List<Validator> result = ValidatorFactory.INSTANCE.getAllImplementations(excludeClasses);
+        result.sort( new Comparator<Validator>() {
             @Override
-            public int compare(SelectItem o1, SelectItem o2) {
+            public int compare(Validator o1, Validator o2) {
                 return o1.getLabel().compareToIgnoreCase(o2.getLabel());
             }
         });
-        return ret;
+        return result;
     }
 
     /**
@@ -353,11 +401,8 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
      */
     public List<SelectItem> getApplicablePhases() {
         final List<SelectItem> result = new ArrayList<>();
-        final Validator v = getValidator();
-        if (v != null) {
-            for (Integer index : ((PhasedValidator) v).getApplicablePhases()) {
-                result.add(new SelectItem(index, getEjbcaWebBean().getText(IssuancePhase.fromIndex(index).getLabel())));
-            }
+        for (Integer index : stagedValidator.getApplicablePhases()) {
+            result.add(new SelectItem(index, getEjbcaWebBean().getText(IssuancePhase.fromIndex(index).getLabel())));
         }
         return result;
     }
@@ -488,6 +533,7 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
      */
     public String cancel() {
         reset();
+        validatorsBean.actionCancel();;
         return "done";
     }
 
@@ -496,27 +542,47 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
      * @return the navigation outcome defined in faces-config.xml.
      */
     public String save() {
-        final Validator validator = getValidator();
         if (log.isDebugEnabled()) {
-            log.debug("Try to save validator: " + validator);
+            log.debug("Try to save validator: " + stagedValidator);
         }
+       
+        Map<String, Integer> existingValidators = keyValidatorSession.getKeyValidatorNameToIdMap();
         try {
-            if (validator instanceof DynamicUiModelAware) {
-                ((DynamicUiModelAware) validator).getDynamicUiModel().writeProperties(((ValidatorBase) validator).getRawData());
+            if (stagedValidator instanceof DynamicUiModelAware) {
+                ((DynamicUiModelAware) stagedValidator).getDynamicUiModel().writeProperties(((ValidatorBase) stagedValidator).getRawData());
             }
-            keyValidatorSession.changeKeyValidator(getAdmin(), validator);
+            if (validatorId == -1) {
+                //Check that we don't overwrite an existing validator
+                if(existingValidators.keySet().contains(stagedValidator.getProfileName())) {
+                    addNonTranslatedErrorMessage("Validator of name " + stagedValidator.getProfileName() + " already exists.");
+                    return StringUtils.EMPTY;
+                } else {
+                    keyValidatorSession.addKeyValidator(getAdmin(), stagedValidator);
+                }
+            } else {
+                if(existingValidators.keySet().contains(stagedValidator.getProfileName()) && existingValidators.get(stagedValidator.getProfileName()) != validatorId) {
+                    addNonTranslatedErrorMessage("Validator of name " + stagedValidator.getProfileName() + " already exists.");
+                    return StringUtils.EMPTY;
+                } else {
+                    stagedValidator.setProfileId(validatorId);
+                    keyValidatorSession.changeKeyValidator(getAdmin(), stagedValidator);
+                }
+            }
             addInfoMessage("VALIDATORSAVED");
             reset();
+            validatorsBean.savedFromTemplate();
             return "done";
         } catch (AuthorizationDeniedException e) {
-            addNonTranslatedErrorMessage("Not authorized to edit validator " + validator.getProfileName());
+            addNonTranslatedErrorMessage("Not authorized to edit validator " + stagedValidator.getProfileName());
         } catch (KeyValidatorDoesntExistsException e) {
             // NOPMD: ignore do nothing
+        } catch (KeyValidatorExistsException e) {
+            addNonTranslatedErrorMessage("Validator of name " + stagedValidator.getProfileName() + " already exists.");
         } catch (CesecoreException e) {
             if (e.getErrorCode().equals(ErrorCode.DOMAIN_BLACKLIST_FILE_PARSING_FAILED)) {
-            addNonTranslatedErrorMessage("Failed to save domain list validator. " + e.getMessage());
+                addNonTranslatedErrorMessage("Failed to save domain list validator. " + e.getMessage());
             } else {
-            addNonTranslatedErrorMessage("An exception occured: " + e.getMessage());
+                addNonTranslatedErrorMessage("An exception occured: " + e.getMessage());
             }
         }
         return StringUtils.EMPTY;
@@ -596,7 +662,7 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
     }
 
     private boolean isApprovalRequestPhase() {
-        return validator != null && validator.getPhase() == IssuancePhase.APPROVAL_VALIDATION.getIndex();
+        return stagedValidator != null && stagedValidator.getPhase() == IssuancePhase.APPROVAL_VALIDATION.getIndex();
     }
 
     /**
@@ -611,4 +677,166 @@ public class ValidatorBean extends BaseManagedBean implements Serializable {
         }
         return result;
     }
+
+    public String getDescription() {
+        return stagedValidator.getDescription();
+    }
+
+    public void setDescription(String description) {
+        stagedValidator.setDescription(description);
+    }
+    
+    public boolean isAllCertificateProfileIds() {
+        return stagedValidator.isAllCertificateProfileIds();
+    }
+    
+    public void setAllCertificateProfileIds(boolean allCertificateProfileIds) {
+        stagedValidator.setAllCertificateProfileIds(allCertificateProfileIds);
+    }
+    
+    public int getFailedAction() {
+        return stagedValidator.getFailedAction();
+    }
+    
+    public void setFailedAction(int failedAction) {
+        stagedValidator.setFailedAction(failedAction);
+    }
+    
+    public int getNotApplicableAction() {
+        return stagedValidator.getNotApplicableAction();
+    }
+    
+    public void setNotApplicableAction(int notApplicableAction) {
+        stagedValidator.setNotApplicableAction(notApplicableAction);
+    }
+    
+    /**
+     * 
+     * @return true if validator has a statically defined UI
+     */
+    public boolean isStatic() {
+        return stagedValidator instanceof StaticUserInterfaceValidator;
+    }
+
+    /**
+     * @return true if "Not applicable" 
+     */
+    public boolean shouldRenderNotApplicable() {
+        return !stagedValidator.isValidatorAlwaysApplicable();
+    }
+    
+    /**
+     * 
+     * @return true of validator defines it own UI
+     */
+    public boolean isDynamic() {
+        return stagedValidator instanceof DynamicUiModelAware;
+    }
+    
+    public String getStaticPage() {
+        if (stagedValidator instanceof StaticUserInterfaceValidator) {
+            return ((StaticUserInterfaceValidator) stagedValidator).getStaticPage();
+        } else {
+            return "";
+        }
+    }
+    
+    //This method is written intentionally vague on context. While it's initially used to display a group of profiles
+    //as retrieved from the pkimetal validator, it could extended to be used for multiple different values by adding a differentiator
+    //as a oarameter. 
+    public List<SelectItem> getGroupList() {
+        if (stagedValidator instanceof UiCallBackList) {
+            UiCallBackList uiCallBackList = (UiCallBackList) stagedValidator;
+            Map<String, Set<LinterProfile>> linterProfileList = uiCallBackList.getProfileList().getProfiles();
+            List<SelectItem> groupedList = new ArrayList<>();
+            for(String key : linterProfileList.keySet()) {
+                SelectItemGroup group = new SelectItemGroup(key);
+                List<SelectItem> selectItems = new ArrayList<>();
+                for(LinterProfile profile : linterProfileList.get(key)) {
+                    selectItems.add(new SelectItem(profile.getName(), profile.getName()));
+                }
+                group.setSelectItems(selectItems);
+                groupedList.add(group);
+            }
+            return groupedList;
+        } else {
+            return new ArrayList<>();
+        }  
+    }
+    
+    /**
+     * Allows any validator that implements the TestableValidator interface to run a test 
+     */
+    public void testValidator() {
+        if(stagedValidator instanceof TestableValidator) {
+            if(testFileBytes == null) {
+                FacesMessage message = new FacesMessage(FacesMessage.SEVERITY_WARN, "Failure.", "No file has been uploaded.");
+                FacesContext.getCurrentInstance().addMessage(null, message);
+            } else {
+                try {
+                    X509Certificate testCertificate = CertTools.getCertfromByteArray(testFileBytes, X509Certificate.class);
+                    List<String> result = ((TestableValidator) stagedValidator).test(testCertificate);
+                    if (result.isEmpty()) {
+                        testResults = "Test certificate was validated without error.";
+                    } else {
+                        StringBuilder stringBuilder = new StringBuilder();
+                        for (String errorMessage : result) {
+                            stringBuilder.append(errorMessage + "\n");
+                        }
+                        testResults = "Validation failure(s):\n\n" + stringBuilder.toString();
+                    }
+                } catch (CertificateParsingException e) {
+                    FacesMessage message = new FacesMessage(FacesMessage.SEVERITY_WARN, "Failure.", "Could not parse file as an X509 Certificate: " + e.getMessage());
+                    FacesContext.getCurrentInstance().addMessage(null, message);
+                    if (log.isDebugEnabled()) {
+                        log.debug("Could not parse file as an X509 Certificate: " + e.getMessage(), e);
+                    }
+                }
+            }
+        }
+    }
+
+    public UploadedFile getTestFile() {
+        return testFile;
+    }
+
+    public void setTestFile(UploadedFile testFile) throws IOException {
+        try {
+            if (testFile != null) {
+                this.testFileBytes = IOUtils.toByteArray(testFile.getInputStream());
+            }
+        } catch (IOException e) {
+            FacesMessage message = new FacesMessage(FacesMessage.SEVERITY_WARN, "Failure.", "Could not parse uploaded file: " + e.getMessage());
+            FacesContext.getCurrentInstance().addMessage(null, message);
+            if (log.isDebugEnabled()) {
+                log.debug("Could not parse uploaded file: " + e.getMessage(), e);
+            }
+        }
+    }
+    
+    public void handleFileUpload(FileUploadEvent event) throws IOException {
+        if (stagedValidator instanceof TestableValidator) {
+            try {
+                this.testFileBytes = IOUtils.toByteArray(event.getFile().getInputStream());
+                FacesMessage message = new FacesMessage(FacesMessage.SEVERITY_INFO, "Success!", event.getFile().getFileName() + " is uploaded.");
+                FacesContext.getCurrentInstance().addMessage(null, message);
+            } catch (IOException e) {
+                FacesMessage message = new FacesMessage(FacesMessage.SEVERITY_WARN, "Failure.", "Could not parse uploaded file: " + e.getMessage());
+                FacesContext.getCurrentInstance().addMessage(null, message);
+                if (log.isDebugEnabled()) {
+                    log.debug("Could not parse uploaded file: " + e.getMessage(), e);
+                }
+            }
+        }   
+    }
+    
+    public boolean hasTestResults() {
+        return StringUtils.isNotEmpty(testResults);
+    }
+    
+    public String getTestResults() {
+        return testResults.replace("\n", "<br>");
+    }
+
+    
 }

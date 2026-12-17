@@ -1,3 +1,17 @@
+/*************************************************************************
+ *                                                                       *
+ *  EJBCA Community: The OpenSource Certificate Authority                *
+ *                                                                       *
+ *  This software is free software; you can redistribute it and/or       *
+ *  modify it under the terms of the GNU Lesser General Public           *
+ *  License as published by the Free Software Foundation; either         *
+ *  version 2.1 of the License, or any later version.                    *
+ *                                                                       *
+ *  See terms of license at gnu.org.                                     *
+ *                                                                       *
+ *************************************************************************/
+ 
+ 
 package org.ejbca.util.crypto;
 // Copyright (c) 2006 Damien Miller <djm@mindrot.org>
 //
@@ -15,6 +29,12 @@ package org.ejbca.util.crypto;
 
 import java.io.UnsupportedEncodingException;
 import java.security.SecureRandom;
+
+import org.apache.commons.lang3.StringUtils;
+import org.apache.log4j.Logger;
+import org.cesecore.config.CesecoreConfiguration;
+
+import com.keyfactor.util.RandomHelper;
 
 /**
  * BCrypt implements OpenBSD-style Blowfish password hashing using
@@ -65,6 +85,8 @@ import java.security.SecureRandom;
  * @version $Id$
  */
 public class BCrypt {
+	private static final Logger log = Logger.getLogger(BCrypt.class);
+
 	// BCrypt parameters
 	private static final int GENSALT_DEFAULT_LOG2_ROUNDS = 10;
 	private static final int BCRYPT_SALT_LEN = 16;
@@ -744,7 +766,7 @@ public class BCrypt {
 	 * @return	an encoded salt value
 	 */
 	public static String gensalt(final int log_rounds) {
-		return gensalt(log_rounds, new SecureRandom());
+		return gensalt(log_rounds, RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm()));
 	}
 
 	/**
@@ -765,6 +787,10 @@ public class BCrypt {
 	 * @return	true if the passwords match, false otherwise
 	 */
 	public static boolean checkpw(final String plaintext, final String hashed) {
+		if (StringUtils.isEmpty(hashed)) { // Avoid StringIndexOutOfBoundsException in hashpw()
+			log.trace("No password set. Password check fails");
+			return false;
+		}
 		return (hashed.compareTo(hashpw(plaintext, hashed)) == 0);
 	}
 }

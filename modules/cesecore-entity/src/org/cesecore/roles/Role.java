@@ -16,27 +16,28 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.cesecore.internal.UpgradeableDataHashMap;
 import org.cesecore.util.Named;
 
 /**
  * A Role contains access rules and meta data about the Role (roleId, nameSpace, roleName).
- * 
+ *
  * "roleId" is unique per installation and assigned when a role is persisted the first time (created on storage).
  * "nameSpace" and "roleName" is unique per installation and is the human readable reference of a Role.
- * 
+ *
  * The empty nameSpace is persisted as NULL, but can also be denoted as empty String for database agnostic behavior.
- * 
+ *
  * The purpose of nameSpace is that multiple isolated user groups of the same EJBCA installation can use the same
  * roleName without knowledge of each others roles.
  * An administrator can only create new roles under a nameSpace that the administrator belong to, unless the admin
  * belongs to the empty nameSpace. This ensures continued isolation of user groups when adminstrators create new roles.
- * 
- * @version $Id$
+ *
+ * @deprecated Only used for RaMasterApi backwards compatibility in between 9.3.X and 9.4.X.
  */
+@Deprecated(since="9.4.1")
 public class Role extends UpgradeableDataHashMap implements Named, Comparable<Role> {
-    
+
     private static final long serialVersionUID = 1L;
 
     public static final float LATEST_VERSION = 1;
@@ -46,7 +47,7 @@ public class Role extends UpgradeableDataHashMap implements Named, Comparable<Ro
 
     private static final String KEY_ACCESS_RULES = "accessRules";
     private static final String KEY_ASSOCIATED_CSS = "associatedCss";
-    
+
     private int roleId;
     private String roleName;
     private String nameSpace;
@@ -110,11 +111,11 @@ public class Role extends UpgradeableDataHashMap implements Named, Comparable<Ro
     public String getName() {
         return roleName;
     }
-    
+
     public String getRoleName() {
         return roleName;
     }
-    
+
     public void setRoleName(final String roleName) {
         this.roleName = StringUtils.isEmpty(roleName) ? "" : roleName.trim();
     }
@@ -203,11 +204,11 @@ public class Role extends UpgradeableDataHashMap implements Named, Comparable<Ro
         }
         return true;
     }
-    
+
     public void setStyleId(int Id) {
         data.put(KEY_ASSOCIATED_CSS, Id);
     }
-    
+
     public int getStyleId() {
         Integer ret =  (Integer) data.get(KEY_ASSOCIATED_CSS);
         if (ret == null) {
@@ -219,7 +220,7 @@ public class Role extends UpgradeableDataHashMap implements Named, Comparable<Ro
 
     /**
      * Access rules are stored as map with pairs of "/resource/subresource/subsubresource" and STATE_ALLOW/STATE_DENY.
-     * 
+     *
      * Resource definitions are always recursive ("/resource/" with STATE_ALLOW implies "/resource/subresource/" with STATE_ALLOW etc.)
      */
     public LinkedHashMap<String, Boolean> getAccessRules() {
@@ -231,7 +232,7 @@ public class Role extends UpgradeableDataHashMap implements Named, Comparable<Ro
         }
         return ret;
     }
-    
+
     public void setAccessRules(LinkedHashMap<String, Boolean> accessRule) {
         data.put(KEY_ACCESS_RULES, accessRule);
     }
@@ -245,7 +246,7 @@ public class Role extends UpgradeableDataHashMap implements Named, Comparable<Ro
     public void normalizeAccessRules() {
         AccessRulesHelper.normalizeResources(getAccessRules());
     }
-    
+
     /** Remove redundant rules. Assumes normalized form. */
     public void minimizeAccessRules() {
         AccessRulesHelper.minimizeAccessRules(getAccessRules());

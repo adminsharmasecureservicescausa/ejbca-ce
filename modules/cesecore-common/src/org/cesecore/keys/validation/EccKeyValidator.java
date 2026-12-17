@@ -19,17 +19,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.jcajce.provider.asymmetric.util.EC5Util;
 import org.bouncycastle.math.ec.ECPoint;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
 import org.cesecore.profiles.Profile;
 import org.cesecore.util.ui.DynamicUiActionCallback;
 import org.cesecore.util.ui.DynamicUiCallbackException;
 import org.cesecore.util.ui.DynamicUiProperty;
+
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
 
 /**
  * Default ECC key validator using the Bouncy Castle BCECPublicKey implementation 
@@ -47,7 +48,7 @@ public class EccKeyValidator extends KeyValidatorBase {
     private static final Logger log = Logger.getLogger(EccKeyValidator.class);
 
     /** The key validator type. */
-    private static final String TYPE_IDENTIFIER = "ECC_KEY_VALIDATOR";
+    protected static final String TYPE_IDENTIFIER = "ECC_KEY_VALIDATOR";
 
     protected static final String CURVES = "ecCurves";
 
@@ -74,7 +75,7 @@ public class EccKeyValidator extends KeyValidatorBase {
     public void init() {
         super.init();
         if (null == data.get(CURVES)) {
-            setCurves(new ArrayList<String>());
+            setCurves(new ArrayList<>());
         }
         if (data.get(USE_FULL_PUBLIC_KEY_VALIDATION_ROUTINE) == null) {
             setUseFullPublicKeyValidationRoutine(true);
@@ -82,7 +83,7 @@ public class EccKeyValidator extends KeyValidatorBase {
     }
 
     @Override
-    @SuppressWarnings({"serial", "unchecked"})
+    @SuppressWarnings({"unchecked"})
     public void initDynamicUiModel() {
         super.initDynamicUiModel();
         final DynamicUiProperty<Integer> settingsTemplate = new DynamicUiProperty<>(Integer.class, SETTINGS_TEMPLATE, getSettingsTemplate(), KeyValidatorSettingsTemplate.types());
@@ -90,6 +91,7 @@ public class EccKeyValidator extends KeyValidatorBase {
         settingsTemplate.setLabels(KeyValidatorSettingsTemplate.map());
         settingsTemplate.setRequired(true);
         settingsTemplate.setActionCallback(new DynamicUiActionCallback() {
+            private static final long serialVersionUID = 1L;
             @Override
             public void action(final Object parameter) throws DynamicUiCallbackException {
                 final Map<Object, Object> oldValues = (Map<Object, Object>) data.clone();
@@ -102,16 +104,20 @@ public class EccKeyValidator extends KeyValidatorBase {
             }
         });
         uiModel.add(settingsTemplate);
-        final DynamicUiProperty<String> curves = new DynamicUiProperty<String>(String.class, CURVES, getCurvesAsString(), 
-                new ArrayList<>(AlgorithmTools.getFlatNamedEcCurvesMap(false).keySet())) {
+        final DynamicUiProperty<String> curves = new DynamicUiProperty<>(String.class, CURVES, getCurvesAsString(),
+                new ArrayList<>(AlgorithmTools.getFlatNamedEcCurvesMap().keySet())) {
+                    private static final long serialVersionUID = 1L;
+
                     @Override
                     public boolean isDisabled() { return isCurvesDisabled(); }
         };
-        curves.setLabels(AlgorithmTools.getFlatNamedEcCurvesMap(false));
+        curves.setLabels(AlgorithmTools.getFlatNamedEcCurvesMap());
         curves.setHasMultipleValues(true);
         curves.setRequired(true);
         uiModel.add(curves);
-        uiModel.add(new DynamicUiProperty<Boolean>(Boolean.class, USE_FULL_PUBLIC_KEY_VALIDATION_ROUTINE, isUseFullPublicKeyValidationRoutine()) {
+        uiModel.add(new DynamicUiProperty<>(Boolean.class, USE_FULL_PUBLIC_KEY_VALIDATION_ROUTINE, isUseFullPublicKeyValidationRoutine()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public boolean isDisabled() { return isPropertyDisabled(); }
         });
@@ -330,5 +336,10 @@ public class EccKeyValidator extends KeyValidatorBase {
     @Override
     protected Class<? extends Profile> getImplementationClass() {
         return EccKeyValidator.class;
+    }
+
+    @Override
+    public boolean isValidatorAlwaysApplicable() {
+        return false;
     }
 }

@@ -12,17 +12,19 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.config;
 
-import javax.servlet.http.HttpServletRequest;
-import javax.ws.rs.WebApplicationException;
-import javax.ws.rs.core.Context;
-import javax.ws.rs.core.MediaType;
-import javax.ws.rs.core.Response;
-import javax.ws.rs.core.Response.Status;
-import javax.ws.rs.ext.ExceptionMapper;
-import javax.ws.rs.ext.Provider;
+import jakarta.ejb.EJBException;
+import jakarta.el.ELException;
+import jakarta.faces.FacesException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.Response.Status;
+import jakarta.ws.rs.ext.ExceptionMapper;
+import jakarta.ws.rs.ext.Provider;
 
 import org.apache.log4j.Logger;
-import org.cesecore.CesecoreException;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
@@ -33,6 +35,10 @@ import org.ejbca.ui.web.rest.api.exception.RestException;
 import org.ejbca.ui.web.rest.api.io.response.ExceptionErrorRestResponse;
 import org.ejbca.ui.web.rest.api.io.response.ExceptionInfoRestResponse;
 import org.ejbca.ui.web.rest.api.io.response.ExceptionInfoRestResponse.ExceptionInfoRestResponseBuilder;
+
+import com.keyfactor.CesecoreException;
+
+import java.lang.reflect.InvocationTargetException;
 
 /**
  * General JAX-RS Exception handler to catch an Exception and create its appropriate response with error's status and error's message.
@@ -50,7 +56,9 @@ public class ExceptionHandler implements ExceptionMapper<Exception> {
     HttpServletRequest requestContext;
     
     @Override
-    public Response toResponse(Exception exception) {
+    public Response toResponse(Exception rootException) {
+        Throwable exception = unwrap(rootException);
+
         ExceptionErrorRestResponse exceptionErrorRestResponse = null;
         if (logger.isTraceEnabled()) {
             logger.trace("toResponse(" + exception.getClass().getName() + " exception)");
@@ -98,20 +106,65 @@ public class ExceptionHandler implements ExceptionMapper<Exception> {
         return getExceptionResponse(exceptionErrorRestResponse);
     }
 
+    private Throwable unwrap(Throwable throwable) {
+        if (throwable instanceof InvocationTargetException) {
+            throwable = ((InvocationTargetException) throwable).getTargetException();
+
+            return unwrap(throwable);
+        }
+
+        if (isCauseWrapped(throwable)) {
+            do {
+                throwable = throwable.getCause();
+            } while (isCauseWrapped(throwable));
+
+            return unwrap(throwable);
+        }
+
+        return throwable;
+    }
+
+    private static boolean isCauseWrapped(Throwable throwable) {
+        return throwable instanceof FacesException
+                || throwable instanceof EJBException
+                || throwable instanceof ELException
+                || isRuntimeLoophole(throwable)
+                ;
+    }
+
+    private static boolean isRuntimeLoophole(Throwable throwable) {
+        // IllegalStateException & RuntimeException without a message are just wrappers
+        return throwable != null &&
+                (
+                        (IllegalStateException.class.equals(throwable.getClass()) || RuntimeException.class.equals(throwable.getClass()))
+                                && wasInitiatedWithoutMessage(throwable)
+                );
+    }
+
+    private static boolean wasInitiatedWithoutMessage(Throwable throwable) {
+        // throwable has no message or its cause has a generated message
+        return throwable.getMessage() == null || throwable.getCause() != null &&
+                (
+                        throwable.getMessage().equals(throwable.getCause().toString())
+                                || throwable.getMessage().equals(throwable.getCause().getMessage())
+                );
+    }
+
     // Map managed exceptions (not of error nature)
-    private ExceptionInfoRestResponse mapManagedException(final Exception exception) {
+    private ExceptionInfoRestResponse mapManagedException(final Throwable exception) {
         switch (ExceptionClasses.fromClass(exception.getClass())) {
             // 202
             case WaitingForApprovalException:
                 WaitingForApprovalException e = (WaitingForApprovalException) exception;
                 ExceptionInfoRestResponseBuilder response = ExceptionInfoRestResponse.builder()
                     .statusCode(Status.ACCEPTED.getStatusCode())
-                    .infoMessage(exception.getMessage());
+                    .infoMessage(exception.getMessage())
+                    .requestId(e.getRequestId());
                 // Only link finalize for enrollment related requests
                 if (!(e.getMessage().equals(intres.getLocalizedMessage("ra.approvalrevoke")) ||
                       e.getMessage().equals(intres.getLocalizedMessage("ra.approvalcaactivation")))) {
                     response.link(getRestBaseUrl() + e.getRequestId() + "/finalize");
-                    
+
                 }
                 return response.build();
             default:
@@ -134,6 +187,7 @@ public class ExceptionHandler implements ExceptionMapper<Exception> {
             // 400
             case ApprovalException:
             case KeyStoreGeneralRaException:
+            case PublisherException:
                 return ExceptionErrorRestResponse.builder()
                         .errorCode(Status.BAD_REQUEST.getStatusCode())
                         .errorMessage(ejbcaException.getMessage())
@@ -223,11 +277,12 @@ public class ExceptionHandler implements ExceptionMapper<Exception> {
         }
     }
 
-    private ExceptionErrorRestResponse mapException(final Exception exception) {
+    private ExceptionErrorRestResponse mapException(final Throwable exception) {
         switch (ExceptionClasses.fromClass(exception.getClass())) {
             // 400
             case ApprovalRequestExecutionException:
             case ApprovalRequestExpiredException:
+            case KeyRecoveryNotAvailableException:
             case RoleExistsException:
                 return ExceptionErrorRestResponse.builder()
                         .errorCode(Status.BAD_REQUEST.getStatusCode())
@@ -243,6 +298,7 @@ public class ExceptionHandler implements ExceptionMapper<Exception> {
                         .build();
             // 404
             case EndEntityProfileNotFoundException:
+            case NoSuchEndEntityException:
             case RoleNotFoundException:
                 return ExceptionErrorRestResponse.builder()
                         .errorCode(Status.NOT_FOUND.getStatusCode())
@@ -262,6 +318,7 @@ public class ExceptionHandler implements ExceptionMapper<Exception> {
                         .build();
             // 422
             case EndEntityProfileValidationException:
+            case UnsupportedOperationException:
             case UserDoesntFullfillEndEntityProfile:
             case CertificateExtensionException:
                 return ExceptionErrorRestResponse.builder()

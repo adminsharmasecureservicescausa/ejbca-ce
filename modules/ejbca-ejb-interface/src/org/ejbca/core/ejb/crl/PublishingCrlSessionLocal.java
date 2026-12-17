@@ -13,10 +13,9 @@
 package org.ejbca.core.ejb.crl;
 
 import java.util.Collection;
-import java.util.Date;
 import java.util.Set;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -24,7 +23,8 @@ import org.cesecore.certificates.ca.CA;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAOfflineException;
 import org.cesecore.certificates.crl.CRLInfo;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
+
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * @version $Id$
@@ -47,10 +47,11 @@ public interface PublishingCrlSessionLocal extends PublishingCrlSession {
      * @param addtocrloverlaptime given in milliseconds and added to the CRL overlap time, if set to how often this method is run (poll time), it can 
      * be used to issue a new CRL if the current one expires within the CRL overlap time (configured in CA) and the poll time. The  used CRL overlap 
      * time will be (crloverlaptime + addtocrloverlaptime)
+     * @param params Additional parameters, such as time limit for certificate archival.
      *            
      * @return a set of all CAs that had CRLs created.                   
      */
-     Set<Integer> createCRLs(AuthenticationToken admin, Collection<Integer> caids, long addtocrloverlaptime) throws AuthorizationDeniedException;
+     Set<Integer> createCRLs(AuthenticationToken admin, Collection<Integer> caids, long addtocrloverlaptime, final CrlCreationParams params) throws AuthorizationDeniedException;
 
     /**
      * Method that checks if there are any delta CRLs needed to be updated and then creates them. This method can be called by a scheduler or a 
@@ -77,13 +78,13 @@ public interface PublishingCrlSessionLocal extends PublishingCrlSession {
      * @param crloverlaptime A new delta CRL is created if the current one expires within the crloverlaptime given in milliseconds
      *       
      * @return true if a Delta CRL was created
-     * @throws javax.ejb.EJBException if communication or system error occurs
+     * @throws jakarta.ejb.EJBException if communication or system error occurs
      */
     boolean createDeltaCrlConditioned(AuthenticationToken admin, int caid, long crloverlaptime)
             throws CryptoTokenOfflineException, CAOfflineException, CADoesntExistsException, AuthorizationDeniedException;
 
     /** Internal method, do not use. Needs to be here for transaction management. */
-    String internalCreateCRL(AuthenticationToken admin, CA ca, int crlPartitionIndex, CRLInfo lastBaseCrlInfo, final Date validFrom)
+    String internalCreateCRL(AuthenticationToken admin, CA ca, int crlPartitionIndex, CRLInfo lastBaseCrlInfo, final CrlCreationParams params)
             throws CAOfflineException, CryptoTokenOfflineException, AuthorizationDeniedException;
 
     /**
@@ -101,7 +102,7 @@ public interface PublishingCrlSessionLocal extends PublishingCrlSession {
      * @return fingerprint (primary key) of the generated CRL or null if
      *            generation failed
      * @throws AuthorizationDeniedException
-     * @throws javax.ejb.EJBException if a communications- or system error occurs
+     * @throws jakarta.ejb.EJBException if a communications- or system error occurs
      */
     byte[] internalCreateDeltaCRL(AuthenticationToken admin, CA ca, int crlPartitionIndex, CRLInfo lastBaseCrlInfo)
             throws CryptoTokenOfflineException, CAOfflineException, AuthorizationDeniedException;

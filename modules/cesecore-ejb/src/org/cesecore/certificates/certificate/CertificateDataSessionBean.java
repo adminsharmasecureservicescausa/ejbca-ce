@@ -12,49 +12,65 @@
  *************************************************************************/
 package org.cesecore.certificates.certificate;
 
-import java.math.BigInteger;
-import java.security.cert.Certificate;
-import java.util.Collection;
-import java.util.HashSet;
-import java.util.LinkedList;
-import java.util.List;
-import java.util.Set;
-import java.util.TimeZone;
+import static java.util.stream.Collectors.toList;
+import static org.cesecore.authorization.control.StandardRules.SYSTEMCONFIGURATION_VIEW;
 
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.Query;
-import javax.persistence.TypedQuery;
-
-import org.apache.commons.lang.time.FastDateFormat;
+import org.apache.commons.lang3.time.FastDateFormat;
 import org.apache.log4j.Logger;
+import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.config.CesecoreConfiguration;
+import org.cesecore.config.GlobalCesecoreConfiguration;
+import org.cesecore.configuration.GlobalConfigurationSessionLocal;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.QueryResultWrapper;
 import org.cesecore.util.ValidityDate;
 import org.cesecore.util.ValueExtractor;
 
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.Query;
+import jakarta.persistence.TypedQuery;
+import java.math.BigInteger;
+import java.security.cert.Certificate;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TimeZone;
+
 /**
  * Low level CRUD functions to access CertificateData
- *
- * @version $Id$
  */
-@Stateless //(mappedName = JndiConstants.APP_JNDI_PREFIX + "CertificateDataSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.SUPPORTS)
-public class CertificateDataSessionBean extends BaseCertificateDataSessionBean implements CertificateDataSessionLocal {
+public class CertificateDataSessionBean extends BaseCertificateDataSessionBean implements CertificateDataSessionLocal, CertificateDataSessionRemote {
 
     private static final Logger log = Logger.getLogger(CertificateDataSessionBean.class);
 
+    /** A SELECT query that fetches certificate metadata, but not the actual certificates themselves */
+    private static final String SELECT_QUERY_FOR_CERTIFICATEINFO_SUBSET = "SELECT a.fingerprint as fingerprint, a.issuerDN as issuerDN, a.subjectDN as subjectDN, a.cAFingerprint as cAFingerprint, a.status as status, a.type as type, a.serialNumber as serialNumber, "
+            + "a.notBefore as notBefore, a.expireDate as expireDate, a.revocationDate as revocationDate, a.revocationReason as revocationReason, "
+            + "a.username as username, a.tag as tag, a.certificateProfileId as certificateProfileId, a.endEntityProfileId as endEntityProfileId, a.updateTime as updateTime, "
+            + "a.subjectKeyId as subjectKeyId, a.subjectAltName as subjectAltName, a.accountBindingId as accountBindingId FROM CertificateData a ";
+
     @PersistenceContext(unitName = CesecoreConfiguration.PERSISTENCE_UNIT)
     private EntityManager entityManager;
-
-    @Override
-    protected String getTableName() {
-        return "CertificateData";
-    }
+    
+    @EJB
+    private AuthorizationSessionLocal authorizationSession;
+    @EJB
+    private GlobalConfigurationSessionLocal globalConfigurationSession;
 
     @Override
     protected EntityManager getEntityManager() {
@@ -69,6 +85,16 @@ public class CertificateDataSessionBean extends BaseCertificateDataSessionBean i
     @Override
     public CertificateData findByFingerprint(String fingerprint) {
         return entityManager.find(CertificateData.class, fingerprint);
+    }
+
+    /** @return the found entity instance or null if the entity does not exist */
+    @Override
+    public CertificateData findBySubjectKeyId(String subjectKeyId) {
+        final TypedQuery<CertificateData> query = entityManager.createQuery(
+                "SELECT a FROM CertificateData a WHERE a.subjectKeyId=:subjectKeyId",
+                CertificateData.class);
+        query.setParameter("subjectKeyId", subjectKeyId);
+        return query.getSingleResult();
     }
 
     /** @return return the query results as a Set. */
@@ -87,6 +113,45 @@ public class CertificateDataSessionBean extends BaseCertificateDataSessionBean i
         query.setParameter("subjectDN", subjectDN);
         return query.getResultList();
     }
+    
+    @Override
+    public CertificateData findLatestBySubjectDN(final String subjectDN) {
+        final TypedQuery<CertificateData> query = entityManager.createQuery(
+                                    "SELECT a FROM CertificateData a WHERE a.subjectDN=:subjectDN and a.notBefore="
+                                    + "(SELECT max(b.notBefore) FROM CertificateData b WHERE b.subjectDN=:subjectDN)", 
+                                    CertificateData.class);
+        query.setParameter("subjectDN", subjectDN);
+        return query.getSingleResult();
+    }
+
+    @Override
+    public CertificateData findLastExpiringActiveCertByUsername(final String username, final Date currentTime) {
+        final TypedQuery<CertificateData> query = entityManager.createQuery(
+                                    "SELECT a FROM CertificateData a WHERE a.username=:username AND a.status in (:status1, :status2) "
+                                    + " AND a.expireDate >= :currentTime "
+                                    + " ORDER BY a.expireDate DESC",
+                                    CertificateData.class);
+        query.setParameter("username", username);
+        query.setParameter("status1", CertificateConstants.CERT_ACTIVE);
+        query.setParameter("status2", CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION);
+        query.setParameter("currentTime", currentTime.getTime());
+        query.setMaxResults(1);
+        return query.getSingleResult();
+    }
+
+    /**
+     * @return active certificates that match the specified types and subjectDN
+     */
+    @Override
+    public List<Certificate> findActiveBySubjectDnAndType(final String subjectDN, final Collection<Integer> certificateTypes) {
+        final TypedQuery<CertificateData> query = entityManager
+                .createQuery("SELECT a FROM CertificateData a WHERE (a.status=:status1 or a.status=:status2) AND a.type IN (:ctypes) AND a.subjectDN=:subjectDN", CertificateData.class);
+        query.setParameter("status1", CertificateConstants.CERT_ACTIVE);
+        query.setParameter("status2", CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION);
+        query.setParameter("ctypes", certificateTypes);
+        query.setParameter("subjectDN", subjectDN);
+        return getCertificateList(query.getResultList());
+    }
 
     /** @return return the query results as a List. */
     @Override
@@ -103,6 +168,34 @@ public class CertificateDataSessionBean extends BaseCertificateDataSessionBean i
         query.setParameter("issuerDN", issuerDN);
         query.setParameter("serialNumber", serialNumber);
         return query.getResultList();
+    }
+
+    @Override
+    public List<CertificateData> findByIssuerDNAndSerialNumbers(final String issuerDN, final Collection<String> serialNumbers) {
+        if (serialNumbers == null || serialNumbers.isEmpty()) {
+            return new LinkedList<>();
+        }
+        final TypedQuery<CertificateData> query = entityManager.createQuery(
+                "SELECT a FROM CertificateData a WHERE a.issuerDN=:issuerDN AND a.serialNumber IN (:serialNumbers)", CertificateData.class);
+        query.setParameter("issuerDN", issuerDN);
+        query.setParameter("serialNumbers", serialNumbers);
+        return query.getResultList();
+    }
+
+    @Override
+    public Long findQuantityOfAllCertificates() {
+        Query query = entityManager.createQuery("SELECT count(cd) FROM CertificateData cd");
+        return (Long) query.getResultList().get(0);
+    }
+
+    @Override
+    public Long findQuantityOfTheActiveCertificates() {
+        Query query = entityManager.createQuery("SELECT count(cd) FROM CertificateData cd WHERE cd.expireDate >= :now "
+                + "AND (cd.status = :statusActive OR cd.status = :statusNotifiedAboutExpiration)");
+        query.setParameter("now", System.currentTimeMillis());
+        query.setParameter("statusActive", CertificateConstants.CERT_ACTIVE);
+        query.setParameter("statusNotifiedAboutExpiration", CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION);
+        return (Long) query.getResultList().get(0);
     }
 
     @Override
@@ -234,11 +327,67 @@ public class CertificateDataSessionBean extends BaseCertificateDataSessionBean i
     }
 
     @Override
-    public Collection<RevokedCertInfo> getRevokedCertInfos(final String issuerDN, final int crlPartitionIndex, final long lastbasecrldate) {
+    public Collection<RevokedCertInfo> getRevokedCertInfos(final String issuerDN, final boolean deltaCrl, final int crlPartitionIndex, final long lastBaseCrlDate, 
+            final boolean allowInvalidityDate) {
         if (log.isDebugEnabled()) {
-            log.debug("Quering for revoked certificates. IssuerDN: '" + issuerDN + "', Last Base CRL Date: " + FastDateFormat.getInstance(ValidityDate.ISO8601_DATE_FORMAT, TimeZone.getTimeZone("GMT")).format(lastbasecrldate));
+            log.debug("Querying for revoked certificates. IssuerDN: '" + issuerDN + "'" +
+                    ", Delta CRL: " + deltaCrl +
+                    ", Last Base CRL Date: " + FastDateFormat.getInstance(ValidityDate.ISO8601_DATE_FORMAT, TimeZone.getTimeZone("GMT")).format(lastBaseCrlDate) +
+                    ", Allow Invalidity Date: " + allowInvalidityDate);
         }
-        return getRevokedCertInfosInternal(issuerDN, crlPartitionIndex, lastbasecrldate, false);
+        GlobalCesecoreConfiguration globalCesecoreConfiguration = (GlobalCesecoreConfiguration) globalConfigurationSession
+                .getCachedConfiguration(GlobalCesecoreConfiguration.CESECORE_CONFIGURATION_ID);
+        
+        final String crlPartitionExpression;
+        final String ordering;
+        final Query query;
+        if (crlPartitionIndex != 0) {
+            crlPartitionExpression = " AND crlPartitionIndex = :crlPartitionIndex";
+        } else {
+            crlPartitionExpression = " AND (crlPartitionIndex = :crlPartitionIndex OR crlPartitionIndex IS NULL)";
+        }
+        if (globalCesecoreConfiguration.getCrlGenerationFetchOrdered()) {
+            ordering = " ORDER BY revocationDate, fingerprint ASC";
+        } else {
+            ordering = "";
+        }
+        if (allowInvalidityDate && deltaCrl) {
+            // For delta CRL generation with invalidityDate. Results will be filtered later. This is needed since we will need to compare the results with the revoked cert entries
+            // in the last base CRL in order to figure out which certificates had their invalidity date changed since the last base CRL. We can't determine that in the query here.
+            query = getEntityManager().createNativeQuery(
+                    "SELECT a.fingerprint as fingerprint, a.serialNumber as serialNumber, a.expireDate as expireDate, a.revocationDate as revocationDate, a.revocationReason as revocationReason, a.invalidityDate as invalidityDate  FROM CertificateData a WHERE "
+                            + "a.issuerDN=:issuerDN AND a.revocationDate>:revocationDate AND a.updateTime>:lastBaseCrlDate AND (a.status=:status1 OR a.status=:status2 OR a.status=:status3)"
+                            + crlPartitionExpression + ordering,
+                    "RevokedCertInfoSubset");
+            query.setParameter("lastBaseCrlDate", lastBaseCrlDate);
+            query.setParameter("revocationDate", -1L);
+            query.setParameter("status1", CertificateConstants.CERT_REVOKED);
+            query.setParameter("status2", CertificateConstants.CERT_ACTIVE); // in case the certificate has been changed from on hold, we need to include it as "removeFromCRL" in the Delta CRL
+            query.setParameter("status3", CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION); // could happen if a cert is re-activated just before expiration            
+        }
+        else if (deltaCrl) {
+            // Delta CRL
+            query = getEntityManager().createNativeQuery(
+                    "SELECT a.fingerprint as fingerprint, a.serialNumber as serialNumber, a.expireDate as expireDate, a.revocationDate as revocationDate, a.revocationReason as revocationReason, a.invalidityDate as invalidityDate  FROM CertificateData a WHERE "
+                            + "a.issuerDN=:issuerDN AND a.revocationDate>:revocationDate AND (a.status=:status1 OR a.status=:status2 OR a.status=:status3)"
+                            + crlPartitionExpression + ordering,
+                    "RevokedCertInfoSubset");
+            query.setParameter("revocationDate", lastBaseCrlDate);
+            query.setParameter("status1", CertificateConstants.CERT_REVOKED);
+            query.setParameter("status2", CertificateConstants.CERT_ACTIVE); // in case the certificate has been changed from on hold, we need to include it as "removeFromCRL" in the Delta CRL
+            query.setParameter("status3", CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION); // could happen if a cert is re-activated just before expiration
+        } else {
+            // Base CRL
+            query = getEntityManager().createNativeQuery(
+                    "SELECT a.fingerprint as fingerprint, a.serialNumber as serialNumber, a.expireDate as expireDate, a.revocationDate as revocationDate, a.revocationReason as revocationReason, a.invalidityDate as invalidityDate FROM CertificateData a WHERE "
+                            + "a.issuerDN=:issuerDN AND a.status=:status"
+                            + crlPartitionExpression + ordering,
+                    "RevokedCertInfoSubset");
+            query.setParameter("status", CertificateConstants.CERT_REVOKED);
+        }
+        query.setParameter("issuerDN", issuerDN);
+        query.setParameter("crlPartitionIndex", crlPartitionIndex);
+        return getRevokedCertInfosInternal(query, allowInvalidityDate, globalCesecoreConfiguration.getCrlGenerationFetchSize());
     }
 
     @Override
@@ -259,6 +408,18 @@ public class CertificateDataSessionBean extends BaseCertificateDataSessionBean i
         final TypedQuery<String> query = entityManager
                 .createQuery("SELECT a.serialNumber FROM CertificateData a WHERE a.issuerDN=:issuerDN", String.class);
         query.setParameter("issuerDN", issuerDN);
+        query.setMaxResults(limit);
+        query.setFirstResult(offset);
+        return query.getResultList();
+    }
+    
+    @Override
+    public List<String> findSerialNrByIssuerAndExpireDateWithLimitAndOffset(String issuerDN, long expireDate, int limit, int offset) {
+        // we ignore the certificate status
+        final TypedQuery<String> query = entityManager
+                .createQuery("SELECT a.serialNumber FROM CertificateData a WHERE a.issuerDN=:issuerDN and a.expireDate>:expireDate", String.class);
+        query.setParameter("issuerDN", issuerDN);
+        query.setParameter("expireDate", expireDate);
         query.setMaxResults(limit);
         query.setFirstResult(offset);
         return query.getResultList();
@@ -289,12 +450,27 @@ public class CertificateDataSessionBean extends BaseCertificateDataSessionBean i
         query.setParameter("status2", CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION);
         return ((Long) query.getSingleResult()).intValue();
     }
+    
+    @Override
+    public Long getCertificateCount(AuthenticationToken adminToken, Boolean isActive) throws AuthorizationDeniedException {
+        final String errorMessage = "Unauthorized access to the resource. Token: %s. "
+                + "Only the user with the \"/system_functionality/view_systemconfiguration/\" privilege "
+                + "is allowed to perform this operation.";
+        
+        if (!authorizationSession.isAuthorized(adminToken, SYSTEMCONFIGURATION_VIEW.resource())) {
+            throw new AuthorizationDeniedException(String.format(errorMessage, adminToken.toString()));
+        }
+        if (isActive != null && isActive) {
+            return findQuantityOfTheActiveCertificates();
+        }
+        return findQuantityOfAllCertificates();
+    }
 
     @Override
     public List<CertificateData> findByExpireDateAndIssuerWithLimit(final long expireDate, final String issuerDN, final int maxNumberOfResults) {
         final long now = System.currentTimeMillis();
         final TypedQuery<CertificateData> query = entityManager
-                .createQuery("SELECT a FROM CertificateData a WHERE a.expireDate<:expireDate AND a.expireDate>=:now AND (a.status=:status1 OR a.status=:status2) AND issuerDN=:issuerDN", CertificateData.class);
+                .createQuery("SELECT a FROM CertificateData a WHERE a.expireDate<:expireDate AND a.expireDate>=:now AND (a.status=:status1 OR a.status=:status2) AND a.issuerDN=:issuerDN", CertificateData.class);
         query.setParameter("expireDate", expireDate);
         query.setParameter("now", now);
         query.setParameter("status1", CertificateConstants.CERT_ACTIVE);
@@ -369,54 +545,59 @@ public class CertificateDataSessionBean extends BaseCertificateDataSessionBean i
     public CertificateInfo getCertificateInfo(final String fingerprint) {
         CertificateInfo ret = null;
         final Query query = entityManager.createNativeQuery(
-                "SELECT a.issuerDN as issuerDN, a.subjectDN as subjectDN, a.cAFingerprint as cAFingerprint, a.status as status, a.type as type, a.serialNumber as serialNumber, "
-                        + "a.notBefore as notBefore, a.expireDate as expireDate, a.revocationDate as revocationDate, a.revocationReason as revocationReason, "
-                        + "a.username as username, a.tag as tag, a.certificateProfileId as certificateProfileId, a.endEntityProfileId as endEntityProfileId, a.updateTime as updateTime, "
-                        + "a.subjectKeyId as subjectKeyId, a.subjectAltName as subjectAltName, a.accountBindingId as accountBindingId FROM CertificateData a WHERE a.fingerprint=:fingerprint",
-                "CertificateInfoSubset");        
+                SELECT_QUERY_FOR_CERTIFICATEINFO_SUBSET + "WHERE a.fingerprint=:fingerprint",
+                "CertificateInfoSubset");
         query.setParameter("fingerprint", fingerprint);
         @SuppressWarnings("unchecked")
         final List<Object[]> resultList = query.getResultList();
         if (!resultList.isEmpty()) {
             final Object[] fields = resultList.get(0);
-            // The order of the results are defined by the SqlResultSetMapping annotation
-            final String issuerDN = (String) fields[0];
-            final String subjectDN = (String) fields[1];
-            final String cafp = (String) fields[2];
-            final int status = ValueExtractor.extractIntValue(fields[3]);
-            final int type = ValueExtractor.extractIntValue(fields[4]);
-            final String serno = (String) fields[5];
-            final Long notBefore;
-            if (fields[6] == null) {
-                notBefore = null;
-            } else {
-                notBefore = ValueExtractor.extractLongValue(fields[6]);
-            }
-            final long expireDate = ValueExtractor.extractLongValue(fields[7]);
-            final long revocationDate = ValueExtractor.extractLongValue(fields[8]);
-            final int revocationReason = ValueExtractor.extractIntValue(fields[9]);
-            final String username = (String) fields[10];
-            final String tag = (String) fields[11];
-            final int certificateProfileId = ValueExtractor.extractIntValue(fields[12]);
-            final Integer endEntityProfileId;
-            if (fields[13] == null) {
-                endEntityProfileId = null;
-            } else {
-                endEntityProfileId = ValueExtractor.extractIntValue(fields[13]);
-            }
-            final long updateTime;
-            if (fields[14] == null) {
-                updateTime = 0; // Might be null in an upgraded installation
-            } else {
-                updateTime = ValueExtractor.extractLongValue(fields[14]);
-            }
-            final String subjectKeyId = (String)fields[15];
-            final String subjectAltName = (String)fields[16];
-            final String accountBindingId = (String)fields[17];
-            ret = new CertificateInfo(fingerprint, cafp, serno, issuerDN, subjectDN, status, type, notBefore, expireDate, revocationDate, revocationReason,
-                    username, tag, certificateProfileId, endEntityProfileId, updateTime, subjectKeyId, subjectAltName, accountBindingId);
+            ret = resultToCertificateData(fields);
         }
         return ret;
+    }
+
+    /**
+     * Converts a result to a CertificateData. The fields must be ordered exactly as in CertificateInfoSubset
+     */
+    private CertificateInfo resultToCertificateData(final Object[] fields) {
+        // The order of the results are defined by the SqlResultSetMapping annotation
+        final String fingerprint = (String) fields[0];
+        final String issuerDN = (String) fields[1];
+        final String subjectDN = (String) fields[2];
+        final String cafp = (String) fields[3];
+        final int status = ValueExtractor.extractIntValue(fields[4]);
+        final int type = ValueExtractor.extractIntValue(fields[5]);
+        final String serno = (String) fields[6];
+        final Long notBefore;
+        if (fields[7] == null) {
+            notBefore = null;
+        } else {
+            notBefore = ValueExtractor.extractLongValue(fields[7]);
+        }
+        final long expireDate = ValueExtractor.extractLongValue(fields[8]);
+        final long revocationDate = ValueExtractor.extractLongValue(fields[9]);
+        final int revocationReason = ValueExtractor.extractIntValue(fields[10]);
+        final String username = (String) fields[11];
+        final String tag = (String) fields[12];
+        final int certificateProfileId = ValueExtractor.extractIntValue(fields[13]);
+        final Integer endEntityProfileId;
+        if (fields[14] == null) {
+            endEntityProfileId = null;
+        } else {
+            endEntityProfileId = ValueExtractor.extractIntValue(fields[14]);
+        }
+        final long updateTime;
+        if (fields[15] == null) {
+            updateTime = 0; // Might be null in an upgraded installation
+        } else {
+            updateTime = ValueExtractor.extractLongValue(fields[15]);
+        }
+        final String subjectKeyId = (String)fields[16];
+        final String subjectAltName = (String)fields[17];
+        final String accountBindingId = (String)fields[18];
+        return new CertificateInfo(fingerprint, cafp, serno, issuerDN, subjectDN, status, type, notBefore, expireDate, revocationDate, revocationReason,
+                username, tag, certificateProfileId, endEntityProfileId, updateTime, subjectKeyId, subjectAltName, accountBindingId);
     }
 
     @Override
@@ -429,6 +610,18 @@ public class CertificateDataSessionBean extends BaseCertificateDataSessionBean i
         query.setParameter("status1", CertificateConstants.CERT_ACTIVE);
         query.setParameter("status2", CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION);
         query.setParameter("ctypes", certificateTypes);
+        return getCertificateList( query.getResultList());
+    }
+    
+    @Override
+    public List<Certificate> findActiveCaCertificatesByType(final Collection<Integer> certificateTypes) {
+        // only loads active CA certificates compared to findActiveCertificatesByType
+        final TypedQuery<CertificateData> query = entityManager
+                .createQuery("SELECT a FROM CertificateData a WHERE (a.status=:status1 or a.status=:status2) AND a.type IN (:ctypes) AND a.username=:uname", CertificateData.class);
+        query.setParameter("status1", CertificateConstants.CERT_ACTIVE);
+        query.setParameter("status2", CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION);
+        query.setParameter("ctypes", certificateTypes);
+        query.setParameter("uname", CertificateConstants.CERT_USERNAME_SYSTEMCA);
         return getCertificateList( query.getResultList());
     }
 
@@ -473,5 +666,47 @@ public class CertificateDataSessionBean extends BaseCertificateDataSessionBean i
         return query.getResultList();
     }
 
+    @Override
+    public List<CertificateInfo> findOldCertificates(final Collection<String> issuerDns, final Date expiredBefore, final int maxNumberOfResults,
+            final Set<String> excludedCertificateIds) {
+        final StringBuilder sb = new StringBuilder(SELECT_QUERY_FOR_CERTIFICATEINFO_SUBSET);
+        sb.append("WHERE a.expireDate <= :expiredBefore ");
+        if (issuerDns != null) {
+            sb.append(" AND a.issuerDN IN (:issuerDns)");
+        }
+        // Use ABS to prevent the optimizer from using an index
+        sb.append(" AND ABS(a.type+1)-1 IN (:types)");
+        
+        // Exclude certificates that are in use by key bindings
+        if (excludedCertificateIds != null && !excludedCertificateIds.isEmpty()) {
+            sb.append(" AND a.fingerprint NOT IN (:excludedCertificateIds)");
+        }
+
+        final String queryString = sb.toString();
+        if (log.isTraceEnabled()) {
+            log.trace("findOldCertificates query: " + LogRedactionUtils.getRedactedMessage(queryString));
+        }
+        final Query query = entityManager.createNativeQuery(queryString, "CertificateInfoSubset");
+        query.setParameter("expiredBefore", expiredBefore.getTime());
+        query.setParameter("types", Arrays.asList(CertificateConstants.CERTTYPE_ENDENTITY, CertificateConstants.CERTTYPE_SSH));
+        if (issuerDns != null) {
+            query.setParameter("issuerDns", issuerDns);
+        }
+        if (excludedCertificateIds != null && !excludedCertificateIds.isEmpty()) {
+            // Normalize to lowercase since CertificateData stores fingerprints in lowercase
+            final Set<String> lowercaseIds = new HashSet<>();
+            for (final String id : excludedCertificateIds) {
+                if (id != null) {
+                    lowercaseIds.add(id.toLowerCase(Locale.ROOT));
+                }
+            }
+            query.setParameter("excludedCertificateIds", lowercaseIds);
+        }
+        query.setMaxResults(maxNumberOfResults);
+        final List<?> dbResults = query.getResultList();
+        return dbResults.stream()
+                .map(dbResult -> resultToCertificateData((Object[]) dbResult))
+                .collect(toList());
+    }
 
 }

@@ -19,7 +19,8 @@ import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.cert.X509Certificate;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1Enumerated;
 import org.bouncycastle.asn1.ASN1InputStream;
@@ -45,12 +46,8 @@ import org.cesecore.certificates.certificate.request.FailInfo;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
 import org.cesecore.certificates.certificate.request.ResponseStatus;
 import org.cesecore.certificates.crl.RevokedCertInfo;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.CryptoTokenSessionLocal;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.config.CmpConfiguration;
 import org.ejbca.core.ejb.EjbBridgeSessionLocal;
 import org.ejbca.core.ejb.authentication.web.WebAuthenticationProviderSessionLocal;
@@ -66,6 +63,12 @@ import org.ejbca.core.protocol.cmp.authentication.HMACAuthenticationModule;
 import org.ejbca.core.protocol.cmp.authentication.ICMPAuthenticationModule;
 import org.ejbca.core.protocol.cmp.authentication.VerifyPKIMessage;
 
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
 /**
  * Message handler for the CMP revocation request messages
  */
@@ -74,7 +77,7 @@ public class RevocationMessageHandler extends BaseCmpMessageHandler implements I
 	private static final Logger LOG = Logger.getLogger(RevocationMessageHandler.class);
     /** Internal localization of logs and errors */
     private static final InternalEjbcaResources INTRES = InternalEjbcaResources.getInstance();
-	
+
 	/** Parameter used to determine the type of protection for the response message */
 	private String responseProtection = null;
 	
@@ -110,14 +113,14 @@ public class RevocationMessageHandler extends BaseCmpMessageHandler implements I
         } catch (EndEntityProfileNotFoundException e) {
             final String errMsg = (INTRES.getLocalizedMessage(CMP_ERRORGENERAL, e.getMessage()));
             LOG.info(errMsg, e);
-            return CmpMessageHelper.createUnprotectedErrorMessage(msg, FailInfo.INCORRECT_DATA, errMsg);
+            return sendSignedErrorMessage(msg, FailInfo.INCORRECT_DATA, errMsg);
         } catch (CADoesntExistsException e) {
             final String errMsg = "CA with DN '" + msg.getHeader().getRecipient().getName().toString() + "' is unknown";
-            LOG.info(errMsg);
-            return CmpMessageHelper.createUnprotectedErrorMessage(msg, FailInfo.BAD_REQUEST, errMsg);
+            LOG.info(LogRedactionUtils.getRedactedMessage(errMsg));
+            return sendSignedErrorMessage(msg, FailInfo.BAD_REQUEST, errMsg);
         } catch (AuthorizationDeniedException e) {
             LOG.info(INTRES.getLocalizedMessage(CMP_ERRORGENERAL, e.getMessage()), e);
-            return CmpMessageHelper.createUnprotectedErrorMessage(msg, FailInfo.INCORRECT_DATA, e.getMessage());
+            return sendSignedErrorMessage(msg, FailInfo.INCORRECT_DATA, e.getMessage());
         }
 		
 		// if version == 1 it is cmp1999 and we should not return a message back
@@ -130,8 +133,8 @@ public class RevocationMessageHandler extends BaseCmpMessageHandler implements I
 		        authorizationSession, endEntityProfileSession, certificateProfileSession, authenticationProviderSession, endEntityManagementSession, this.cmpConfiguration);
 		ICMPAuthenticationModule authenticationModule = messageVerifyer.getUsedAuthenticationModule(msg.getMessage(), null, authenticated);
 		if(authenticationModule == null) {
-	          LOG.info(messageVerifyer.getErrorMessage());
-	          return CmpMessageHelper.createUnprotectedErrorMessage(msg, FailInfo.BAD_REQUEST, messageVerifyer.getErrorMessage());
+	          LOG.info(LogRedactionUtils.getRedactedMessage(messageVerifyer.getErrorMessage()));
+              return sendSignedErrorMessage(msg, FailInfo.BAD_REQUEST, messageVerifyer.getErrorMessage());
 		}
 
 		// If authentication was correct, we will now try to find the certificate to revoke
@@ -167,8 +170,9 @@ public class RevocationMessageHandler extends BaseCmpMessageHandler implements I
 		            }
 		            ai.close();
 		        } catch (IOException e) {
-		            LOG.info(INTRES.getLocalizedMessage(CMP_ERRORGENERAL, e.getMessage()), e);
-		            return CmpMessageHelper.createUnprotectedErrorMessage(msg, FailInfo.INCORRECT_DATA, e.getMessage());
+		            LOG.info(INTRES.getLocalizedMessage(CMP_ERRORGENERAL, LogRedactionUtils.getRedactedMessage(e.getMessage()),
+							LogRedactionUtils.getRedactedException(e)));
+		            return sendSignedErrorMessage(msg, FailInfo.INCORRECT_DATA, e.getMessage());
 		        }
 		    } else {
 		        if (LOG.isDebugEnabled()) {
@@ -182,7 +186,7 @@ public class RevocationMessageHandler extends BaseCmpMessageHandler implements I
 		}
 		
 		if (serno != null && issuer != null) {
-		    final String iMsg = INTRES.getLocalizedMessage("cmp.receivedrevreq", CertTools.stringToBCDNString(issuer.toString()), serno.getValue().toString(16));
+		    final String iMsg = INTRES.getLocalizedMessage("cmp.receivedrevreq", DnComponents.stringToBCDNString(issuer.toString()), serno.getValue().toString(16));
 		    LOG.info(iMsg);
 		    try {
 		        // If it was a certificate authenticated admin, we want to use this admin token to pass down core layers which will make 
@@ -199,16 +203,16 @@ public class RevocationMessageHandler extends BaseCmpMessageHandler implements I
                         LOG.trace("Using AlwaysAllow admin to call EJB, admin: " + adminForEjb.toString());
                     }               
 		        }
-		        endEntityManagementSession.revokeCert(adminForEjb, serno.getValue(), CertTools.stringToBCDNString(issuer.toString()), reason);
+		        endEntityManagementSession.revokeCert(adminForEjb, serno.getValue(), DnComponents.stringToBCDNString(issuer.toString()), reason);
 		        status = ResponseStatus.SUCCESS;
 		    } catch (AuthorizationDeniedException e) {
 		        failInfo = FailInfo.NOT_AUTHORIZED;
-		        final String errMsg = INTRES.getLocalizedMessage("cmp.errornotauthrevoke", CertTools.stringToBCDNString(issuer.toString()), serno.getValue().toString(16));
+		        final String errMsg = INTRES.getLocalizedMessage("cmp.errornotauthrevoke", DnComponents.stringToBCDNString(issuer.toString()), serno.getValue().toString(16));
 		        failText = errMsg; 
 		        LOG.info(failText);
 		    } catch (NoSuchEndEntityException e) {
 		        failInfo = FailInfo.BAD_CERTIFICATE_ID;
-		        final String errMsg = INTRES.getLocalizedMessage("cmp.errorcertnofound", CertTools.stringToBCDNString(issuer.toString()), serno.getValue().toString(16));
+		        final String errMsg = INTRES.getLocalizedMessage("cmp.errorcertnofound", DnComponents.stringToBCDNString(issuer.toString()), serno.getValue().toString(16));
 		        failText = errMsg; 
                 // This is already info logged in endEntityManagementSession.revokeCert
                 // LOG.info(failText);
@@ -231,61 +235,92 @@ public class RevocationMessageHandler extends BaseCmpMessageHandler implements I
             final String errMsg = INTRES.getLocalizedMessage("cmp.errormissingissuerrevoke",
                     (issuer != null ? issuer.toString() : "<no issuer in request>"),
                     (serno != null ? serno.getValue().toString(16) : "<no serial number in request>"));
-		    failText = errMsg; 
+		    failText = errMsg;
 		    LOG.info(failText);
 		}
-		
+
 		if (LOG.isDebugEnabled()) {
 		    LOG.debug("Creating a PKI revocation message response: "+responseProtection);
 		}
 		final CmpRevokeResponseMessage rresp = new CmpRevokeResponseMessage();
 		rresp.setRecipientNonce(msg.getSenderNonce());
 		rresp.setSenderNonce(new String(Base64.encode(CmpMessageHelper.createSenderNonce())));
-		// The revocation message may have had an empty recipient, in which case we got the recipient from the CMP configuration (see above)
-		if (StringUtils.isEmpty(msg.getRecipient().getName().toString())) {
-		    final X509Certificate cacert = (X509Certificate)ca.getCACertificate();
-		    final GeneralName sender = new GeneralName(X500Name.getInstance(cacert.getSubjectX500Principal().getEncoded()));
-		    rresp.setSender(sender);
-		} else {
-	        rresp.setSender(msg.getRecipient());		    
-		}
+		rresp.setSender(msg.getRecipient()); // Default may be changed when creating protection
 		rresp.setRecipient(msg.getSender());
 		rresp.setTransactionId(msg.getTransactionId());
 		rresp.setFailInfo(failInfo);
 		rresp.setFailText(failText);
 		rresp.setStatus(status);
 
-		if (StringUtils.equals(responseProtection, "pbe")) {
-		    final HMACAuthenticationModule hmacmodule = (HMACAuthenticationModule) authenticationModule;
-		    final String owfAlg = hmacmodule.getCmpPbeVerifyer().getOwfOid();
-		    final String macAlg = hmacmodule.getCmpPbeVerifyer().getMacOid();
-		    final int iterationCount = 1024;
-		    final String cmpRaAuthSecret = hmacmodule.getAuthenticationString();
-		    
-		    if (owfAlg != null && macAlg != null && cmpRaAuthSecret != null) {
-		        // Set all protection parameters
-		        if (LOG.isDebugEnabled()) {
-		            LOG.debug(responseProtection+", "+owfAlg+", "+macAlg+", "+keyId+", "+cmpRaAuthSecret);
-		        }
-		        rresp.setPbeParameters(keyId, cmpRaAuthSecret, owfAlg, macAlg, iterationCount);
-		    }
-		} else if(StringUtils.equals(responseProtection, "signature")) {
+		if (Strings.CS.equals(responseProtection, "pbe")) {
+		    // The revocation message may have had an empty recipient, in which case we got the recipient from the CMP configuration (see above)
+		    // see https://datatracker.ietf.org/doc/html/rfc9483#section-3.1 for reasoning about the choice of the sender information
+		    if (StringUtils.isEmpty(msg.getRecipient().getName().toString())) {
+		        final X509Certificate cacert = (X509Certificate)ca.getCACertificate();
+		        final GeneralName sender = new GeneralName(X500Name.getInstance(cacert.getSubjectX500Principal().getEncoded()));
+		        rresp.setSender(sender);
+            }
+			final HMACAuthenticationModule hmacmodule = (HMACAuthenticationModule) authenticationModule;
+			CmpMessageProtectionVerifyer verifyer = hmacmodule.getPasswordBasedProtectionVerifyer();
+			if (verifyer instanceof CmpPbeVerifyer) {
+				final CmpPbeVerifyer pbeVerifyer = (CmpPbeVerifyer) verifyer;
+				final String owfAlg = pbeVerifyer.getOwfOid();
+				final String macAlg = pbeVerifyer.getMacOid();
+				final int iterationCount = CmpMessageHelper.DEFAULT_PASSWORD_BASED_MAC_ITERATION_COUNT;
+				final String cmpRaAuthSecret = hmacmodule.getAuthenticationString();
+
+				if (owfAlg != null && macAlg != null && cmpRaAuthSecret != null) {
+					// Set all protection parameters
+					if (LOG.isDebugEnabled()) {
+						LOG.debug(responseProtection+", "+owfAlg+", "+macAlg+", "+keyId+", "+cmpRaAuthSecret);
+					}
+					rresp.setPbeParameters(keyId, cmpRaAuthSecret, owfAlg, macAlg, iterationCount);
+				}
+			} else if (verifyer instanceof CmpPbmac1Verifyer) {
+				final CmpPbmac1Verifyer pbmac1Verifyer = (CmpPbmac1Verifyer) verifyer;
+				final String prfAlg = pbmac1Verifyer.getPrfOid();
+				final String macAlg = pbmac1Verifyer.getMacOid();
+				final int iterationCount = CmpMessageHelper.DEFAULT_PBMAC1_ITERATION_COUNT;
+				final int dkLen = CmpMessageHelper.DEFAULT_PBMAC1_DERIVED_KEY_LENGTH;
+				final String cmpRaAuthSecret = hmacmodule.getAuthenticationString();
+				if (prfAlg != null && macAlg != null && cmpRaAuthSecret != null) {
+					// Set protection parameters
+					if (LOG.isDebugEnabled()) {
+						LOG.debug(responseProtection + ", " + prfAlg + ", " + macAlg+", " + keyId + ", " + cmpRaAuthSecret);
+					}
+					rresp.setPbmac1Parameters(keyId, cmpRaAuthSecret, prfAlg, macAlg, iterationCount, dkLen);
+				}
+			}
+		} else if (Strings.CS.equals(responseProtection, "signature")) {
 		    try {
+				// see https://datatracker.ietf.org/doc/html/rfc9483#section-3.1 for reasoning about the choice of the sender information
+				// be aware that the sender field of the CMP message is of type GeneralName and not RDNSequence as the subject field of the certificate
+				// therefore they are not byte-by-byte equal
+			    final X509Certificate cacert = (X509Certificate)ca.getCACertificate();
+			    final GeneralName sender = new GeneralName(X500Name.getInstance(cacert.getSubjectX500Principal().getEncoded()));
+		    	rresp.setSender(sender);
+
 		        final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(ca.getCAToken().getCryptoTokenId());
 		        final String aliasCertSign = ca.getCAToken().getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN);
-		        rresp.setSignKeyInfo(ca.getCertificateChain(), cryptoToken.getPrivateKey(aliasCertSign), cryptoToken.getSignProviderName());
+		        rresp.setSignKeyInfo(ca.getCertificateChain(), cryptoToken.getPrivateKey(aliasCertSign), 
+		                ca.getCAToken().getSignatureAlgorithm(), cryptoToken.getSignProviderName());
                 if(msg.getHeader().getProtectionAlg() != null) {
                     if (LOG.isDebugEnabled()) {
                         LOG.debug("RevReq request message header has protection alg: " + msg.getHeader().getProtectionAlg().getAlgorithm().getId());
                     }
-                    rresp.setPreferredDigestAlg(AlgorithmTools.getDigestFromSigAlg(msg.getHeader().getProtectionAlg().getAlgorithm().getId()));
+                    // We don't need a default digest algorithm, if setPreferredDigestAlg is null, the sender cert's algorithm will be used
+                    rresp.setPreferredDigestAlg(AlgorithmTools.getDigestFromSigAlgAndHandleParameters(msg.getHeader().getProtectionAlg(), null));
+                    if (rresp.getMessage() == null) {
+						// We need to propagate the request information forward to know to use PSS if possible when signing the response
+						rresp.setMessage(msg.getMessage());
+					}
                 } else if (LOG.isDebugEnabled()) {
                     LOG.debug("RevReq request message header has no protection alg, using default alg in response.");
                 }
 		    } catch (CryptoTokenOfflineException e) {
 		        LOG.error(e.getLocalizedMessage(), e);
 		    }
-		}
+		} // responseProtection can only be pbe or signature, it will never be blank
 		try {
 		    rresp.create();
 		} catch (InvalidKeyException | NoSuchAlgorithmException | NoSuchProviderException e) {
@@ -310,9 +345,9 @@ public class RevocationMessageHandler extends BaseCmpMessageHandler implements I
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Get recipient CA from recipient: "+caDN);
             }
-            caId = CertTools.stringToBCDNString(caDN).hashCode();
+            caId = DnComponents.stringToBCDNString(caDN).hashCode();
             if (LOG.isDebugEnabled()) {
-                LOG.debug("CA DN is '"+caDN+"' and resulting caId is "+caId+", after CertTools.stringToBCDNString conversion.");
+                LOG.debug("CA DN is '"+caDN+"' and resulting caId is "+caId+", after DnComponents.stringToBCDNString conversion.");
             }
         }
         ca = caSession.getCA(admin, caId);
@@ -320,5 +355,5 @@ public class RevocationMessageHandler extends BaseCmpMessageHandler implements I
             throw new CADoesntExistsException("CA with ID " + caId + " does not exist.");
         }
         return ca;
-    }  
+    }
 }

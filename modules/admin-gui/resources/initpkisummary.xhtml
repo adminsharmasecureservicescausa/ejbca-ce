@@ -1,10 +1,10 @@
 <?xml version='1.0' encoding='UTF-8' ?>
-<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"
-        "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml"
-    xmlns:f="http://xmlns.jcp.org/jsf/core"
-    xmlns:h="http://xmlns.jcp.org/jsf/html"
-    xmlns:ui="http://xmlns.jcp.org/jsf/facelets">
+    xmlns:f="jakarta.faces.core"
+    xmlns:h="jakarta.faces.html"
+    xmlns:ui="jakarta.faces.facelets"
+	xmlns:p="http://primefaces.org/ui">
 <ui:remove>
     <!--
  /*************************************************************************
@@ -19,7 +19,6 @@
   *  See terms of license at gnu.org.                                     *
   *                                                                       *
   *************************************************************************/
-
   -->
 </ui:remove>
 
@@ -36,7 +35,8 @@
 			<br/>
 		</h:panelGroup>
 		
-		<h:panelGrid columns="2" cellpadding="2" rendered="#{!initNewPkiMBean.installed}">
+		<h:panelGrid columns="2" rendered="#{!initNewPkiMBean.installed}" styleClass="edit-top ui-md-6"
+					 rowClasses="Row0,Row1" columnClasses="editColumnSystem1,editColumn2">
 		
 			<h:outputText value="CA Settings" style="font-weight:bold"/>
 			<h:outputText value=""/>
@@ -67,8 +67,9 @@
 			
 			<h:outputLabel for="caValidity" value="Validity (days)"/>
 			<h:outputText id="caValidity" value="#{initNewPkiMBean.validity}"/>
-			
-			<h:panelGroup/><h:panelGroup/>
+		</h:panelGrid>
+		<h:panelGrid columns="2" rendered="#{!initNewPkiMBean.installed}" styleClass="edit-top ui-md-6"
+					 rowClasses="Row0,Row1" columnClasses="editColumnSystem1,editColumn2">
 			<h:outputText value="Super Adminstrator Settings" style="font-weight:bold"/>
 			<h:outputText value=""/>
 			<h:outputLabel for="adminDn" value="Super Administrator DN"/>
@@ -76,11 +77,17 @@
 		
 			<h:outputLabel for="adminValidity" value="Super Administrator Validity (days)"/>
 			<h:outputText id="adminValidity" value="#{initNewPkiMBean.adminValidity}"/>
-			<br/>
+		</h:panelGrid>
+		<h:panelGrid columns="2" rendered="#{!initNewPkiMBean.installed}" styleClass="edit-top ui-md-6"
+					 rowClasses="Row0,Row1" columnClasses="editColumnSystem1,editColumn2">
+			<h:outputText value="Clean up" style="font-weight:bold"/>
+			<h:outputText value=""/>
+			<h:outputLabel for="deletePublicRole" value="Delete default public access role"/>
+			<p:selectBooleanCheckbox id="deletePublicRole" value="#{initNewPkiMBean.deletePublicRole}" />
 		</h:panelGrid>
 	
 		<h:panelGrid columns="2" cellpadding="2" rendered="#{initNewPkiMBean.installed}">
-			<h:outputText value="Management CA has been created and Super Administartor is ready for enrollment. Click 'Enroll' below in order to retrieve 
+			<h:outputText value="Management CA has been created and Super Administrator is ready for enrollment. Click 'Enroll' below in order to retrieve
 				the Super Administrator keystore."/>
 			<br/><br/>
 			<h:commandButton id="Enroll" value="Enroll" action="#{initNewPkiMBean.enrollSuperAdmin}"/>
@@ -91,10 +98,12 @@
 		</h:panelGrid>
 		
 		<h:panelGroup id="nagivationGroup" rendered="#{!initNewPkiMBean.installed}">
-			<h:commandButton id="backButton" value="#{web.text.BACK}" action="#{initNewPkiMBean.actionBackToAdminSettings}"/>
-			<h:commandButton id="nextButton" value="Install" action="#{initNewPkiMBean.install}">
-				<f:ajax render="@form"/>
-			</h:commandButton>
+			<div class="action-buttons">
+				<h:commandButton id="backButton" value="#{web.text.BACK}" action="#{initNewPkiMBean.actionBackToAdminSettings}"/>
+				<h:commandButton id="nextButton" value="Install" action="#{initNewPkiMBean.install}">
+					<f:ajax render="@form"/>
+				</h:commandButton>
+			</div>
 		<br/>
 		<h:outputText styleClass="smallHelp" value="'Install' will create the Management CA and prepare SuperAdmin Key Store for download.
 			 The Key Store is used to authenticate the administrator through the CA's interfaces."/> 

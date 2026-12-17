@@ -19,8 +19,13 @@ import java.util.Properties;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.keys.token.p11.exception.NoSuchSlotException;
 import org.cesecore.keys.util.PublicKeyWrapper;
+
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import com.keyfactor.util.keys.token.KeyGenParams;
+import com.keyfactor.util.keys.token.KeyGenParams.KeyPairTemplate;
+import com.keyfactor.util.keys.token.pkcs11.NoSuchSlotException;
 
 /**
  * CryptoToken management operations that require authorization and/or security events audit logging.
@@ -170,21 +175,6 @@ public interface CryptoTokenManagementSession {
     List<String> getKeyPairAliases(AuthenticationToken authenticationToken, int cryptoTokenId) throws AuthorizationDeniedException, CryptoTokenOfflineException;
 
     /**
-     * Generate a new key pair in the specified CryptoToken with the requested alias and key specification.
-     * 
-     * @deprecated use createKeyPair method with org.cesecore.keys.token.KeyGenParams parameter instead (providing more flexibility).
-     * @see org.cesecore.keys.token.KeyGenParams
-     * @param keySpecification should be in the form "RSAnnnn", "DSAnnnn" or an known EC curve name.
-     * 
-     * @throws CryptoTokenOfflineException if the CryptoToken is unavailable or inactive.
-     * @throws InvalidKeyException if key generation failed.
-     * @throws InvalidAlgorithmParameterException if the keySpecification is not available for this CryptoToken.
-     */
-    @Deprecated
-    void createKeyPair(AuthenticationToken authenticationToken, int cryptoTokenId, String alias, String keySpecification)
-            throws AuthorizationDeniedException, CryptoTokenOfflineException, InvalidKeyException, InvalidAlgorithmParameterException;
-
-    /**
      * Generate a new key pair in the specified CryptoToken with the requested alias and key parameters
      * 
      * @param KeyGenParams key generation parameters and attributes KeyGenParams.getKeySpecification should be in the form "RSAnnnn", 
@@ -211,7 +201,7 @@ public interface CryptoTokenManagementSession {
      * 
      * @see #createKeyPair(AuthenticationToken, int, String, String)
      */
-    void createKeyPairFromTemplate(AuthenticationToken authenticationToken, int cryptoTokenId, String alias, String keySpecification)
+    void createKeyPairFromTemplate(AuthenticationToken authenticationToken, int cryptoTokenId, String alias, String keySpecification, KeyPairTemplate template)
             throws AuthorizationDeniedException, CryptoTokenOfflineException, InvalidKeyException, InvalidAlgorithmParameterException;
 
     /** @throws InvalidKeyException if the CryptoToken is available, but the key test failed */
@@ -277,7 +267,7 @@ public interface CryptoTokenManagementSession {
      * @param selectedPaddingScheme Name of the padding scheme to be used.
      */
     void keyAuthorizeInit(AuthenticationToken authenticationToken, int cryptoTokenId, String alias, int kakTokenId, String kakTokenKeyAlias, String selectedPaddingScheme)
-            throws CryptoTokenOfflineException;
+            throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException;
 
     /**
      * Operation specific for CP5 crypto tokens.
@@ -291,7 +281,7 @@ public interface CryptoTokenManagementSession {
      * @param selectedPaddingScheme Name of the padding scheme to be used.
      */
     void keyAuthorize(AuthenticationToken authenticationToken, int cryptoTokenId, String alias, int kakTokenid, String kakTokenKeyAlias,
-            long maxOperationCount, String selectedPaddingScheme) throws CryptoTokenOfflineException;
+            long maxOperationCount, String selectedPaddingScheme) throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException;
     
     /**
      * Operation specific for CP5 crypto tokens.
@@ -329,6 +319,6 @@ public interface CryptoTokenManagementSession {
      * @param selectedPaddingScheme Name of the padding scheme to be used.
      */
     void changeAuthData(AuthenticationToken authenticationToken, int cryptoTokenId, String alias, int currentKakTokenId, int newKakTokenId, String currentKakTokenKeyAlias,
-            String newKakTokenKeyAlias, String selectedPaddingScheme) throws CryptoTokenOfflineException;
+            String newKakTokenKeyAlias, String selectedPaddingScheme) throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException;
 
 }

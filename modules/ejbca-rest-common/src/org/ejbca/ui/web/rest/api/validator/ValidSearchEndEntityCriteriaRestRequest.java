@@ -12,13 +12,15 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.validator;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.ejbca.ui.web.rest.api.io.request.EndEntityStatus;
 import org.ejbca.ui.web.rest.api.io.request.SearchEndEntityCriteriaRestRequest;
+import org.ejbca.ui.web.rest.api.io.request.SearchEndEntityCriteriaRestRequest.CriteriaOperation;
 
-import javax.validation.Constraint;
-import javax.validation.ConstraintValidator;
-import javax.validation.ConstraintValidatorContext;
-import javax.validation.Payload;
+import jakarta.validation.Constraint;
+import jakarta.validation.ConstraintValidator;
+import jakarta.validation.ConstraintValidatorContext;
+import jakarta.validation.Payload;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
@@ -126,6 +128,13 @@ public @interface ValidSearchEndEntityCriteriaRestRequest {
             }
             // Check the correlation between Property - Value - Operator
             switch (criteriaProperty) {
+                case QUERY:{
+                    if (criteriaOperation == CriteriaOperation.EQUAL_CASE_SENSITIVE) {
+                        ValidationHelper.addConstraintViolation(constraintValidatorContext, "{ValidSearchEndEntityCriteriaRestRequest.invalid.query.must.case.insensitve}");
+                        return false;
+                    }
+                    break;
+                }
                 // Value: Any String
                 // Operation: EQUALS
                 case END_ENTITY_PROFILE:
@@ -144,7 +153,7 @@ public @interface ValidSearchEndEntityCriteriaRestRequest {
                         ValidationHelper.addConstraintViolation(constraintValidatorContext, "{ValidSearchEndEntityCriteriaRestRequest.invalid.operation.notEqual}");
                         return false;
                     }
-                    final SearchEndEntityCriteriaRestRequest.EndEntityStatus endEntityStatus = SearchEndEntityCriteriaRestRequest.EndEntityStatus.resolveEndEntityStatusByName(value);
+                    final EndEntityStatus endEntityStatus = EndEntityStatus.resolveEndEntityStatusByName(value);
                     if(endEntityStatus == null) {
                         ValidationHelper.addConstraintViolation(constraintValidatorContext, "{ValidSearchEndEntityCriteriaRestRequest.invalid.value.unknownStatus}");
                         return false;

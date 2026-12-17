@@ -12,26 +12,37 @@
  *************************************************************************/
 package org.ejbca.core.certificates.ocsp;
 
+import static org.easymock.EasyMock.anyLong;
+import static org.easymock.EasyMock.anyObject;
+import static org.easymock.EasyMock.expect;
+import static org.easymock.EasyMock.replay;
+import static org.easymock.EasyMock.verify;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
 import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
-import java.security.SecureRandom;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Properties;
+import java.util.Random;
 
-import javax.ejb.Timer;
-import javax.ejb.TimerService;
+import jakarta.ejb.Timer;
+import jakarta.ejb.TimerService;
 
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.DEROctetString;
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
 import org.bouncycastle.asn1.ocsp.OCSPObjectIdentifiers;
 import org.bouncycastle.asn1.oiw.OIWObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
@@ -57,40 +68,40 @@ import org.cesecore.certificates.ca.catoken.CATokenConstants;
 import org.cesecore.certificates.certificate.CertificateStatus;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
 import org.cesecore.certificates.ocsp.cache.OcspDataConfigCache;
+import org.cesecore.certificates.ocsp.cache.OcspDataConfigCacheEntry;
+import org.cesecore.certificates.ocsp.cache.OcspRequestSignerStatusCacheSingletonLocal;
 import org.cesecore.certificates.ocsp.cache.OcspSigningCache;
 import org.cesecore.certificates.ocsp.cache.OcspSigningCacheEntry;
 import org.cesecore.certificates.ocsp.exception.MalformedRequestException;
 import org.cesecore.certificates.ocsp.logging.AuditLogger;
 import org.cesecore.certificates.ocsp.logging.TransactionCounter;
 import org.cesecore.certificates.ocsp.logging.TransactionLogger;
-import org.cesecore.certificates.util.AlgorithmConstants;
 import org.cesecore.config.GlobalOcspConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.keybind.InternalKeyBindingDataSessionLocal;
 import org.cesecore.keybind.impl.OcspKeyBinding;
 import org.cesecore.keybind.impl.OcspKeyBinding.ResponderIdType;
-import org.cesecore.keys.token.CryptoToken;
 import org.cesecore.keys.token.CryptoTokenSessionLocal;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
+import org.cesecore.oscp.OcspResponseData;
 import org.easymock.EasyMock;
+import org.ejbca.core.ejb.ocsp.OcspDataSessionLocal;
 import org.ejbca.core.ejb.ocsp.OcspResponseGeneratorSessionBean;
 import org.ejbca.core.ejb.ocsp.OcspResponseInformation;
+import org.ejbca.core.ejb.ocsp.PresignResponseValidity;
 import org.junit.Before;
+import org.junit.FixMethodOrder;
 import org.junit.Test;
+import org.junit.runners.MethodSorters;
 
-import static org.easymock.EasyMock.anyLong;
-import static org.easymock.EasyMock.anyObject;
-import static org.easymock.EasyMock.expect;
-import static org.easymock.EasyMock.replay;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoToken;
 
 /**
  * Tests for the OcspResponseGenerator that don't involve creating a CA.
  */
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
 public class OcspResponseGeneratorSessionUnitTest {
 
     private static final String REQUEST_IP = "192.0.2.123";
@@ -147,6 +158,7 @@ public class OcspResponseGeneratorSessionUnitTest {
             "U2RWBSRSaV1R5jlDvr4lB9O+CAmtUs2AsgAWomgPnvVUScDZt5nK7x5OFLeE85o=\n" +
             "-----END CERTIFICATE-----\n";
     // Complex chain with same Subject DN, but with correct SKID/AKID - Root CA
+    @SuppressWarnings("unused")
     private static final String SAMEISSUER_ROOTCA_CERT =
             "-----BEGIN CERTIFICATE-----\n" +
             "MIIFQzCCAyugAwIBAgIUQgkTyYXUYxl8Yoak81Y6KZA/hUAwDQYJKoZIhvcNAQEL\n" +
@@ -202,6 +214,7 @@ public class OcspResponseGeneratorSessionUnitTest {
             "Lv24f5LbofR5TiHPXmTX0hg6beohc+n2g6jBzpjprymNuuVvCwlpyhVTFGJLxas=\n" +
             "-----END CERTIFICATE-----\n";
     // Complex chain with same Subject DN, but with correct SKID/AKID - OCSP Signer cert
+    @SuppressWarnings("unused")
     private static final String SAMEISSUER_OCSPSIGNER_CERT =
             "-----BEGIN CERTIFICATE-----\n" +
             "MIIDZDCCAkygAwIBAgIQA2wYNyF6qEB/wqGo2eBk7jANBgkqhkiG9w0BAQsFADAp\n" +
@@ -224,6 +237,7 @@ public class OcspResponseGeneratorSessionUnitTest {
             "rndfDnOsGqNDkbx9JFKaDqpfv2K6HgplaZR5JEuUqhV76zp4cfya8hf/KidDB8sf\n" +
             "kAar4YVdjmA=\n" +
             "-----END CERTIFICATE-----\n";
+    @SuppressWarnings("unused")
     private static final String SAMEISSUER_OCSPSIGNER_PRIVKEY =
             "-----BEGIN PRIVATE KEY-----\n" +
             "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC0OURvapf5QXTc\n" +
@@ -257,7 +271,6 @@ public class OcspResponseGeneratorSessionUnitTest {
     private static final int ISSUER_CAID = ISSUER_CERT_DN.hashCode();
     private static final int CRYPTOTOKEN_ID = 1111;
     private static final String OCSP_SIGN_KEY_ALIAS = "ocspSignKey";
-    private static final int KEYBINDING_ID = 2222;
 
     private static final Logger log = Logger.getLogger(OcspResponseGeneratorSessionUnitTest.class);
 
@@ -270,32 +283,40 @@ public class OcspResponseGeneratorSessionUnitTest {
     private InternalKeyBindingDataSessionLocal internalKeyBindingDataSessionMock = EasyMock.createStrictMock(InternalKeyBindingDataSessionLocal.class);
     private GlobalConfigurationSessionLocal globalConfigurationSessionMock = EasyMock.createNiceMock(GlobalConfigurationSessionLocal.class);
     private TimerService timerServiceMock = EasyMock.createStrictMock(TimerService.class);
-
+    private OcspDataSessionLocal ocspDataSessionMock = EasyMock.createStrictMock(OcspDataSessionLocal.class);
+    private OcspRequestSignerStatusCacheSingletonLocal ocspRequestSignerStatusCache = EasyMock.createNiceMock(OcspRequestSignerStatusCacheSingletonLocal.class);
+    private CertificateStatus status;
+    
+    
     @Before
     public void beforeTest() {
+        status = CertificateStatus.OK;
+        status.setExpirationDate(System.currentTimeMillis() + 60 * 1000);
         ocspResponseGeneratorSession.setMockedCaSession(caSessionMock);
         ocspResponseGeneratorSession.setMockedCertificateStoreSession(certificateStoreSessionMock);
         ocspResponseGeneratorSession.setMockedCryptoTokenSession(cryptoTokenSessionMock);
         ocspResponseGeneratorSession.setMockedInternalKeyBindingDataSession(internalKeyBindingDataSessionMock);
         ocspResponseGeneratorSession.setMockedGlobalConfigurationSession(globalConfigurationSessionMock);
         ocspResponseGeneratorSession.setMockedTimerService(timerServiceMock);
+        ocspResponseGeneratorSession.setOcspDataSessionLocal(ocspDataSessionMock);
+        ocspResponseGeneratorSession.setocspRequestSignerStatusCache(ocspRequestSignerStatusCache);
         // Clear caches from previous test runs
         ocspResponseGeneratorSession.clearOcspRequestSignerRevocationStatusCache();
         OcspSigningCache.INSTANCE.stagingStart();
-        OcspSigningCache.INSTANCE.stagingCommit(null);
+        OcspSigningCache.INSTANCE.stagingCommit(new GlobalOcspConfiguration());
     }
 
     @Test
     public void testWithRandomBytes() throws OCSPException {
         log.trace(">testWithRandomBytes");
         final int MAX_REQUEST_SIZE = 100000;
-        SecureRandom random = new SecureRandom();
+        Random random = new Random();
         byte[] fakeRequest = new byte[MAX_REQUEST_SIZE + 1];
         random.nextBytes(fakeRequest);
         boolean caught = false;
         TransactionCounter.INSTANCE.getTransactionNumber();
         try {
-            ocspResponseGeneratorSession.getOcspResponse(fakeRequest, null, null, null, null, auditLogger, transactionLogger, false, false);
+            ocspResponseGeneratorSession.getOcspResponse(fakeRequest, null, null, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         } catch (MalformedRequestException e) {
             caught = true;
         }
@@ -304,40 +325,190 @@ public class OcspResponseGeneratorSessionUnitTest {
     }
 
     @Test
-    public void getOCSPResponseWichExistingMsCompatibleCA() throws Exception {
-        log.trace(">getOCSPResponseWichExistingMsCompatibleCA");
+    public void getOCSPResponseWithExistingMsCompatibleCA() throws Exception {
+        log.trace(">getOCSPResponseWithExistingMsCompatibleCA");
         OcspDataConfigCache.INSTANCE.setCaModeCompatiblePresent(true);
         OcspDataConfigCache.INSTANCE.stagingCommit();
         final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, null);
         expectLoggerChecks();
         expectOcspConfigRead();
         expectCacheReload();
-        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(CertificateStatus.OK).once();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
         replay(auditLogger, transactionLogger, caSessionMock, certificateStoreSessionMock, cryptoTokenSessionMock,
-                internalKeyBindingDataSessionMock, globalConfigurationSessionMock, timerServiceMock);
-        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, false);
+                internalKeyBindingDataSessionMock, globalConfigurationSessionMock, timerServiceMock, ocspDataSessionMock);
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger,
+                transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         assertGoodResponse(respInfo);
-        log.trace("<getOCSPResponseWichExistingMsCompatibleCA");
+        log.trace("<getOCSPResponseWithExistingMsCompatibleCA");
     }
 
     @Test(expected = MalformedRequestException.class)
     public void emptyRequest() throws Exception {
         log.trace(">emptyRequest");
-        ocspResponseGeneratorSession.getOcspResponse(new byte[0], null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, false);
+        GlobalOcspConfiguration ocspConfiguration = new GlobalOcspConfiguration();
+        ocspConfiguration.setDefaultValidityTime(60L);
+        ocspConfiguration.setDefaultResponseMaxAge(30L);
+        expect(globalConfigurationSessionMock.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID)).andReturn(ocspConfiguration).once();
+        replay(globalConfigurationSessionMock);
+        ocspResponseGeneratorSession.getOcspResponse(new byte[0], null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         log.trace("<emptyRequest");
     }
 
     @Test
-    public void basicCachedRequest() throws Exception {
-        log.trace(">basicRequest");
+    public void basicCachedRequestSHA1() throws Exception {
+        log.trace(">basicCachedRequestSHA1");
         final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, null);
         expectLoggerChecks();
-        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(CertificateStatus.OK).once();
-        replay(auditLogger, transactionLogger, globalConfigurationSessionMock, certificateStoreSessionMock);
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
+        GlobalOcspConfiguration ocspConfiguration = new GlobalOcspConfiguration();
+        ocspConfiguration.setDefaultValidityTime(60L);
+        ocspConfiguration.setDefaultResponseMaxAge(30L);
+        expect(globalConfigurationSessionMock.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID)).andReturn(ocspConfiguration).once();
+        replay(caSessionMock, auditLogger, transactionLogger, globalConfigurationSessionMock, certificateStoreSessionMock, ocspDataSessionMock);
         prepareOcspCache();
-        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, false);
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         assertGoodResponse(respInfo);
-        log.trace("<basicRequest");
+        log.trace("<basicCachedRequestSHA1");
+    }
+
+    @Test
+    public void basicCachedRequestSHA224() throws Exception {
+        log.trace(">basicCachedRequestSHA224");
+        final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, NISTObjectIdentifiers.id_sha224, null);
+        expectLoggerChecks();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
+        GlobalOcspConfiguration ocspConfiguration = new GlobalOcspConfiguration();
+        ocspConfiguration.setDefaultValidityTime(60L);
+        ocspConfiguration.setDefaultResponseMaxAge(30L);
+        expect(globalConfigurationSessionMock.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID)).andReturn(ocspConfiguration).once();
+        replay(caSessionMock, auditLogger, transactionLogger, globalConfigurationSessionMock, certificateStoreSessionMock, ocspDataSessionMock);
+        prepareOcspCache();
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
+        assertEquals(OCSPResp.MALFORMED_REQUEST, respInfo.getStatus());
+        log.trace("<basicCachedRequestSHA224");
+    }
+
+    @Test
+    public void basicCachedRequestSHA256() throws Exception {
+        log.trace(">basicCachedRequestSHA256");
+        final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, NISTObjectIdentifiers.id_sha256, null);
+        expectLoggerChecks();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
+        GlobalOcspConfiguration ocspConfiguration = new GlobalOcspConfiguration();
+        ocspConfiguration.setDefaultValidityTime(60L);
+        ocspConfiguration.setDefaultResponseMaxAge(30L);
+        expect(globalConfigurationSessionMock.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID)).andReturn(ocspConfiguration).once();
+        replay(caSessionMock, auditLogger, transactionLogger, globalConfigurationSessionMock, certificateStoreSessionMock, ocspDataSessionMock);
+        prepareOcspCache();
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
+        assertGoodResponse(respInfo);
+        log.trace("<basicCachedRequestSHA256");
+    }
+
+    @Test
+    public void basicCachedRequestSHA384() throws Exception {
+        log.trace(">basicCachedRequestSHA256");
+        final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, NISTObjectIdentifiers.id_sha384, null);
+        expectLoggerChecks();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
+        GlobalOcspConfiguration ocspConfiguration = new GlobalOcspConfiguration();
+        ocspConfiguration.setDefaultValidityTime(60L);
+        ocspConfiguration.setDefaultResponseMaxAge(30L);
+        expect(globalConfigurationSessionMock.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID)).andReturn(ocspConfiguration).once();
+        replay(caSessionMock, auditLogger, transactionLogger, globalConfigurationSessionMock, certificateStoreSessionMock, ocspDataSessionMock);
+        prepareOcspCache();
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
+        assertGoodResponse(respInfo);
+        log.trace("<basicCachedRequestSHA256");
+    }
+
+    @Test
+    public void basicCachedRequestSHA512() throws Exception {
+        log.trace(">basicCachedRequestSHA512");
+        final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, NISTObjectIdentifiers.id_sha512, null);
+        expectLoggerChecks();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
+        GlobalOcspConfiguration ocspConfiguration = new GlobalOcspConfiguration();
+        ocspConfiguration.setDefaultValidityTime(60L);
+        ocspConfiguration.setDefaultResponseMaxAge(30L);
+        expect(globalConfigurationSessionMock.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID)).andReturn(ocspConfiguration).once();
+        replay(caSessionMock, auditLogger, transactionLogger, globalConfigurationSessionMock, certificateStoreSessionMock, ocspDataSessionMock);
+        prepareOcspCache();
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
+        assertGoodResponse(respInfo);
+        log.trace("<basicCachedRequestSHA512");
+    }
+
+    private void setupOcspResponseCache() {
+        GlobalOcspConfiguration ocspConfiguration = new GlobalOcspConfiguration();
+        ocspConfiguration.setDefaultValidityTime(60L);
+
+        expect(globalConfigurationSessionMock.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID)).andReturn(ocspConfiguration).once();
+        OcspDataConfigCacheEntry entry = new OcspDataConfigCacheEntry(getIssuerCert(), ISSUER_CAID, true, false, false);
+        OcspDataConfigCache.INSTANCE.stagingAdd(entry);
+        OcspDataConfigCache.INSTANCE.stagingCommit();
+        OcspResponseData ocspResponseData = new OcspResponseData(null, ISSUER_CERT_DN.hashCode(), REQUEST_SERIAL.toString(), 0, System.currentTimeMillis(), null);
+        expect(ocspDataSessionMock.findOcspDataByCaIdSerialNumber(ISSUER_CERT_DN.hashCode(), REQUEST_SERIAL.toString())).andReturn(ocspResponseData).once();
+        ocspDataSessionMock.storeOcspData(anyObject(OcspResponseData.class));
+        EasyMock.expectLastCall();
+        final X509CAInfo caInfo = new X509CAInfoBuilder()
+                .setSubjectDn(ISSUER_CERT_DN)
+                .setCaId(ISSUER_CAID)
+                .setStatus(CAConstants.CA_ACTIVE)
+                .setCertificateChain(Collections.singletonList(getIssuerCert()))
+                .setCrlPublishers(Collections.emptyList())
+                .build();
+        expect(caSessionMock.getCAInfoInternal(ISSUER_CAID)).andReturn(caInfo).once();
+    }
+    
+    @Test
+    public void zzza_basicCachedRequestWithPresigning() throws Exception {
+        log.trace(">zzza_basicCachedRequestWithPresigning");
+        final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, null);
+        expectLoggerChecks();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
+        
+        setupOcspResponseCache();
+        replay(caSessionMock, auditLogger, transactionLogger, globalConfigurationSessionMock, certificateStoreSessionMock, ocspDataSessionMock);
+        prepareOcspCache();
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, true, PresignResponseValidity.CONFIGURATION_BASED, false);
+        assertGoodResponse(respInfo);
+        verify(ocspDataSessionMock);
+        log.trace("<zzza_basicCachedRequestWithPresigning");
+    }
+    
+    @Test
+    public void zzzb_basicCachedRequestWithPresigningExpiredCert() throws Exception {
+        log.trace(">zzzb_basicCachedRequestWithPresigningExpiredCert");
+        final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, null);
+        expectLoggerChecks();
+        status.setExpirationDate(System.currentTimeMillis() - 3600 * 1000); // expired
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
+        
+        setupOcspResponseCache();
+        replay(caSessionMock, auditLogger, transactionLogger, globalConfigurationSessionMock, certificateStoreSessionMock, ocspDataSessionMock);
+        prepareOcspCache();
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, true, PresignResponseValidity.CONFIGURATION_BASED, false);
+        assertNull(respInfo);
+        log.trace("<zzzb_basicCachedRequestWithPresigningExpiredCert");
+    }
+
+    @Test
+    public void zzzc_basicCachedRequestWithPresigningExpiredCertIncluded() throws Exception {
+        log.trace(">zzzc_basicCachedRequestWithPresigningExpiredCertIncluded");
+        final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, null);
+        expectLoggerChecks();
+        status.setExpirationDate(System.currentTimeMillis() - 3600 * 1000); // expired
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
+
+        setupOcspResponseCache();
+        replay(caSessionMock, auditLogger, transactionLogger, globalConfigurationSessionMock, certificateStoreSessionMock, ocspDataSessionMock);
+        prepareOcspCache();
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, true, PresignResponseValidity.CONFIGURATION_BASED, true);
+
+        assertNotNull("If presigning and includeExpiredCerts selected, a response should be returned.", respInfo);
+        assertGoodResponse(respInfo);
+        log.trace("<zzzc_basicCachedRequestWithPresigningExpiredCertIncluded");
     }
 
     @Test
@@ -346,11 +517,11 @@ public class OcspResponseGeneratorSessionUnitTest {
         final byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, null);
         expectLoggerChecks();
         expectOcspConfigRead();
-        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(CertificateStatus.OK).once();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
         replay(auditLogger, transactionLogger, caSessionMock, certificateStoreSessionMock, cryptoTokenSessionMock,
                 internalKeyBindingDataSessionMock, globalConfigurationSessionMock, timerServiceMock);
         prepareOcspCache();
-        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, false);
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         assertGoodResponse(respInfo);
         log.trace("<uncachedRequest");
     }
@@ -361,26 +532,46 @@ public class OcspResponseGeneratorSessionUnitTest {
         final byte[] req = makeOcspRequest(getSameDnSubCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, null);
         expectLoggerChecks();
         expectOcspConfigRead();
-        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(CertificateStatus.OK).once();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
         replay(auditLogger, transactionLogger, caSessionMock, certificateStoreSessionMock, cryptoTokenSessionMock,
                 internalKeyBindingDataSessionMock, globalConfigurationSessionMock, timerServiceMock);
         prepareOcspCache();
-        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, false);
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         assertGoodResponse(respInfo);
         log.trace("<uncachedIkbRequestWithSameSubjectDn");
     }
-    
+
+    /**
+     * RFC-9654 allows nonces as small as 1 byte.
+     * However, at least 32 bytes are recommended, and nonces that are >= 16 bytes MUST be accepted (if they're not too large).
+     */
     @Test
-    public void nonceOk() throws Exception {
-        log.trace(">nonceOk");
-        byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, new DEROctetString(new byte[32]).getEncoded());
+    public void nonceOkSmall() throws Exception {
+        log.trace(">nonceOkSmall");
+        byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, new DEROctetString(new byte[1]).getEncoded());
         expectLoggerChecks();
         expectOcspConfigRead();
-        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(CertificateStatus.OK).once();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
         replay(auditLogger, transactionLogger, caSessionMock, certificateStoreSessionMock, cryptoTokenSessionMock,
                 internalKeyBindingDataSessionMock, globalConfigurationSessionMock, timerServiceMock);
         prepareOcspCache();
-        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, false);
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
+        assertGoodResponse(respInfo);
+        log.trace("<nonceOkSmall");
+    }
+
+    /** RFC-9654 allows nonces up to 128 bytes bytes */
+    @Test
+    public void nonceOk() throws Exception {
+        log.trace(">nonceOk");
+        byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, new DEROctetString(new byte[128]).getEncoded());
+        expectLoggerChecks();
+        expectOcspConfigRead();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
+        replay(auditLogger, transactionLogger, caSessionMock, certificateStoreSessionMock, cryptoTokenSessionMock,
+                internalKeyBindingDataSessionMock, globalConfigurationSessionMock, timerServiceMock);
+        prepareOcspCache();
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         assertGoodResponse(respInfo);
         log.trace("<nonceOk");
     }
@@ -388,14 +579,14 @@ public class OcspResponseGeneratorSessionUnitTest {
     @Test
     public void tooLargeNonce() throws Exception {
         log.trace(">tooLargeNonce");
-        byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, new DEROctetString(new byte[33]).getEncoded());
+        byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, new DEROctetString(new byte[129]).getEncoded());
         expectLoggerChecks();
         expectOcspConfigRead();
-        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(CertificateStatus.OK).once();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
         replay(auditLogger, transactionLogger, caSessionMock, certificateStoreSessionMock, cryptoTokenSessionMock,
                 internalKeyBindingDataSessionMock, globalConfigurationSessionMock, timerServiceMock);
         prepareOcspCache();
-        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, false);
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         assertEquals(OCSPResp.MALFORMED_REQUEST, respInfo.getStatus());
         log.trace("<tooLargeNonce");
     }
@@ -404,14 +595,14 @@ public class OcspResponseGeneratorSessionUnitTest {
     public void badNonceEncodingOk() throws Exception {
         log.trace(">badNonceEncodingOk");
         // A Nonce extension that is not an OctetString 
-        byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, new byte[32]);
+        byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, new byte[128]);
         expectLoggerChecks();
         expectOcspConfigRead();
-        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(CertificateStatus.OK).once();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
         replay(auditLogger, transactionLogger, caSessionMock, certificateStoreSessionMock, cryptoTokenSessionMock,
                 internalKeyBindingDataSessionMock, globalConfigurationSessionMock, timerServiceMock);
         prepareOcspCache();
-        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, false);
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         assertGoodResponse(respInfo);
         log.trace("<badNonceEncodingOk");
     }
@@ -420,14 +611,14 @@ public class OcspResponseGeneratorSessionUnitTest {
     public void badNonceEncodingTooLarge() throws Exception {
         log.trace(">badNonceEncodingTooLarge");
         // A Nonce extension that is not an OctetString 
-        byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, new byte[33]);
+        byte[] req = makeOcspRequest(getIssuerCert(), REQUEST_SERIAL, OIWObjectIdentifiers.idSHA1, new byte[129]);
         expectLoggerChecks();
         expectOcspConfigRead();
-        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(CertificateStatus.OK).once();
+        expect(certificateStoreSessionMock.getStatus(ISSUER_CERT_DN, REQUEST_SERIAL)).andReturn(status).once();
         replay(auditLogger, transactionLogger, caSessionMock, certificateStoreSessionMock, cryptoTokenSessionMock,
                 internalKeyBindingDataSessionMock, globalConfigurationSessionMock, timerServiceMock);
         prepareOcspCache();
-        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, false);
+        final OcspResponseInformation respInfo = ocspResponseGeneratorSession.getOcspResponse(req, null, REQUEST_IP, null, null, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
         assertEquals(OCSPResp.MALFORMED_REQUEST, respInfo.getStatus());
         log.trace("<badNonceEncodingTooLarge");
     }
@@ -454,12 +645,15 @@ public class OcspResponseGeneratorSessionUnitTest {
         expect(caSessionMock.getAllCaIds()).andReturn(Collections.singletonList(ISSUER_CAID)).once();
         final Properties caTokenProperties = new Properties();
         caTokenProperties.setProperty(CATokenConstants.CAKEYPURPOSE_CERTSIGN_STRING, OCSP_SIGN_KEY_ALIAS);
+        CAToken caToken = new CAToken(CRYPTOTOKEN_ID, caTokenProperties);
+        caToken.setSignatureAlgorithm("SHA256WithRSA");
         final X509CAInfo caInfo = new X509CAInfoBuilder()
                 .setSubjectDn(ISSUER_CERT_DN)
                 .setCaId(ISSUER_CAID)
                 .setStatus(CAConstants.CA_ACTIVE)
-                .setCaToken(new CAToken(CRYPTOTOKEN_ID, caTokenProperties))
+                .setCaToken(caToken)
                 .setCertificateChain(Collections.singletonList(getIssuerCert()))
+                .setCrlPublishers(Collections.emptyList())
                 .build();
         expect(caSessionMock.getCAInfoInternal(ISSUER_CAID)).andReturn(caInfo).once();
         final CryptoToken cryptoTokenMock = EasyMock.createStrictMock(CryptoToken.class);
@@ -494,9 +688,10 @@ public class OcspResponseGeneratorSessionUnitTest {
         final OcspKeyBinding ocspKeyBinding = new OcspKeyBinding();
         ocspKeyBinding.setName("Dummy Key Binding");
         ocspKeyBinding.setMaxAge(3600);
+        ocspKeyBinding.setUntilNextUpdate(3600);
         ocspKeyBinding.setSignatureAlgorithm(AlgorithmConstants.SIGALG_SHA256_WITH_RSA);
         OcspSigningCache.INSTANCE.addSingleEntry(new OcspSigningCacheEntry(issuerCert, CertificateStatus.OK, Collections.singletonList(issuerCert), issuerCert,
-                getIssuerPrivKey(), BouncyCastleProvider.PROVIDER_NAME, ocspKeyBinding, ResponderIdType.KEYHASH));
+                getIssuerPrivKey(), BouncyCastleProvider.PROVIDER_NAME, ocspKeyBinding, ResponderIdType.KEYHASH, new GlobalOcspConfiguration()));
     }
 
     private byte[] makeOcspRequest(final X509Certificate issuerCert, final BigInteger serialNumber, final ASN1ObjectIdentifier digestAlgo, byte[] nonce) {
@@ -508,7 +703,7 @@ public class OcspResponseGeneratorSessionUnitTest {
             gen.addRequest(certId).build();
             if (nonce != null) {
                 Extension[] extensions = new Extension[1];
-                // Max size of nonce is 32 bytes
+                // Max size of nonce is 128 bytes
                 extensions[0] = new Extension(OCSPObjectIdentifiers.id_pkix_ocsp_nonce, false, nonce);
                 gen.setRequestExtensions(new Extensions(extensions));
             }
@@ -531,17 +726,10 @@ public class OcspResponseGeneratorSessionUnitTest {
         return getCert(ISSUER_CERT);
     }
 
-    private X509Certificate getSameDnRootCert() {
-        return getCert(SAMEISSUER_ROOTCA_CERT);
-    }
-
     private X509Certificate getSameDnSubCert() {
         return getCert(SAMEISSUER_SUBCA_CERT);
     }
 
-    private X509Certificate getSameDnOcspSignerCert() {
-        return getCert(SAMEISSUER_OCSPSIGNER_CERT);
-    }
 
     private PrivateKey getPrivKey(final String pemData) {
         try {
@@ -557,10 +745,6 @@ public class OcspResponseGeneratorSessionUnitTest {
         return getPrivKey(ISSUER_PRIVKEY);
     }
 
-    private PrivateKey getSameDnOcspSignerPrivKey() {
-        return getPrivKey(SAMEISSUER_OCSPSIGNER_PRIVKEY);
-    }
-
     private class TestOcspResponseGeneratorSessionBean extends OcspResponseGeneratorSessionBean {
         @Override
         protected void setMockedCaSession(final CaSessionLocal caSession) { super.setMockedCaSession(caSession); }
@@ -574,5 +758,9 @@ public class OcspResponseGeneratorSessionUnitTest {
         protected void setMockedGlobalConfigurationSession(final GlobalConfigurationSessionLocal globalConfigurationSession) { super.setMockedGlobalConfigurationSession(globalConfigurationSession); }
         @Override
         protected void setMockedTimerService(final TimerService timerService) { super.setMockedTimerService(timerService); }
+        @Override
+        protected void setOcspDataSessionLocal(final OcspDataSessionLocal ocspDataSessionLocal) { super.setOcspDataSessionLocal(ocspDataSessionLocal); }
+        @Override
+        protected void setocspRequestSignerStatusCache(final OcspRequestSignerStatusCacheSingletonLocal ocspRequestSignerStatusCache) { super.setocspRequestSignerStatusCache(ocspRequestSignerStatusCache); }
     }
 }

@@ -15,10 +15,10 @@ package org.ejbca.ui.web.admin.cainterface;
 
 import java.io.Serializable;
 
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ViewScoped;
-import javax.faces.context.FacesContext;
-import javax.servlet.http.HttpServletRequest;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
+import jakarta.servlet.http.HttpServletRequest;
 
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
@@ -32,7 +32,7 @@ import org.ejbca.ui.web.admin.bean.SessionBeans;
  * 
  */
 @ViewScoped
-@ManagedBean(name="viewCAInfoMBean")
+@Named("viewCAInfoMBean")
 public class ViewCAInfoMBean extends BaseManagedBean implements Serializable {
 		 
 	private static final long serialVersionUID = 109073226626366410L;

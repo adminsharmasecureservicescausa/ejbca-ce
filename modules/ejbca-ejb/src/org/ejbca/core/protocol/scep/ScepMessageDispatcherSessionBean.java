@@ -13,37 +13,17 @@
 
 package org.ejbca.core.protocol.scep;
 
-import java.io.IOException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
-import java.math.BigInteger;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
-import java.security.NoSuchProviderException;
-import java.security.PrivateKey;
-import java.security.SecureRandom;
-import java.security.SignatureException;
-import java.security.cert.CRLException;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateEncodingException;
-import java.security.cert.CertificateException;
-import java.security.cert.X509Certificate;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Random;
-
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.security.auth.x500.X500Principal;
-
-import org.apache.commons.lang.StringUtils;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.cms.CMSException;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -84,16 +64,13 @@ import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLoc
 import org.cesecore.certificates.endentity.EndEntityApprovalRequest;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.ExtendedInformation;
+import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.keybind.InternalKeyBindingInfo;
 import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
 import org.cesecore.keybind.impl.AuthenticationKeyBinding;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.CryptoTokenSessionLocal;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.config.EjbcaConfiguration;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.config.ScepConfiguration;
@@ -115,14 +92,39 @@ import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.ejbca.core.model.era.ScepResponseInfo;
 import org.ejbca.core.model.ra.CustomFieldException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
+import org.ejbca.core.model.util.EjbLocalHelper;
 import org.ejbca.core.protocol.NoSuchAliasException;
 import org.ejbca.ui.web.protocol.CertificateRenewalException;
 
-import static org.apache.commons.lang.StringUtils.isNotBlank;
+import javax.security.auth.x500.X500Principal;
+import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
+import java.math.BigInteger;
+import java.security.InvalidKeyException;
+import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
+import java.security.PrivateKey;
+import java.security.SignatureException;
+import java.security.cert.CRLException;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateEncodingException;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Random;
+import java.util.stream.Collectors;
+
+import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 /** Implements processing of SCEP requests.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "ScepMessageDispatcherSessionRemote")
+@Stateless
 public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSessionLocal, ScepMessageDispatcherSessionRemote {
 
     /** Internal localization of logs and errors */
@@ -135,7 +137,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
     private transient ScepOperationPlugin scepRaModeExtension = null;
     private transient ScepResponsePlugin scepClientCertificateRenewal = null;
 
-    private static final Random secureRandom = new SecureRandom();
+    private static final Random secureRandom = RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm());
 
     @EJB
     private ApprovalSessionLocal approvalSession;
@@ -175,7 +177,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
         } catch (InstantiationException | IllegalAccessException | InvocationTargetException | NoSuchMethodException e) {
             scepRaModeExtension = null;
             log.error(SCEP_RA_MODE_EXTENSION_CLASSNAME + " was found, but could not be instanced. " + e.getMessage());
-        } 
+        }
 
         try {
             @SuppressWarnings("unchecked")
@@ -185,9 +187,9 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
         } catch (ClassNotFoundException e) {
             scepClientCertificateRenewal = null;
         } catch (InstantiationException | IllegalAccessException | InvocationTargetException | NoSuchMethodException e) {
-            scepRaModeExtension = null;
-            log.error(SCEP_RA_MODE_EXTENSION_CLASSNAME + " was found, but could not be instanced. " + e.getMessage());
-        } 
+            scepClientCertificateRenewal = null;
+            log.error(SCEP_CLIENT_CERTIFICATE_RENEWAL_CLASSNAME + " was found, but could not be instanced. " + e.getMessage());
+        }
     }
 
     @Override
@@ -217,7 +219,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
             CertificateRevokeException, CertificateSerialNumberException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
             SignatureException, CertificateException, CertificateExtensionException, CertificateRenewalException {
 
-        ScepConfiguration scepConfig = (ScepConfiguration) this.globalConfigSession.getCachedConfiguration(ScepConfiguration.SCEP_CONFIGURATION_ID);
+        ScepConfiguration scepConfig = (ScepConfiguration) globalConfigSession.getCachedConfiguration(ScepConfiguration.SCEP_CONFIGURATION_ID);
         if (!scepConfig.aliasExists(scepConfigurationAlias)) {
             throw new NoSuchAliasException();
         }
@@ -230,31 +232,77 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
             // CA_IDENT is the message for this request to indicate which CA we are talking about
             final String caname = getCaName(message, scepConfig, scepConfigurationAlias);
             if (log.isDebugEnabled()) {
-                log.debug("Got SCEP cert request for CA '" + caname + "'");
+                log.debug("Got SCEP cert request for CA '" + caname + "' using alias " + scepConfigurationAlias + " with GetCACert message '" + message +"'.");
             }
-            Collection<Certificate> certs = null;
             CAInfo cainfo = caSession.getCAInfoInternal(-1, caname, true);
-            if (cainfo != null) {
-                certs = cainfo.getCertificateChain();
+            if (cainfo == null) {
+                return null;
             }
-            if ((certs != null) && (certs.size() == 1) || (!scepConfig.getReturnCaChainInGetCaCert(scepConfigurationAlias) && certs.size() > 1)) {
+            Collection<Certificate> certs = cainfo.getCertificateChain();
+            if (certs == null) {
+                return null;
+            }
+
+            // if there is a dedicated SCEP encryption certificate, add it to the chain
+            var encryptionCertificate = scepConfig.getEncryptionCertificateForCa(scepConfigurationAlias, caname);
+            if (encryptionCertificate != null) {
                 if (log.isDebugEnabled()) {
-                    log.debug("Returning X.509 certificate as response for GetCACert for single CA: " + caname);
+                    log.debug("Adding encryption certificate to certificate chain " + encryptionCertificate.getIssuerX500Principal() + ":"
+                            + encryptionCertificate.getSerialNumber());
                 }
-                // CAs certificate is in the first position in the Collection
-                X509Certificate cert = (X509Certificate) certs.iterator().next();
+                // getCertificateChain returns the chain in root-last order, so our encryption cert should be at the beginning
+                var certsRaCertificates = new ArrayList<Certificate>();
+                certsRaCertificates.add(encryptionCertificate);
+                certsRaCertificates.addAll(certs);
+                certs = certsRaCertificates;
+            }
+
+            // if there is a dedicated SCEP signing certificate, add it to the chain
+            var signingCertificate = scepConfig.getSigningCertificateForCa(scepConfigurationAlias, cainfo.getName());
+            if (signingCertificate != null) {
                 if (log.isDebugEnabled()) {
-                    log.debug("Sent certificate for CA '" + caname + "' to SCEP client.");
+                    log.debug("Adding signing certificate to certificate chain " + signingCertificate.getIssuerX500Principal() + ":"
+                            + signingCertificate.getSerialNumber());
                 }
-                return ScepResponseInfo.onlyResponseBytes(cert.getEncoded());
-            } else if ((certs != null) && (certs.size() > 1 && scepConfig.getReturnCaChainInGetCaCert(scepConfigurationAlias))) {
+                // to match known working Command behavior, add the signing certificate at the end
+                var certsRaCertificates = new ArrayList<Certificate>();
+                certsRaCertificates.addAll(certs);
+                certsRaCertificates.add(signingCertificate);
+                certs = certsRaCertificates;
+            }
+
+            if (certs.size() == 1 || (!scepConfig.getReturnCaChainInGetCaCert(scepConfigurationAlias) && certs.size() > 1)) {
+                // if we aren't returning the whole chain, and we have an encryption certificate, we should return it
+                if (encryptionCertificate != null) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Returning encryption certificate as response for GetCACert for single CA: " + caname);
+                    }
+                    return ScepResponseInfo.onlyResponseBytes(encryptionCertificate.getEncoded());
+                }
+
+                // return a single CA certificate
+                else {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Returning X.509 certificate as response for GetCACert for single CA: " + caname);
+                    }
+                    // CAs certificate is in the first position in the Collection
+                    X509Certificate cert = (X509Certificate) certs.iterator().next();
+                    if (log.isDebugEnabled()) {
+                        log.debug("Sent certificate for CA '" + caname + "' to SCEP client.");
+                    }
+                    return ScepResponseInfo.onlyResponseBytes(cert.getEncoded());
+                }
+            } else if (certs.size() > 1 && scepConfig.getReturnCaChainInGetCaCert(scepConfigurationAlias)) {
                 try {
                     if (log.isDebugEnabled()) {
                         log.debug("Creating certs-only CMS message as response for GetCACert for CA chain: " + caname);
                     }
                     List<X509Certificate> certList = CertTools.convertCertificateChainToX509Chain(certs);
-                    // TODO: test workaround for certificate order, MS likes it reverse?
-                    Collections.reverse(certList);
+                    // CA chain order is not well defined in the drafts/RFC and implementation varies between clients. Historically we've delivered
+                    // root first, but the alias contains a setting for running root last.
+                    if (scepConfig.getCaChainRootFirstOrder(scepConfigurationAlias)) {
+                        Collections.reverse(certList);
+                    }
                     final byte[] resp = CertTools.createCertsOnlyCMS(certList);
                     if (log.isDebugEnabled()) {
                         log.debug("Sent certificates-only CMS for CA '" + caname + "' to SCEP client.");
@@ -264,8 +312,6 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                     log.info("Error creating certs-only CMS message as response for GetCACert for CA: " + caname);
                     return null;
                 }
-            } else {
-                return null;
             }
         } else if (operation.equals("GetCACertChain")) {
             // CA_IDENT is the message for this request to indicate which CA we are talking about
@@ -291,7 +337,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                 throw new CADoesntExistsException(errMsg);
             } else {
                 if (caSession.getFutureRolloverCertificate(cainfo.getCAId()) != null) {
-                    // Send full certificate chain of next CA, in SCEP-PKCS7 format 
+                    // Send full certificate chain of next CA, in SCEP-PKCS7 format
                     if (log.isDebugEnabled()) {
                         log.debug("Sending next certificate chain for CA '" + caname + "' to SCEP client.");
                     }
@@ -301,19 +347,27 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                 }
             }
         } else if (operation.equals("GetCACaps")) {
-            final String caname = getCaName(message, scepConfig, scepConfigurationAlias);
-            final CAInfo cainfo = caSession.getCAInfoInternal(-1, caname, true);
+            CAInfo cainfo = null;
+            try {
+                final String caname = getCaName(message, scepConfig, scepConfigurationAlias);
+                cainfo = caSession.getCAInfoInternal(-1, caname, true);
+            } catch (CADoesntExistsException e) {
+                // the CA doesn't exist, it's fine GetCACaps should always return something
+            }
+            // We have two different options here, compliant with SCEP draft23 or RFC8894, we try to be compliant with both
             if (cainfo != null) {
-                final boolean hasRolloverCert = (caSession.getFutureRolloverCertificate(cainfo.getCAId()) != null);
-                // SCEP draft 23, "4.6.1.  Get Next CA Response Message Format". 
-                // It SHOULD also remove the GetNextCACert setting from the capabilities until it does have rollover certificates.            
+                if (cainfo.getCAType() == CAInfo.CATYPE_PROXY) {
+                    return ScepResponseInfo.onlyResponseBytes("POSTPKIOperation\nSHA-512\nSHA-256\nSHA-1\nDES3\nAES\nSCEPStandard".getBytes());
+                }
+		final boolean hasRolloverCert = (caSession.getFutureRolloverCertificate(cainfo.getCAId()) != null);
+                // SCEP draft 23, "4.6.1.  Get Next CA Response Message Format".
+                // It SHOULD also remove the GetNextCACert setting from the capabilities until it does have rollover certificates.
                 return hasRolloverCert
-                        ? ScepResponseInfo.onlyResponseBytes("POSTPKIOperation\nGetNextCACert\nRenewal\nSHA-512\nSHA-256\nSHA-1\nDES3".getBytes())
-                        : ScepResponseInfo.onlyResponseBytes("POSTPKIOperation\nRenewal\nSHA-512\nSHA-256\nSHA-1\nDES3".getBytes());
+                        ? ScepResponseInfo.onlyResponseBytes("POSTPKIOperation\nGetNextCACert\nRenewal\nSHA-512\nSHA-256\nSHA-1\nDES3\nAES\nSCEPStandard".getBytes())
+                        : ScepResponseInfo.onlyResponseBytes("POSTPKIOperation\nRenewal\nSHA-512\nSHA-256\nSHA-1\nDES3\nAES\nSCEPStandard".getBytes());
             } else {
-                final String msg = "CA was not found: " + caname;
-                log.debug(msg);
-                throw new CADoesntExistsException(msg);
+                // Respond more in-line with 8894 which doesn't state this dependence on of the CA has a rollover cert available
+                return ScepResponseInfo.onlyResponseBytes("POSTPKIOperation\nGetNextCACert\nRenewal\nSHA-512\nSHA-256\nSHA-1\nDES3\nAES\nSCEPStandard".getBytes());
             }
         } else {
             log.error("Invalid parameter '" + operation);
@@ -324,9 +378,9 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
     /**
      * Fetches the name of the CA to use for the SCEP response, as defined by the alias, the message provided in the
      * SCEP request and default CA defined by the property <code>scep.defaultca</code> in <code>ejbca.properties</code>.
-     * 
+     *
      * <p>This function implements the requirements specified in section 5.2.1 of draft-nourse-scep-23.
-     * 
+     *
      * <p>
      * <code>
      *   The OPERATION MUST be set to "GetCACert".<br>
@@ -334,12 +388,12 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
      *   certification authority issuer identifier.  A CA Administrator<br>
      *   defined string allows for multiple CAs supported by one SCEP server.<br>
      * </code>
-     * 
-     * <p>The function returns the CA name specified in the message. If the message is empty and the alias is operating 
+     *
+     * <p>The function returns the CA name specified in the message. If the message is empty and the alias is operating
      * in RA mode, it returns the CA name specified by the alias. If the alias is operating in CA mode, it returns the
      * name of the default SCEP CA defined by the property <code>scep.defaultca</code>. If no such property is defined
      * an exception is thrown with a user-friendly error message.
-     * 
+     *
      * @param caName the name of the CA as indicated by the message sent by the SCEP client.
      * @param scepConfiguration the SCEP configuration of this EJBCA instance
      * @param alias the alias being used by the SCEP client
@@ -348,7 +402,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
      */
     private String getCaName(final String caName, final ScepConfiguration scepConfiguration, final String alias) throws CADoesntExistsException {
         if (scepConfiguration.getUseIntune(alias)) {
-            //Always return the scep
+            //Always return the configured Intune SCEP CA
             return scepConfiguration.getRADefaultCA(alias);
         }
 
@@ -360,13 +414,19 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
             // When in RA mode, use the CA defined by the alias
             return scepConfiguration.getRADefaultCA(alias);
         }
+
+        // In CA mode, you can configure the alias name to be the same as a CA name, to use that as default, if not specified in the message
+        if (caSession.getCAInternal(-1, alias, null, true) != null) {
+            return alias;
+        }
+
         // Use the CA defined by the property scep.defaultca in CA mode. If not defined, throw an error.
         final String defaultCa = EjbcaConfiguration.getScepDefaultCA();
         if (StringUtils.isEmpty(defaultCa)) {
             throw new CADoesntExistsException(
                     "The SCEP alias " + alias + " is in CA mode, the message parameter in the GET request is empty, and no default "
                             + "CA has been defined for SCEP. Either switch to RA mode, provide the name of the CA "
-                            + "in the message, or specify the default CA using the scep.defaultca property.");
+                            + "in the message, use an alias name mapping to a CA name, or specify the default CA using the scep.defaultca property.");
         }
         return defaultCa;
     }
@@ -379,27 +439,27 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
      * @param scepConfig The SCEP configuration
      *
      * @return byte[] containing response to be sent to client.
-     * @throws AuthorizationDeniedException 
+     * @throws AuthorizationDeniedException
      * @throws CertificateExtensionException if msg specified invalid extensions
-     * @throws InvalidAlgorithmException 
-     * @throws CAOfflineException 
-     * @throws IllegalValidityException 
-     * @throws CertificateSerialNumberException 
-     * @throws CertificateRevokeException 
-     * @throws CertificateCreateException 
-     * @throws IllegalNameException 
-     * @throws AuthLoginException 
-     * @throws AuthStatusException 
-     * @throws SignRequestSignatureException 
-     * @throws SignRequestException 
-     * @throws CADoesntExistsException 
-     * @throws IllegalKeyException 
-     * @throws CryptoTokenOfflineException 
-     * @throws CustomCertificateSerialNumberException 
+     * @throws InvalidAlgorithmException
+     * @throws CAOfflineException
+     * @throws IllegalValidityException
+     * @throws CertificateSerialNumberException
+     * @throws CertificateRevokeException
+     * @throws CertificateCreateException
+     * @throws IllegalNameException
+     * @throws AuthLoginException
+     * @throws AuthStatusException
+     * @throws SignRequestSignatureException
+     * @throws SignRequestException
+     * @throws CADoesntExistsException
+     * @throws IllegalKeyException
+     * @throws CryptoTokenOfflineException
+     * @throws CustomCertificateSerialNumberException
      * @throws CertificateRenewalException if an error occurs during Client Certificate Renewal
-     * @throws SignatureException if a Client Certificate Renewal request was badly signed. 
-     * @throws CertificateException 
-     * @throws {@link NoSuchEndEntityException} if end entity wasn't found, and RA mode isn't available. 
+     * @throws SignatureException if a Client Certificate Renewal request was badly signed.
+     * @throws CertificateException
+     * @throws {@link NoSuchEndEntityException} if end entity wasn't found, and RA mode isn't available.
      */
     private ScepResponseInfo scepCertRequest(AuthenticationToken administrator, byte[] msg, final String alias, final ScepConfiguration scepConfig)
             throws AuthorizationDeniedException, CertificateExtensionException, NoSuchEndEntityException, CustomCertificateSerialNumberException,
@@ -417,13 +477,22 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
         boolean includeCACert = scepConfig.getIncludeCA(alias);
         ScepRequestMessage reqmsg;
         try {
-            reqmsg = new ScepRequestMessage(msg, includeCACert);
+            if (scepConfig.getRAMode(alias)) {
+                reqmsg = new ScepRequestMessage(msg, includeCACert, scepConfig.getEncryptionCryptoTokenId(alias), scepConfig.getEncryptionKeyAlias(alias),
+                        scepConfig.getSigningCryptoTokenId(alias), scepConfig.getSigningKeyAlias(alias), scepConfig.getSigningCertificate(alias));
+            } else {
+                reqmsg = new ScepRequestMessage(msg, includeCACert, scepConfig.getEncryptionCryptoTokenId(alias), scepConfig.getEncryptionKeyAlias(alias),
+                        scepConfig.getSigningCryptoTokenId(alias), scepConfig.getSigningKeyAlias(alias), scepConfig.getSigningCertificates(alias));
+            }
+                
         } catch (IOException e) {
-            log.info("Error receiving ScepMessage: ", e);
+            log.info("Error receiving ScepMessage: ", LogRedactionUtils.getRedactedException(e));
             return null;
         }
 
         boolean isRAModeOK = scepConfig.getRAMode(alias);
+        CAInfo caInfo = caSession.getCAInfoInternal(-1, scepConfig.getRADefaultCA(alias), true);
+        EndEntityInformation suppliedUserData = null;
 
         if (reqmsg.getErrorNo() != 0) {
             log.info("Error '" + reqmsg.getErrorNo() + "' receiving Scep request message.");
@@ -444,10 +513,19 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                     log.debug("Received a SCEP PKCSREQ message, operating in RA mode: " + isRAModeOK);
                 }
                 try {
-                    if (!scepRaModeExtension.performOperation(administrator, reqmsg, scepConfig, alias)) {
-                        String errmsg = "Error. Failed to add or edit user: " + reqmsg.getUsername();
-                        log.info(errmsg);
-                        return null;
+                    if (caInfo.getCAType()!=CAInfo.CATYPE_PROXY) {
+                        if (!scepRaModeExtension.performOperation(administrator, reqmsg, scepConfig, alias)) {
+                            String errmsg = "Error. Failed to add or edit user: " + reqmsg.getUsername();
+                            log.info(errmsg);
+                            return null;
+                        }
+                    } else {
+                        suppliedUserData = scepRaModeExtension.performOperationForProxyCa(administrator, reqmsg, scepConfig, alias);
+                        if (suppliedUserData==null) {
+                            String errmsg = "Error. Failed to process user for KeyfactorEnrollProxyCa: " + reqmsg.getUsername();
+                            log.info(errmsg);
+                            return null;
+                        }
                     }
                 } catch (WaitingForApprovalException e) {
                     //Return a pending response message, because this request is now waiting to be approved
@@ -455,13 +533,14 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                         log.debug("Returning a PENDING message to PKCSREQ request for end entity '" + reqmsg.generateUsername(scepConfig, alias)
                                 + "' to SCEP alias '" + alias + "'");
                     }
-                    X509CAInfo cainfo = (X509CAInfo) caSession.getCAInfoInternal(-1, scepConfig.getRADefaultCA(alias), true);
-                    ResponseMessage resp = createPendingResponseMessage(reqmsg, cainfo);
+                    ResponseMessage resp = createPendingResponseMessage(reqmsg, (X509CAInfo) caInfo);
                     return ScepResponseInfo.onlyResponseBytes(resp.getResponseMessage());
                 }
             }
             try {
-                if (scepClientCertificateRenewal != null && scepConfig.getClientCertificateRenewal(alias)) {
+                // Certificate renewal isn't allowed in RA mode.  But sometimes the GUI leaves getClientCertificateRenewal as true 
+                // when changing the mode to RA.  Make sure we're in CA mode if we're going to do a renewal.
+                if (scepClientCertificateRenewal != null && !scepConfig.getRAMode(alias) && scepConfig.getClientCertificateRenewal(alias)) {
                     if (log.isDebugEnabled()) {
                         log.debug("SCEP client certificate renewal/enrollment with alias '" + alias + "'");
                     }
@@ -471,11 +550,11 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                     }
                 } else {
 
-                    // Get the certificate 
+                    // Get the certificate
                     if (log.isDebugEnabled()) {
                         log.debug("SCEP certificate enrollment with alias '" + alias + "'");
                     }
-                    ResponseMessage resp = signSession.createCertificate(administrator, reqmsg, ScepResponseMessage.class, null);
+                    ResponseMessage resp = signSession.createCertificate(administrator, reqmsg, ScepResponseMessage.class, suppliedUserData);
                     if (resp != null) {
                         ret = resp.getResponseMessage();
                         ScepResponseMessage scepResponseMessage = (ScepResponseMessage) resp;
@@ -513,7 +592,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                 final X509Certificate cacert = (X509Certificate) ca.getCACertificate();
                 final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(ca.getCAToken().getCryptoTokenId());
                 reqmsg.setKeyInfo(cacert, cryptoToken.getPrivateKey(keyAlias), cryptoToken.getSignProviderName());
-                //Retrieve the original request and transaction ID based on the username 
+                //Retrieve the original request and transaction ID based on the username
                 final String username = reqmsg.generateUsername(scepConfig, alias);
                 final CertificateProfile certificateProfile = certificateProfileSession.getCertificateProfile(scepConfig.getRACertProfile(alias));
                 final String approvalProfileName = approvalProfileSession
@@ -555,7 +634,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                     log.debug("Found " + approvals.size() + " approvals with approvalID: " + approvalId);
                 }
                 ApprovalDataVO approval = null;
-                if (approvals.size() > 0) {
+                if (!approvals.isEmpty()) {
                     // Sort the list, find the last approval available. We don't care if it's expired in this context.
                     Collections.sort(approvals, new Comparator<ApprovalDataVO>() {
                         @Override
@@ -598,12 +677,12 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                     String failText;
                     switch (approval.getStatus()) {
                     case ApprovalDataVO.STATUS_EXECUTED:
-                        //Now go ahead and process the cached certificate request     
+                        //Now go ahead and process the cached certificate request
                         try {
                             try {
                                 resp = signSession.createCertificate(administrator, originalRequest, ScepResponseMessage.class, null);
                             } finally {
-                                //That done, let's erase the cached request from the end entity                              
+                                //That done, let's erase the cached request from the end entity
                                 try {
                                     eraseCachedEnrollmentValue(administrator, username);
                                 } catch (CADoesntExistsException | ApprovalException | CertificateSerialNumberException | IllegalNameException
@@ -624,13 +703,14 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                             return ScepResponseInfo.onlyResponseBytes(resp.getResponseMessage());
                         }
                         if (resp != null) {
-                            //Since the client will be expecting the nonce to be that of the poll request instead of the original request, set it here. 
+                            //Since the client will be expecting the nonce to be that of the poll request instead of the original request, set it here.
                             resp.setRecipientNonce(reqmsg.getSenderNonce());
                             try {
                                 resp.create();
                             } catch (InvalidKeyException | CertificateEncodingException | NoSuchAlgorithmException | NoSuchProviderException
                                     | CRLException e) {
-                                throw new IllegalStateException("Could not recreate response with proper recipient nonce.", e);
+                                throw new IllegalStateException("Could not recreate response with proper recipient nonce.",
+                                        LogRedactionUtils.getRedactedException(e));
                             }
                             ret = resp.getResponseMessage();
                         }
@@ -694,7 +774,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                 }
             }
         } else if (reqmsg.getMessageType() == ScepRequestMessage.SCEP_TYPE_GETCRL) {
-            // create the stupid encrypted CRL message, the below can actually only be made 
+            // create the stupid encrypted CRL message, the below can actually only be made
             // at the CA, since CAs private key is needed to decrypt
             ResponseMessage resp = signSession.getCRL(administrator, reqmsg, ScepResponseMessage.class);
             if (resp != null) {
@@ -727,7 +807,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
             throw new CertificateCreateException("Intune enrollment failed because no license.");
         }
 
-        final ScepConfiguration scepConfig = (ScepConfiguration) raMasterApiProxyBean.getGlobalConfiguration(ScepConfiguration.class);
+        final ScepConfiguration scepConfig = raMasterApiProxyBean.getGlobalConfiguration(ScepConfiguration.class);
         ScepRequestMessage reqmsg = null;
         String transactionId = null;
         try {
@@ -735,8 +815,8 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
             reqmsg = new ScepRequestMessage(Base64.decode(message), includeCACert);
             transactionId = reqmsg.getTransactionId();
         } catch (Exception e) {
-            log.info("Error receiving ScepMessage: ", e);
-            throw new CertificateCreateException("Error receiving ScepMessage for alias " + alias, e);
+            log.info("Error receiving ScepMessage: ", LogRedactionUtils.getRedactedException(e));
+            throw new CertificateCreateException("Error receiving ScepMessage for alias " + alias, LogRedactionUtils.getRedactedException(e));
         }
 
         try {
@@ -750,33 +830,31 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
             return true;
         } catch (AzureException e) {
             final String msg = "MS Intune validation failed for alias " + alias + "' and transaction ID '" + transactionId + "'. ";
-            log.info(msg, e);
-            throw new CertificateCreateException(msg, e);
+            log.info(msg, LogRedactionUtils.getRedactedException(e));
+            throw new CertificateCreateException(msg, LogRedactionUtils.getRedactedException(e));
         } catch (Exception e) {
             // See https://github.com/microsoft/Intune-Resource-Access/blob/master/src/CsrValidation/java/lib/src/main/java/com/microsoft/intune/scepvalidation/IntuneScepServiceClient.java
             // ValidateRequest(String transactionId, String certificateRequest) throws IntuneScepServiceException, Exception
             throw new CertificateCreateException("MS Intune enrollment failed for alias " + alias + "' and transaction ID '" + transactionId + "'. ",
-                    e);
+                    LogRedactionUtils.getRedactedException(e));
         }
     }
 
     /**
      * Return an Intune client for the current configuration.
-     * 
+     *
      * @param alias SCEP alias
      * @param scepConfig configuration used to build the client
      * @return client for sending commands to Intune
      * @throws CertificateCreateException Unable to create the client
-     * @throws AzureException 
-     * @throws IOException 
      */
-    private IntuneRestApi getIntuneScepServiceClient(final String alias, final ScepConfiguration scepConfig) throws CertificateCreateException, IOException, AzureException {
+    private IntuneRestApi getIntuneScepServiceClient(final String alias, final ScepConfiguration scepConfig) throws CertificateCreateException {
         try {
             Builder builder = new IntuneRestApi.Builder(scepConfig.getIntuneTenant(alias), scepConfig.getIntuneAadAppId(alias), GlobalConfiguration.EJBCA_VERSION);
             if (isNotBlank(scepConfig.getIntuneProxyHost(alias))) {
                 builder = builder.withProxyHost(scepConfig.getIntuneProxyHost(alias))
                         .withProxyPort(Integer.parseInt(scepConfig.getIntuneProxyPort(alias)));
-                
+
                 if (isNotBlank(scepConfig.getIntuneProxyUser(alias))) {
                     builder = builder.withProxyUser(scepConfig.getIntuneProxyUser(alias))
                             .withProxyPassword(scepConfig.getIntuneProxyPass(alias));
@@ -800,15 +878,18 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                 log.debug("Authenticating to Intune using token " + token.getTokenName());
                 try {
                     PrivateKey privateKey = token.getPrivateKey(keyBindingInfo.getKeyPairAlias());
-                    builder = builder.withClientCertificate((X509Certificate) certificate);
+                    final CAInfo caInfo = new EjbLocalHelper().getCaSession().getCAInfoInternal(CertTools.getIssuerDN(certificate).hashCode());
+                    final List<X509Certificate> chain = caInfo.getCertificateChain().stream().map(element -> (X509Certificate) element)
+                            .collect(Collectors.toList());
+                    builder = builder.withClientCertificate((X509Certificate) certificate, chain);
                     builder = builder.withClientKey(privateKey);
                 } catch (CryptoTokenOfflineException e) {
                     log.debug("Crypto token " + token.getTokenName() + " offline.", e);
                     throw new CertificateCreateException("Crypto token " + token.getTokenName() + " offline.", e);
                 }
-                
+
             }
-            
+
             // azure government may use a different AD login url
             if (isNotBlank(scepConfig.getIntuneAuthority(alias))) {
                 builder.withAzureLoginUrl(scepConfig.getIntuneAuthority(alias));
@@ -839,8 +920,8 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
             final boolean includeCACert = scepConfig.getIncludeCA(alias);
             reqmsg = new ScepRequestMessage(Base64.decode(message), includeCACert);
         } catch (Exception e) {
-            log.info("Error receiving ScepMessage: ", e);
-            throw new CertificateCreateException("Error receiving ScepMessage for alias " + alias, e);
+            log.info("Error receiving ScepMessage: ", LogRedactionUtils.getRedactedException(e));
+            throw new CertificateCreateException("Error receiving ScepMessage for alias " + alias, LogRedactionUtils.getRedactedException(e));
         }
 
         String caName = null;
@@ -856,21 +937,34 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
         } catch (AuthorizationDeniedException e) {
             throw new CertificateCreateException("Administator is not authorized for CA: " + caName, e);
         }
-        final CAToken caToken = caInfo.getCAToken();
-        final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(caToken.getCryptoTokenId());
         try {
-            reqmsg.setKeyInfo(ca.getCACertificate(), cryptoToken.getPrivateKey(caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN)),
-                    cryptoToken.getSignProviderName());
+            // decrypt using dedicated encryption key
+            Integer encryptionCryptoTokenId = scepConfig.getEncryptionCryptoTokenId(alias);
+            String encryptionKeyAlias = scepConfig.getEncryptionKeyAlias(alias);
+            if (encryptionCryptoTokenId != null) {
+                if (log.isDebugEnabled()) {
+                    log.debug("Decrypting SCEP message using dedicated decryption key token = " + encryptionCryptoTokenId + ", key alias = " + encryptionKeyAlias);
+                }
+                X509Certificate encryptionCertificate = scepConfig.getEncryptionCertificateForCa(alias, caName);
+                final CryptoToken decryptionToken = cryptoTokenSession.getCryptoToken(encryptionCryptoTokenId);
+                reqmsg.setKeyInfo(encryptionCertificate, decryptionToken.getPrivateKey(encryptionKeyAlias), decryptionToken.getSignProviderName());
+            } else {
+                final CAToken caToken = caInfo.getCAToken();
+                final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(caToken.getCryptoTokenId());
+                reqmsg.setKeyInfo(ca.getCACertificate(), cryptoToken.getPrivateKey(caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN)),
+                        cryptoToken.getSignProviderName());
+            }
             reqmsg.verify();
             return reqmsg.getCertificationRequest().getEncoded();
         } catch (Exception e) {
-            throw new CertificateCreateException("SCEP PKCS10 message verification failed for alias " + alias + "'.", e);
+            throw new CertificateCreateException("SCEP PKCS10 message verification failed for alias " + alias + "'.",
+                    LogRedactionUtils.getRedactedException(e));
         }
     }
 
     /**
      * Erases the cached SCEP request and the approval type from the end entity
-     * 
+     *
      * @param authenticationToken an authentication token
      * @param username the username of the end entity
      */
@@ -899,10 +993,10 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
 
     /**
      * Create a response message with status FAILURE
-     * 
+     *
      * @param req the request message
      * @param signingCa the CA configured to sign responses
-     * @return a response message with the given status 
+     * @return a response message with the given status
      * @throws CryptoTokenOfflineException
      */
     private ScepResponseMessage createPendingResponseMessage(final RequestMessage req, final X509CAInfo signingCa)
@@ -915,11 +1009,11 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
         PrivateKey signingKey = caCryptoToken.getPrivateKey(caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
         if (ret.requireSignKeyInfo()) {
             if (log.isDebugEnabled()) {
-                log.debug("Signing message with cert: " + signingCertificate.getSubjectDN().getName());
+                log.debug("Signing message with cert: " + signingCertificate.getSubjectX500Principal().getName());
             }
-            Collection<Certificate> racertColl = new ArrayList<Certificate>();
+            Collection<Certificate> racertColl = new ArrayList<>();
             racertColl.add(signingCertificate);
-            ret.setSignKeyInfo(racertColl, signingKey, caCryptoToken.getSignProviderName());
+            ret.setSignKeyInfo(racertColl, signingKey, caToken.getSignatureAlgorithm(), caCryptoToken.getSignProviderName());
         }
         if (req.getSenderNonce() != null) {
             ret.setRecipientNonce(req.getSenderNonce());
@@ -945,17 +1039,17 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
         try {
             ret.create();
         } catch (CertificateEncodingException | CRLException e) {
-            throw new IllegalStateException("Response message could not be created.", e);
+            throw new IllegalStateException("Response message could not be created.", LogRedactionUtils.getRedactedException(e));
         }
         return ret;
     }
 
     /**
      * Create a response message with status FAILURE
-     * 
+     *
      * @param req the request message
      * @param signingCa the CA configured to sign responses
-     * @return a response message with the given status 
+     * @return a response message with the given status
      * @throws CryptoTokenOfflineException
      */
     private ScepResponseMessage createFailingResponseMessage(final RequestMessage req, final X509CAInfo signingCa, final FailInfo failInfo,
@@ -968,11 +1062,11 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
         PrivateKey signingKey = caCryptoToken.getPrivateKey(caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
         if (ret.requireSignKeyInfo()) {
             if (log.isDebugEnabled()) {
-                log.debug("Signing message with cert: " + signingCertificate.getSubjectDN().getName());
+                log.debug("Signing message with cert: " + signingCertificate.getSubjectX500Principal().getName());
             }
-            Collection<Certificate> racertColl = new ArrayList<Certificate>();
+            Collection<Certificate> racertColl = new ArrayList<>();
             racertColl.add(signingCertificate);
-            ret.setSignKeyInfo(racertColl, signingKey, BouncyCastleProvider.PROVIDER_NAME);
+            ret.setSignKeyInfo(racertColl, signingKey, caToken.getSignatureAlgorithm(), BouncyCastleProvider.PROVIDER_NAME);
         }
         if (req.getSenderNonce() != null) {
             ret.setRecipientNonce(req.getSenderNonce());
@@ -1000,7 +1094,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
         try {
             ret.create();
         } catch (CertificateEncodingException | CRLException e) {
-            throw new IllegalStateException("Response message could not be created.", e);
+            throw new IllegalStateException("Response message could not be created.", LogRedactionUtils.getRedactedException(e));
         }
         return ret;
     }
@@ -1027,7 +1121,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
 
             if (response == null) {
                 log.debug("Logging SCEP failure for alias '" + alias + "' and transaction ID '" + transactionId + "'. ");
-                // see https://msdn.microsoft.com/en-us/library/cc231198.aspx.  Below is a "vendor specific" error code for us.  
+                // see https://msdn.microsoft.com/en-us/library/cc231198.aspx.  Below is a "vendor specific" error code for us.
                 // We only send one, since the actual error condition isn't returned from the CA
                 final long errorCode = 0x20000001L;
                 final String errorMessage = "Failed to issue certificate for alias '" + alias + "' and transaction ID '" + transactionId + "'. ";
@@ -1038,7 +1132,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                 // use java.util to ensure there are no crlfs
                 final String base64Message = java.util.Base64.getEncoder().encodeToString(response.getPkcs10Request());
                 log.debug("Logging SCEP failure for alias '" + alias + "' and transaction ID '" + transactionId + "'. ");
-                // see https://msdn.microsoft.com/en-us/library/cc231198.aspx.  Below is a "vendor specific" error code for us.  
+                // see https://msdn.microsoft.com/en-us/library/cc231198.aspx.  Below is a "vendor specific" error code for us.
                 final long errorCode = 0x20000100L + response.getFailInfo().intValue();
                 final String errorMessage = response.getFailText();
                 intuneScepServiceClient.sendFailureNotification(transactionId, base64Message, errorCode,
@@ -1049,28 +1143,30 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                 final String base64Message = java.util.Base64.getEncoder().encodeToString(response.getPkcs10Request());
                 log.debug("Logging SCEP success for alias '" + alias + "' and transaction ID '" + transactionId + "'. ");
                 log.debug("scep id = " + transactionId);
-                log.debug("scep base64Message = " + base64Message);
+                if (!LogRedactionUtils.redactPii()) {
+                    log.debug("scep base64Message = " + base64Message);
+                }
                 final String thumbprint = toMicrosoftHex(response.getThumbprint());
                 log.debug("scep thumbprint = " + thumbprint);
                 final String hexSerialNumber = response.getSerialNumber().toString(16);
                 log.debug("scep hexSerialNumber = " + hexSerialNumber);
-                
-                // note that the ca id sent here has to match the ca id sent when polling for revocations.  
-                // We're sending the issuer DN, as encoded in the certificate, as the identifier of the issuing CA.  
+
+                // note that the ca id sent here has to match the ca id sent when polling for revocations.
+                // We're sending the issuer DN, as encoded in the certificate, as the identifier of the issuing CA.
                 final String issuer = response.getIssuer().getName();
                 log.debug("scep issuer = " + issuer);
-                
+
                 intuneScepServiceClient.sendSuccessNotification(transactionId, base64Message, thumbprint, hexSerialNumber,
                         response.getNotAfter().toString(), issuer, issuer, issuer);
             }
             log.info("MS Intune status update succeeded for alias '" + alias + "' and transaction ID '" + transactionId + "'. ");
         } catch (AzureException e) {
             final String msg = "MS Intune status update failed for alias " + alias + "' and transaction ID '" + transactionId + "'. ";
-            log.info(msg, e);
-            throw new CertificateCreateException(msg, e);
+            log.info(msg, LogRedactionUtils.getRedactedException(e));
+            throw new CertificateCreateException(msg, LogRedactionUtils.getRedactedException(e));
         } catch (Exception e) {
             throw new CertificateCreateException(
-                    "MS Intune status update failed for alias " + alias + "' and transaction ID '" + transactionId + "'. ", e);
+                    "MS Intune status update failed for alias " + alias + "' and transaction ID '" + transactionId + "'. ", LogRedactionUtils.getRedactedException(e));
         }
 
     }
@@ -1089,7 +1185,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
     }
 
     /**
-     * Just a convenient holder for additional data during SCEP issuance.  
+     * Just a convenient holder for additional data during SCEP issuance.
      */
     public class IntuneScepData {
 
@@ -1132,7 +1228,7 @@ public class ScepMessageDispatcherSessionBean implements ScepMessageDispatcherSe
                 try {
                     pkcs10Request = certificationRequest.getEncoded();
                 } catch (IOException e) {
-                    log.debug("No readable original pkcs10 request in original request.", e);
+                    log.debug("No readable original pkcs10 request in original request.", LogRedactionUtils.getRedactedException(e));
                     pkcs10Request = null;
                 }
             }

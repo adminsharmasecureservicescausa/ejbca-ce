@@ -17,7 +17,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.StringTokenizer;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1EncodableVector;
@@ -38,14 +38,15 @@ import org.cesecore.certificates.ca.internal.CrlPartitionIndexGeneratorRandom;
 import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.util.StringTools;
+
+import com.keyfactor.util.StringTools;
+import org.cesecore.util.LogRedactionUtils;
 
 /** 
  * 
  * Class for standard X509 certificate extension. 
  * See rfc3280 or later for spec of this extension.      
- * 
- * @version $Id$
+ *
  */
 public class CrlDistributionPoints extends StandardCertificateExtension {
     private static final long serialVersionUID = 1L;
@@ -72,7 +73,7 @@ public class CrlDistributionPoints extends StandardCertificateExtension {
 		}
 		final int crlPartitionIndex = CrlPartitionIndexGeneratorRandom.INSTANCE.generateCrlPartitionIndex(caInfo);
 		if (log.isDebugEnabled() && caInfo.getUsePartitionedCrl()) {
-            log.debug("Certificate '" + subject.getCertificateDN() + "' was assigned to CRL partition " + crlPartitionIndex);
+            log.debug("Certificate '" + LogRedactionUtils.getSubjectDnLogSafe(subject.getCertificateDN()) + "' was assigned to CRL partition " + crlPartitionIndex);
         }
 		// Multiple CDPs are separated with the ';' sign        	         	 
 		final ArrayList<DistributionPointName> dpns = new ArrayList<>();

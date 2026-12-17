@@ -12,51 +12,48 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin.configuration;
 
-import javax.faces.application.Application;
-import javax.faces.context.FacesContext;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpSession;
+import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
+import java.time.Year;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.ejbca.config.GlobalConfiguration;
-import org.ejbca.config.WebConfiguration;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.ui.web.admin.bean.SessionBeans;
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFImageResource;
+import org.ejbca.ui.web.jsf.configuration.EjbcaJSFLanguageResource;
 import org.ejbca.ui.web.jsf.configuration.EjbcaWebBean;
+
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.application.Application;
+import jakarta.faces.context.FacesContext;
+import jakarta.inject.Named;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 
 /**
  * Class used to integrate the old jsp framework with the new JSF one.
  * Contains methods for such things as language, themes ext
  * 
- * @version $Id$
  */
-public class EjbcaJSFHelperImpl implements EjbcaJSFHelper {
+@Named("web")
+@SessionScoped
+public class EjbcaJSFHelperImpl implements EjbcaJSFHelper, Serializable {
 
-	private static final Logger log = Logger.getLogger(EjbcaJSFHelperImpl.class);
+	private static final long serialVersionUID = 1L;
+
+    private static final Logger log = Logger.getLogger(EjbcaJSFHelperImpl.class);
 		
-	private org.ejbca.ui.web.jsf.configuration.EjbcaJSFLanguageResource text = null;
-	private EjbcaJSFImageResource image = null;
-	private EjbcaWebBean ejbcawebbean;
+	private transient EjbcaJSFLanguageResource text = null;
+	private transient EjbcaJSFImageResource image = null;
+	private transient EjbcaWebBean ejbcawebbean;
     private Boolean legacyInternetExplorer = null;
 
-	private boolean initialized = false;
-	
 	public EjbcaJSFHelperImpl() {}
 	
-    @Override
-    public void setEjbcaWebBean(EjbcaWebBean ejbcawebbean) {
-    	if(!initialized){
-    		this.ejbcawebbean = ejbcawebbean;
-    		text = new EjbcaJSFLanguageResourceImpl(ejbcawebbean);
-    		image = new EjbcaJSFImageResourceImpl(ejbcawebbean);
-    		initialized = true;
-    	}
-    }
-    
     /** Returns the EJBCA version */
     @Override
     public String getEjbcaVersion() {
@@ -71,8 +68,8 @@ public class EjbcaJSFHelperImpl implements EjbcaJSFHelper {
     public String getEjbcaTitle() {
         GlobalConfiguration gc = getEjbcaWebBean().getGlobalConfiguration();
         if (gc == null) {
-            log.warn("GlobalConfiguration is null trying to get from EjbcaWebBean, returning default Title.");
-            return  GlobalConfiguration.getEjbcaDefaultTitle();
+            log.warn("GlobalConfiguration is null trying to get from EjbcaWebBean, returning default title.");
+            return  GlobalConfiguration.DEFAULT_EJBCA_TITLE;
         }
         return gc.getEjbcaTitle();
     }
@@ -92,20 +89,24 @@ public class EjbcaJSFHelperImpl implements EjbcaJSFHelper {
     /** Returns the EJBCA content string */
     @Override
     public String getContent() {
-    	return "text/html; charset=" + WebConfiguration.getWebContentEncoding();
+    	return "text/html; charset=" + StandardCharsets.UTF_8.name();
     } 
     
    /** Used for language resources. */
     @Override
     public org.ejbca.ui.web.jsf.configuration.EjbcaJSFLanguageResource getText() {
-    	setEjbcaWebBean(getEjbcaWebBean());
+        if (text == null) {
+            text = new EjbcaJSFLanguageResourceImpl(getEjbcaWebBean());
+        }
     	return text;
     }
     
     /** Used for image resources. */
     @Override
     public org.ejbca.ui.web.jsf.configuration.EjbcaJSFImageResource getImage() {
-        setEjbcaWebBean(getEjbcaWebBean());
+        if (image == null) {
+            image = new EjbcaJSFImageResourceImpl(getEjbcaWebBean());
+        }
      	return image;
      }
     
@@ -131,21 +132,21 @@ public class EjbcaJSFHelperImpl implements EjbcaJSFHelper {
     
      @Override
     public org.ejbca.ui.web.jsf.configuration.EjbcaWebBean getEjbcaWebBean() {
-         if(ejbcawebbean == null) {
+         if (ejbcawebbean == null) {
              final FacesContext ctx = FacesContext.getCurrentInstance();
              final HttpSession session = (HttpSession) ctx.getExternalContext().getSession(true);
              try {
                  ejbcawebbean = SessionBeans.getEjbcaWebBean(session);
                  ejbcawebbean.initialize((HttpServletRequest) ctx.getExternalContext().getRequest(), AccessRulesConstants.ROLE_ADMINISTRATOR);
              } catch (Exception e) {
-                 log.error(e);
+                 log.error("Failed to initialize EjbcaWebBean", e);
              }
          }
          return ejbcawebbean;
      }
 
      @Override
-    public org.ejbca.ui.web.jsf.configuration.EjbcaWebBean getEjbcaErrorWebBean() {
+    public EjbcaWebBean getEjbcaErrorWebBean() {
          if(ejbcawebbean == null) {
              final FacesContext ctx = FacesContext.getCurrentInstance();
              final HttpSession session = (HttpSession) ctx.getExternalContext().getSession(true);
@@ -153,7 +154,7 @@ public class EjbcaJSFHelperImpl implements EjbcaJSFHelper {
                  ejbcawebbean = SessionBeans.getEjbcaWebBean(session);
                  ejbcawebbean.initialize_errorpage((HttpServletRequest) ctx.getExternalContext().getRequest());
              } catch (Exception e) {
-                 log.error(e);
+                 log.error("Failed to initialize EjbcaWebBean for error page", e);
              }
          }
          return ejbcawebbean;
@@ -167,7 +168,7 @@ public class EjbcaJSFHelperImpl implements EjbcaJSFHelper {
      public static EjbcaJSFHelper getBean() {
     	 FacesContext context = FacesContext.getCurrentInstance();    
     	 Application app = context.getApplication();   
-    	 return app.evaluateExpressionGet(context, "#{web}", EjbcaJSFHelper.class);
+         return app.evaluateExpressionGet(context, "#{web}", EjbcaJSFHelper.class);
      }
 
      /** @return true if the client browser has identified itself as a legacy Internet Explorer 10 (or earlier) */
@@ -185,4 +186,9 @@ public class EjbcaJSFHelperImpl implements EjbcaJSFHelper {
          }
          return legacyInternetExplorer;
      }
+
+    @Override
+    public int getCurrentYear() {
+        return Year.now().getValue();
+    }
 }

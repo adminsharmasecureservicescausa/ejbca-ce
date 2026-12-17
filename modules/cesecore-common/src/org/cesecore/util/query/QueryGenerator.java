@@ -21,9 +21,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.collections.PredicateUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.collections4.PredicateUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.cesecore.util.QueryParameterException;
 import org.cesecore.util.query.clauses.Order;
 import org.cesecore.util.query.elems.LogicOperator;
@@ -37,7 +37,7 @@ import org.cesecore.util.query.elems.Term;
  * Queries will be generated according to provided Criteria. 
  * Each criteria (composing Terms) will be subdued to validation.
  * 
- * <em>For usage examples @see QueryCriteriaTest</em>
+ * <em>For usage examples @see QueryCriteriaUnitTest</em>
  * 
  * @version $Id$
  */
@@ -53,7 +53,8 @@ public final class QueryGenerator implements Serializable {
      * Class holding query construction logic.
      * 
      */
-    private static final class Query {
+    private static final class Query implements Serializable {
+        private static final long serialVersionUID = 1L;
         public final StringBuilder query = new StringBuilder();
         private final String attrAlias;
         private final static String WHERE = "WHERE";

@@ -14,21 +14,22 @@ package org.ejbca.util.validator;
 
 import java.math.BigInteger;
 
-import javax.faces.application.FacesMessage;
-import javax.faces.component.UIComponent;
-import javax.faces.context.FacesContext;
-import javax.faces.validator.Validator;
-import javax.faces.validator.ValidatorException;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.component.UIComponent;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.validator.FacesValidator;
+import jakarta.faces.validator.Validator;
+import jakarta.faces.validator.ValidatorException;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.internal.InternalResources;
 
 /**
  * Validator which will validate that a BigInteger value is smaller than another input value.
  * 
- * @version $Id$
  */
+@FacesValidator("minSmallerThanMaxValidator")
 public class MinSmallerThanMaxValidator implements Validator<Object> {
     
     /** Internal localization of logs and errors */

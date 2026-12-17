@@ -12,46 +12,28 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin.configuration;
 
-import java.io.ByteArrayInputStream;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.Serializable;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.text.ParseException;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Map.Entry;
-import java.util.Properties;
-import java.util.Set;
-import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
-
-import javax.faces.application.FacesMessage;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.SessionScoped;
-import javax.faces.context.FacesContext;
-import javax.faces.event.ComponentSystemEvent;
-import javax.faces.model.ListDataModel;
-import javax.faces.model.SelectItem;
-import javax.servlet.http.HttpServletRequest;
-
+import com.keyfactor.util.FileTools;
+import com.keyfactor.util.StreamSizeLimitExceededException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.component.UIComponent;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.event.ComponentSystemEvent;
+import jakarta.faces.model.ListDataModel;
+import jakarta.faces.model.SelectItem;
+import jakarta.inject.Named;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.Part;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
+import org.apache.commons.text.StringEscapeUtils;
 import org.apache.log4j.Logger;
-import org.apache.myfaces.custom.fileupload.UploadedFile;
 import org.cesecore.authentication.oauth.OAuthKeyInfo;
 import org.cesecore.authentication.tokens.OAuth2AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -68,27 +50,29 @@ import org.cesecore.certificates.certificatetransparency.GoogleCtPolicy;
 import org.cesecore.config.AvailableExtendedKeyUsagesConfiguration;
 import org.cesecore.config.EABConfiguration;
 import org.cesecore.config.GlobalCesecoreConfiguration;
+import org.cesecore.config.GlobalCtConfiguration;
+import org.cesecore.config.GlobalEndEntityProfileConfiguration;
 import org.cesecore.config.InvalidConfigurationException;
 import org.cesecore.config.OAuthConfiguration;
 import org.cesecore.config.RaStyleInfo;
 import org.cesecore.config.RaStyleInfo.RaCssInfo;
+import org.cesecore.configuration.GlobalConfigurationSessionLocal;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.keybind.InternalKeyBindingInfo;
 import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
 import org.cesecore.keybind.InternalKeyBindingStatus;
 import org.cesecore.keybind.impl.AuthenticationKeyBinding;
 import org.cesecore.keys.token.CryptoTokenInfo;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.roles.AccessRulesHelper;
-import org.cesecore.roles.Role;
 import org.cesecore.roles.management.RoleDataSessionLocal;
-import org.cesecore.util.FileTools;
+import org.cesecore.util.OidUtils;
 import org.cesecore.util.SecureZipUnpacker;
-import org.cesecore.util.StreamSizeLimitExceededException;
 import org.ejbca.config.AvailableProtocolsConfiguration;
 import org.ejbca.config.AvailableProtocolsConfiguration.AvailableProtocols;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.config.GlobalCustomCssConfiguration;
+import org.ejbca.config.WebConfiguration;
 import org.ejbca.core.ejb.ocsp.OcspResponseCleanupSessionLocal;
 import org.ejbca.core.ejb.services.ServiceSessionLocal;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
@@ -97,8 +81,9 @@ import org.ejbca.core.model.services.ServiceConfiguration;
 import org.ejbca.core.model.services.ServiceExistsException;
 import org.ejbca.core.model.services.actions.NoAction;
 import org.ejbca.core.model.services.intervals.PeriodicalInterval;
-import org.ejbca.core.model.services.workers.PreCertificateRevocationWorkerConstants;
+import org.ejbca.core.model.services.workers.PreCertificateMaintenanceWorkerConstants;
 import org.ejbca.core.model.util.EjbLocalHelper;
+import org.ejbca.core.protocol.scep.ScepKeyRenewalSessionLocal;
 import org.ejbca.statedump.ejb.StatedumpImportOptions;
 import org.ejbca.statedump.ejb.StatedumpImportResult;
 import org.ejbca.statedump.ejb.StatedumpObjectKey;
@@ -107,54 +92,124 @@ import org.ejbca.statedump.ejb.StatedumpSessionLocal;
 import org.ejbca.ui.web.admin.BaseManagedBean;
 import org.ejbca.ui.web.configuration.WebLanguage;
 import org.ejbca.ui.web.configuration.exception.CacheClearException;
+import org.primefaces.component.tabview.Tab;
+import org.primefaces.component.tabview.TabView;
+import org.primefaces.event.TabChangeEvent;
+import org.primefaces.model.file.UploadedFile;
 
-import com.nimbusds.jwt.SignedJWT;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.Serializable;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.Properties;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
 
 /**
  * Backing bean for the various system configuration pages.
- *
  */
-@ManagedBean
+@Named
 @SessionScoped
 public class SystemConfigMBean extends BaseManagedBean implements Serializable {
 
     private static final long serialVersionUID = -6653610614851741905L;
     private static final Logger log = Logger.getLogger(SystemConfigMBean.class);
+    
+    private static final long MAX_HEADER_FILE_SIZE = 250 * 1024L; // 1 MB
+    private static final String[] ALLOWED_HEADER_FILE_EXTENSIONS = {"jpg", "jpeg", "png"};
+    
+    private transient UploadedFile headerFile;
 
-    public class GuiInfo {
+    @EJB
+    private AuthorizationSessionLocal authorizationSession;
+    @EJB
+    private CaSessionLocal caSession;
+    @EJB
+    private CertificateProfileSessionLocal certificateProfileSession;
+    @EJB
+    private CryptoTokenManagementSessionLocal cryptoTokenManagementSession;
+    @EJB
+    private GlobalConfigurationSessionLocal globalConfigurationSession;
+    @EJB
+    private InternalKeyBindingMgmtSessionLocal internalKeyBindingMgmtSession;
+    @EJB
+    private OcspResponseCleanupSessionLocal ocspCleanupSession;
+    @EJB
+    private RoleDataSessionLocal roleSession;
+    @EJB
+    private ServiceSessionLocal serviceSession;
+    @EJB
+    private ScepKeyRenewalSessionLocal scepKeyRenewalSession;
+
+	//StatedumpSession is not available on CE, so using standard EJB injection fails.
+    private transient final StatedumpSessionLocal statedumpSession = new EjbLocalHelper().getStatedumpSession();
+
+    public UploadedFile getHeaderFile() {
+        return headerFile;
+    }
+
+    public void setHeaderFile(UploadedFile headerFile) {
+        if (headerFile.getSize() <= MAX_HEADER_FILE_SIZE) {
+            super.addNonTranslatedInfoMessage("Header file uploaded successfully. Save the configuration to apply it in the Admin GUI.");
+            this.headerFile = headerFile;
+        } else {
+            super.addNonTranslatedErrorMessage("Header file size exceeds the 1MB limit.");
+            this.headerFile = null;
+        }
+    }
+
+    private boolean isAllowedExtension(String extension) {
+        return Arrays.stream(ALLOWED_HEADER_FILE_EXTENSIONS).anyMatch(ext -> ext.equalsIgnoreCase(extension));
+    }
+
+    private String getFileExtension(String fileName) {
+        int dotIndex = fileName.lastIndexOf('.');
+        return (dotIndex == -1) ? "" : fileName.substring(dotIndex + 1);
+    }
+    
+    public class GuiInfo implements Serializable {
+        private static final long serialVersionUID = 1L;
         private String title;
         private String headBanner;
         private String footBanner;
+
+        // Getter for imageBytes
+        
         private boolean enableEndEntityProfileLimitations;
         private boolean enableKeyRecovery;
         private boolean localKeyRecovery;
         private int localKeyRecoveryCryptoTokenId;
         private String localKeyRecoveryKeyAlias;
-        private boolean enableIcaoCANameChange;
         private boolean issueHardwareToken;
-        private boolean useAutoEnrollment;
-        private int autoEnrollmentCA;
-        private boolean autoEnrollUseSSLConnection;
-        private String autoEnrollAdServer;
-        private int autoEnrollAdServerPort;
-        private String autoEnrollConnectionDN;
-        private String autoEnrollUserBaseDN;
-        private String autoEnrollConnectionPassword;
+
         private Set<String> nodesInCluster;
         private boolean enableCommandLine;
         private boolean enableCommandLineDefaultUser;
-        private boolean enableExternalScripts;
         private List<CTLogInfo> ctLogs;
         private boolean publicWebCertChainOrderRootFirst;
         private boolean enableSessionTimeout;
         private int sessionTimeoutTime;
-        private boolean hidePublicWeb;
         private int vaStatusTimeConstraint;
-
-        // Settings for the cleanup job for removing old OCSP responses created by the presigners.
-        private boolean ocspCleanupUse;
-        private String ocspCleanupSchedule;
-        private String ocspCleanupScheduleUnit;
 
         //Admin Preferences
         private int preferedLanguage;
@@ -165,44 +220,43 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         //Database preferences
         private int maximumQueryCount;
         private long maximumQueryTimeout;
+        private char[] forbiddenCharacters;
+        
+        //redact pii
+        private boolean redactPiiByDefault;
+        private boolean redactPiiEnforced;
+        
+        //Global CT Settings
+        private boolean ctCacheEnabled;
+        private long ctCacheSize;
+        private long ctCacheCleanupInterval;
+        private boolean ctCacheFastFailEnabled;
+        private long ctCacheFastFailBackoff;
+        
+        private int crlGenerationFetchSize;
+        private boolean crlGenerationFetchOrdered;
 
-        private GuiInfo(GlobalConfiguration globalConfig, GlobalCesecoreConfiguration globalCesecoreConfiguration, AdminPreference adminPreference) {
-            if(globalConfig == null) {
-                globalConfig = getEjbcaWebBean().getGlobalConfiguration();
-            }
+        private GuiInfo(AdminPreference adminPreference) {
+            final GlobalConfiguration globalConfig = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
+            final GlobalCtConfiguration globalCtConfiguration = (GlobalCtConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCtConfiguration.CT_CONFIGURATION_ID);
+            final GlobalCesecoreConfiguration globalCesecoreConfiguration = (GlobalCesecoreConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCesecoreConfiguration.CESECORE_CONFIGURATION_ID);
+            final GlobalEndEntityProfileConfiguration globalEEPConfiguration = (GlobalEndEntityProfileConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalEndEntityProfileConfiguration.EEP_CONFIGURATION_ID);
 
             try {
                 this.title = globalConfig.getEjbcaTitle();
-                this.headBanner = globalConfig.getHeadBanner();
-                this.footBanner = globalConfig.getFootBanner();
-                this.enableEndEntityProfileLimitations = globalConfig.getEnableEndEntityProfileLimitations();
+                this.enableEndEntityProfileLimitations = globalEEPConfiguration.getEnableEndEntityProfileLimitations();
                 this.enableKeyRecovery = globalConfig.getEnableKeyRecovery();
                 this.localKeyRecovery = globalConfig.getLocalKeyRecovery();
                 this.localKeyRecoveryCryptoTokenId = globalConfig.getLocalKeyRecoveryCryptoTokenId() != null ? globalConfig.getLocalKeyRecoveryCryptoTokenId() : 0;
                 this.localKeyRecoveryKeyAlias = globalConfig.getLocalKeyRecoveryKeyAlias();
-                this.useAutoEnrollment = globalConfig.getAutoEnrollUse();
-                this.autoEnrollmentCA = globalConfig.getAutoEnrollCA();
-                this.autoEnrollUseSSLConnection = globalConfig.getAutoEnrollSSLConnection();
-                this.autoEnrollAdServer = globalConfig.getAutoEnrollADServer();
-                this.autoEnrollAdServerPort = globalConfig.getAutoEnrollADPort();
-                this.autoEnrollConnectionDN = globalConfig.getAutoEnrollConnectionDN();
-                this.autoEnrollUserBaseDN = globalConfig.getAutoEnrollBaseDNUser();
-                this.autoEnrollConnectionPassword = globalConfig.getAutoEnrollConnectionPwd();
                 this.nodesInCluster = globalConfig.getNodesInCluster();
                 this.enableCommandLine = globalConfig.getEnableCommandLineInterface();
                 this.enableCommandLineDefaultUser = globalConfig.getEnableCommandLineInterfaceDefaultUser();
-                this.enableExternalScripts = globalConfig.getEnableExternalScripts();
                 this.publicWebCertChainOrderRootFirst = globalConfig.getPublicWebCertChainOrderRootFirst();
                 this.enableSessionTimeout = globalConfig.getUseSessionTimeout();
                 this.sessionTimeoutTime = globalConfig.getSessionTimeoutTime();
-                this.hidePublicWeb = globalConfig.getHidePublicWeb();
                 this.vaStatusTimeConstraint = globalConfig.getVaStatusTimeConstraint();
-                this.setEnableIcaoCANameChange(globalConfig.getEnableIcaoCANameChange());
                 this.ctLogs = new ArrayList<>(globalConfig.getCTLogs().values());
-                this.ocspCleanupUse = globalConfig.getOcspCleanupUse();
-                this.ocspCleanupSchedule = globalConfig.getOcspCleanupSchedule();
-                this.ocspCleanupScheduleUnit = globalConfig.getOcspCleanupScheduleUnit();
-
                 // Admin Preferences
                 if(adminPreference == null) {
                     adminPreference = getEjbcaWebBean().getAdminPreference();
@@ -214,6 +268,21 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
 
                 this.maximumQueryCount = globalCesecoreConfiguration.getMaximumQueryCount();
                 this.maximumQueryTimeout= globalCesecoreConfiguration.getMaximumQueryTimeout();
+                this.forbiddenCharacters = globalCesecoreConfiguration.getForbiddenCharacters();
+                
+                this.redactPiiByDefault = globalCesecoreConfiguration.getRedactPiiByDefault();
+                this.redactPiiEnforced = globalCesecoreConfiguration.getRedactPiiEnforced();
+                
+                this.crlGenerationFetchSize = globalCesecoreConfiguration.getCrlGenerationFetchSize();
+                this.crlGenerationFetchOrdered = globalCesecoreConfiguration.getCrlGenerationFetchOrdered();
+                
+                this.ctCacheEnabled = globalCtConfiguration.getCtCacheEnabled();
+                this.ctCacheSize = globalCtConfiguration.getCtCacheSize();
+                this.ctCacheCleanupInterval = globalCtConfiguration.getCtCacheCleanupInterval();
+                this.ctCacheFastFailEnabled = globalCtConfiguration.getCtCacheFastFailEnabled();
+                this.ctCacheFastFailBackoff = globalCtConfiguration.getCtCacheFastFailBackoff();
+                
+                
             } catch (RuntimeException e) {
                 log.error(e.getMessage(), e);
             }
@@ -225,6 +294,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         public void setHeadBanner(String banner) { this.headBanner=banner; }
         public String getFootBanner() { return this.footBanner; }
         public void setFootBanner(String banner) { this.footBanner=banner; }
+
         public boolean getEnableEndEntityProfileLimitations() { return this.enableEndEntityProfileLimitations; }
         public void setEnableEndEntityProfileLimitations(boolean enableLimitations) { this.enableEndEntityProfileLimitations=enableLimitations; }
         public boolean getEnableKeyRecovery() { return this.enableKeyRecovery; }
@@ -237,55 +307,22 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         public void setLocalKeyRecoveryKeyAlias(String localKeyRecoveryKeyAlias) { this.localKeyRecoveryKeyAlias=localKeyRecoveryKeyAlias; }
         public boolean getIssueHardwareToken() { return this.issueHardwareToken; }
         public void setIssueHardwareToken(boolean issueHWtoken) { this.issueHardwareToken=issueHWtoken; }
-        public boolean getUseAutoEnrollment() { return this.useAutoEnrollment; }
-        public void setUseAutoEnrollment(boolean useAutoEnrollment) { this.useAutoEnrollment=useAutoEnrollment; }
-        public int getAutoEnrollmentCA() { return this.autoEnrollmentCA; }
-        public void setAutoEnrollmentCA(int caid) {this.autoEnrollmentCA=caid; }
-        public boolean getAutoEnrollUseSSLConnection() { return autoEnrollUseSSLConnection; }
-        public void setAutoEnrollUseSSLConnection(boolean useSSLConnection) { this.autoEnrollUseSSLConnection=useSSLConnection; }
-        public String getAutoEnrollAdServer() { return this.autoEnrollAdServer; }
-        public void setAutoEnrollAdServer(String server) { this.autoEnrollAdServer=server; }
-        public int getAutoEnrollAdServerPort() { return this.autoEnrollAdServerPort; }
-        public void setAutoEnrollAdServerPort(int port) { this.autoEnrollAdServerPort=port; }
-        public String getAutoEnrollConnectionDN() { return this.autoEnrollConnectionDN; }
-        public void setAutoEnrollConnectionDN(String dn) { this.autoEnrollConnectionDN=dn; }
-        public String getAutoEnrollUserBaseDN() { return this.autoEnrollUserBaseDN; }
-        public void setAutoEnrollUserBaseDN(String dn) { this.autoEnrollUserBaseDN=dn; }
-        public String getAutoEnrollConnectionPassword() { return this.autoEnrollConnectionPassword; }
-        public void setAutoEnrollConnectionPassword(String password) { this.autoEnrollConnectionPassword=password; }
         public Set<String> getNodesInCluster() { return this.nodesInCluster; }
         public void setNodesInCluster(Set<String> nodes) { this.nodesInCluster=nodes; }
         public boolean getEnableCommandLine() { return this.enableCommandLine; }
         public void setEnableCommandLine(boolean enableCommandLine) { this.enableCommandLine=enableCommandLine; }
         public boolean getEnableCommandLineDefaultUser() { return this.enableCommandLineDefaultUser; }
         public void setEnableCommandLineDefaultUser(boolean enableCommandLineDefaultUser) { this.enableCommandLineDefaultUser=enableCommandLineDefaultUser; }
-        public boolean getEnableExternalScripts() { return this.enableExternalScripts; }
-        public void setEnableExternalScripts(boolean enableExternalScripts) { this.enableExternalScripts=enableExternalScripts; }
         public List<CTLogInfo> getCtLogs() { return this.ctLogs; }
         public void setCtLogs(List<CTLogInfo> ctlogs) { this.ctLogs = ctlogs; }
         public boolean getPublicWebCertChainOrderRootFirst() { return this.publicWebCertChainOrderRootFirst; }
         public void setPublicWebCertChainOrderRootFirst(boolean publicWebCertChainOrderRootFirst) { this.publicWebCertChainOrderRootFirst=publicWebCertChainOrderRootFirst; }
         public boolean isEnableSessionTimeout() { return enableSessionTimeout; }
         public void setEnableSessionTimeout(boolean enableSessionTimeout) { this.enableSessionTimeout = enableSessionTimeout;}
-        public boolean getHidePublicWeb() { return this.hidePublicWeb; }
-        public void setHidePublicWeb(final boolean hidePublicWeb) { this.hidePublicWeb = hidePublicWeb; }
         public int getSessionTimeoutTime() {return sessionTimeoutTime;}
         public void setSessionTimeoutTime(int sessionTimeoutTime) {this.sessionTimeoutTime = sessionTimeoutTime;}
         public int getVaStatusTimeConstraint() { return vaStatusTimeConstraint; }
         public void setVaStatusTimeConstraint(final int vaStatusTimeConstraint) { this.vaStatusTimeConstraint = vaStatusTimeConstraint; }
-
-        public boolean getEnableIcaoCANameChange() {return enableIcaoCANameChange;}
-        public void setEnableIcaoCANameChange(boolean enableIcaoCANameChange) {this.enableIcaoCANameChange = enableIcaoCANameChange;}
-
-        // OCSP Options: Cleanup Job
-        public boolean getOcspCleanupUse() { return ocspCleanupUse; }
-        public void setOcspCleanupUse(final boolean value) { this.ocspCleanupUse = value; }
-
-        public String getOcspCleanupSchedule() { return ocspCleanupSchedule; }
-        public void setOcspCleanupSchedule(final String value) {this.ocspCleanupSchedule = value;}
-
-        public String getOcspCleanupScheduleUnit() { return ocspCleanupScheduleUnit; }
-        public void setOcspCleanupScheduleUnit(final String value) {this.ocspCleanupScheduleUnit = value;}
 
         // Admin Preferences
         public int getPreferedLanguage() { return this.preferedLanguage; }
@@ -301,9 +338,46 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         public void setMaximumQueryCount(int maximumQueryCount) { this.maximumQueryCount = maximumQueryCount; }
         public long getMaximumQueryTimeout() { return maximumQueryTimeout; }
         public void setMaximumQueryTimeout(final long maximumQueryTimeout) { this.maximumQueryTimeout = maximumQueryTimeout; }
+        public String getForbiddenCharacters() { return StringEscapeUtils.escapeJava(new String(forbiddenCharacters)); }
+        public char[] getForbiddenCharactersAsCharArray() { return forbiddenCharacters; }
+        public void setForbiddenCharacters(final String forbiddenCharacters) { this.forbiddenCharacters = StringEscapeUtils.unescapeJava(forbiddenCharacters).toCharArray(); }
+
+        public boolean isRedactPiiByDefault() { return redactPiiByDefault; }
+        public void setRedactPiiByDefault(boolean redactPiiByDefault) { this.redactPiiByDefault = redactPiiByDefault; }
+        public boolean isRedactPiiEnforced() { return redactPiiEnforced; }
+        public void setRedactPiiEnforced(boolean redactPiiEnforced) { this.redactPiiEnforced = redactPiiEnforced; }
+        
+        //Global CT Settings
+        public boolean isCtCacheEnabled() { return ctCacheEnabled; }
+        public void setCtCacheEnabled(boolean cacheEnabled) { this.ctCacheEnabled = cacheEnabled; }        
+        public long getCtCacheSize() { return ctCacheSize; }
+        public void setCtCacheSize(final long ctCacheSize) { this.ctCacheSize = ctCacheSize; }
+        public long getCtCacheCleanupInterval() { return ctCacheCleanupInterval; }
+        public void setCtCacheCleanupInterval(final long interval) { this.ctCacheCleanupInterval = interval; }
+        public boolean getCtCacheFastFailEnabled() { return  ctCacheFastFailEnabled; }
+        public void setCtCacheFastFailEnabled(boolean fastFailEnabled) { this.ctCacheFastFailEnabled = fastFailEnabled; }
+        public long getCtCacheFastFailBackoff() { return ctCacheFastFailBackoff; }
+        public void setCtCacheFastFailBackoff(final long backoff) { this.ctCacheFastFailBackoff = backoff; }
+
+        public int getCrlGenerationFetchSize() {
+            return crlGenerationFetchSize;
+        }
+
+        public void setCrlGenerationFetchSize(int crlGenerationFetchSize) {
+            this.crlGenerationFetchSize = crlGenerationFetchSize;
+        }
+
+        public boolean getCrlGenerationFetchOrdered() {
+            return crlGenerationFetchOrdered;
+        }
+
+        public void setCrlGenerationFetchOrdered(boolean crlGenerationFetchOrdered) {
+            this.crlGenerationFetchOrdered = crlGenerationFetchOrdered;
+        }
     }
 
-    public class EKUInfo {
+    public class EKUInfo implements Serializable {
+        private static final long serialVersionUID = 1L;
         private String oid;
         private String name;
         private EKUInfo(String oid, String name) {
@@ -316,7 +390,8 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         public void setName(String name) { this.name=name; }
     }
 
-    public class CustomCertExtensionInfo {
+    public class CustomCertExtensionInfo implements Serializable {
+        private static final long serialVersionUID = 1L;
         private int id;
         private String oid;
         private String displayName;
@@ -344,40 +419,59 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         public String getEncoding() { return this.encoding; }
     }
 
-    private String selectedTab = null;
-    private GlobalConfiguration globalConfig = null;
-    private GlobalCesecoreConfiguration globalCesecoreConfiguration = null;
     private OAuthConfiguration oAuthConfiguration = null;
     private AdminPreference adminPreference = null;
     private GuiInfo currentConfig = null;
     private ValidatorSettings validatorSettings;
     private List<SelectItem> availableCryptoTokens;
     private List<SelectItem> availableKeyAliases;
-    private ListDataModel<String> nodesInCluster = null;
+    private transient ListDataModel<String> nodesInCluster = null;
     private String currentNode = null;
     private boolean excludeActiveCryptoTokensFromClearCaches = true;
     private boolean customCertificateExtensionViewMode = false;
-    private UploadedFile statedumpFile = null;
+    private transient Part statedumpFile = null;
     private String statedumpDir = null;
     private boolean statedumpLockdownAfterImport = false;
     private SystemConfigurationOAuthKeyManager oauthKeyManager;
     private SystemConfigurationCtLogManager ctLogManager;
     private EABConfigManager eabConfigManager;
     private GoogleCtPolicy googleCtPolicy;
-    private boolean incompleteIssuanceServiceCheckDone = false;
-    private boolean incompleteIssuanceServiceAvailable;
+    private boolean preCertificateMaintenanceServiceCheckDone = false;
+    private boolean preCertificateMaintenanceServiceAvailable;
+    private int lastActiveTab = 0;
 
-    private final CaSessionLocal caSession = getEjbcaWebBean().getEjb().getCaSession();
-    private final CertificateProfileSessionLocal certificateProfileSession = getEjbcaWebBean().getEjb().getCertificateProfileSession();
-    private final CryptoTokenManagementSessionLocal cryptoTokenManagementSession = getEjbcaWebBean().getEjb().getCryptoTokenManagementSession();
-    private final AuthorizationSessionLocal authorizationSession = getEjbcaWebBean().getEjb().getAuthorizationSession();
-    /** Session bean for importing statedump. Will be null if statedump isn't available */
-    private final StatedumpSessionLocal statedumpSession = new EjbLocalHelper().getStatedumpSession();
-    private final RoleDataSessionLocal roleSession = getEjbcaWebBean().getEjb().getRoleDataSession();
-    private final OcspResponseCleanupSessionLocal ocspCleanupSession = getEjbcaWebBean().getEjb().getOcspResponseCleanupSession();
-    private final InternalKeyBindingMgmtSessionLocal internalKeyBindingMgmtSession = getEjbcaWebBean().getEjb().getInternalKeyBindingMgmtSession();
-    private final ServiceSessionLocal serviceSession = new EjbLocalHelper().getServiceSession();
+    private boolean enableCustomHeaderRest;
+    private String customHeaderRestName;
 
+    public int getLastActiveTab() {
+        return lastActiveTab;
+    }
+
+    public void setLastActiveTab(final int lastActiveTab) {
+        this.lastActiveTab = lastActiveTab;
+    }
+
+    public void onTabChange(final TabChangeEvent<?> event) {
+        final Tab activeTab = event.getTab();
+        if (activeTab == null) {
+            return;
+        }
+        final TabView tabView = (TabView) activeTab.getParent();
+        // There is tabView.getTabIndex(), but it just calls
+        // SystemConfigMBean.getLastActiveTab(), so it can't be used.
+        int tabIndex = 0;
+        for (final UIComponent tab : tabView.getChildren()) {
+            if (!tab.isRendered()) {
+                continue;
+            }
+            if (tab == activeTab) {
+                setLastActiveTab(tabIndex);
+                break;
+            }
+            tabIndex++;
+        }
+        flushCache();
+    }
 
     public void authorizeViewCt(ComponentSystemEvent event) throws Exception {
         if (!FacesContext.getCurrentInstance().isPostback()) {
@@ -406,12 +500,18 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         }
     }
 
-    public SystemConfigMBean() throws AuthorizationDeniedException {
+    public SystemConfigMBean() {
         super(AccessRulesConstants.ROLE_ADMINISTRATOR);
+    }
+
+    @PostConstruct
+    void checkPermissions() {
+        // do this in PostConstruct instead of the ctor because it needs the app to be initialized
         if (!authorizationSession.isAuthorized(getAdmin(), StandardRules.SYSTEMCONFIGURATION_VIEW.resource()) &&
                 !authorizationSession.isAuthorized(getAdmin(), StandardRules.EKUCONFIGURATION_VIEW.resource()) &&
                 !authorizationSession.isAuthorized(getAdmin(), StandardRules.CUSTOMCERTEXTENSIONCONFIGURATION_VIEW.resource())) {
-            throw new AuthorizationDeniedException("Administrator was not authorized to any configuration.");
+            throw new IllegalStateException("Error while initializing the class " + this.getClass().getCanonicalName(),
+                                        new AuthorizationDeniedException("Administrator was not authorized to any configuration."));
         }
     }
 
@@ -422,6 +522,39 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
 
     private List<OAuthKeyInfo> oauthKeys = null;
     private String defaultOauthKeyLabel = null;
+
+    private List<String> oauthHostnamesAllowlist = null;
+
+    /**
+     * Gets the OAuth providers allowlist as a newline-separated string for the textarea
+     * @return String with one hostname per line
+     */
+    public String getCurrentOauthHostnamesAllowlist() {
+        final String[] allowedHosts = getOAuthConfiguration().getAllowedOauthHosts();
+        if (allowedHosts == null || allowedHosts.length == 0 || (allowedHosts.length == 1 && allowedHosts[0].trim().isEmpty())) {
+            return WebConfiguration.getHostName();
+        } else {
+            oauthHostnamesAllowlist = Arrays.asList(allowedHosts);
+            return String.join("\n", oauthHostnamesAllowlist);
+        }
+    }
+
+    /**
+     * Sets the OAuth providers allowlist from a newline-separated string
+     * @param allowlist String containing hostnames separated by newlines
+     */
+    public void setCurrentOauthHostnamesAllowlist(final String allowlist) {
+        if (allowlist == null || allowlist.trim().isEmpty()) {
+            oauthHostnamesAllowlist = new ArrayList<>();
+            return;
+        }
+
+        // Split on newlines and filter out empty lines
+        oauthHostnamesAllowlist = Arrays.stream(allowlist.split("\\R"))  // splits on all types of newlines
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toList());
+    }
 
     public List<OAuthKeyInfo> getOauthKeys() {
         if (oauthKeys == null) {
@@ -453,9 +586,10 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
     public SystemConfigurationOAuthKeyManager getOauthKeyManager() {
         if (oauthKeyManager == null) {
             this.oAuthConfiguration = null;
-            getEjbcaWebBean().reloadOAuthConfiguration();
             oauthKeyManager = new SystemConfigurationOAuthKeyManager(getOauthKeys(),
                 new SystemConfigurationOAuthKeyManager.SystemConfigurationHelper() {
+                    private static final long serialVersionUID = 1L;
+
                     @Override
                     public void saveOauthKeys(final List<OAuthKeyInfo> oauthKeys) {
                         setOauthKeys(oauthKeys);
@@ -486,7 +620,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                     }
                 });
         }
-        oauthKeyManager.setAdminToken(getAdmin());
+        oauthKeyManager.setAdminTokenSupplier(this::getAdmin);
         return oauthKeyManager;
     }
 
@@ -512,6 +646,18 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         }
         flushCache();
     }
+
+    public void saveAllowedOauthHostnames() {
+        getOAuthConfiguration().setAllowedOauthHosts(oauthHostnamesAllowlist.toArray(new String[0]));
+        try {
+            getEjbcaWebBean().saveOAuthConfiguration(oAuthConfiguration);
+        } catch (AuthorizationDeniedException e) {
+            String msg = "Cannot save System Configuration. " + e.getLocalizedMessage();
+            log.info(msg);
+            super.addNonTranslatedErrorMessage(msg);
+        }
+        flushCache();
+    }
     
     /**
      * Verify that the current administrator can safely configure a new default oauth provider without getting locked out
@@ -520,16 +666,10 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
      */
     private boolean defaultOAuthKeySafeToChange(String label) {
         if (getAdmin() instanceof OAuth2AuthenticationToken) {
-            OAuth2AuthenticationToken currentAdminToken = (OAuth2AuthenticationToken) getAdmin();
-            try {
-                SignedJWT signedJwt = SignedJWT.parse(currentAdminToken.getEncodedToken());
-                String adminTokenkeyId = signedJwt.getHeader().getKeyID();
-                if (adminTokenkeyId == null && (label == null || !label.equals(oAuthConfiguration.getDefaultOauthKey().getLabel()))) {
-                    return false;
-                }
-            } catch (ParseException e) {
-                log.info("Failed to parse OAuth2 JWT: " + e.getMessage(), e);
-            }    
+            final OAuth2AuthenticationToken currentAdminToken = (OAuth2AuthenticationToken) getAdmin();
+            if (currentAdminToken.isUsingDefaultProvider() && (label == null || !label.equals(oAuthConfiguration.getDefaultOauthKey().getLabel()))) {
+                return false;
+            }
         }
         return true;
     }
@@ -544,6 +684,8 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         if (ctLogManager == null) {
             ctLogManager = new SystemConfigurationCtLogManager(getCurrentConfig().getCtLogs(),
                 new SystemConfigurationCtLogManager.SystemConfigurationHelper() {
+                    private static final long serialVersionUID = 1L;
+
                     @Override
                     public void saveCtLogs(final List<CTLogInfo> ctLogs) {
                         getCurrentConfig().setCtLogs(ctLogs);
@@ -585,44 +727,46 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
 
     public GoogleCtPolicy getGoogleCtPolicy() {
         if (googleCtPolicy == null) {
-            googleCtPolicy = getGlobalConfiguration().getGoogleCtPolicy();
+            GlobalCtConfiguration globalCtConfiguration = (GlobalCtConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCtConfiguration.CT_CONFIGURATION_ID);
+            googleCtPolicy = globalCtConfiguration.getGoogleCtPolicy();
         }
         return googleCtPolicy;
     }
 
-    public boolean isIncompleteIssuanceServiceAvailable() {
-        if (!incompleteIssuanceServiceCheckDone) {
-            incompleteIssuanceServiceCheckDone = true;
+    public boolean isPreCertificateMaintenanceServiceAvailable() {
+        if (!preCertificateMaintenanceServiceCheckDone) {
+            preCertificateMaintenanceServiceCheckDone = true;
             final HashMap<Integer,String> services = serviceSession.getServiceIdToNameMap();
-            incompleteIssuanceServiceAvailable = false;
+            preCertificateMaintenanceServiceAvailable = false;
             for (final int serviceId : services.keySet()) {
                 final ServiceConfiguration service = serviceSession.getServiceConfiguration(serviceId);
-                if (PreCertificateRevocationWorkerConstants.WORKER_CLASS.equals(service.getWorkerClassPath())) {
-                    incompleteIssuanceServiceAvailable = true;
+                if (PreCertificateMaintenanceWorkerConstants.WORKER_CLASS.equals(service.getWorkerClassPath())) {
+                    preCertificateMaintenanceServiceAvailable = true;
                 }
             }
         }
-        return incompleteIssuanceServiceAvailable;
+        return preCertificateMaintenanceServiceAvailable;
     }
 
-    public void addIncompleteIssuanceService() {
+    public void addPreCertificateMaintenanceService() {
         final ServiceConfiguration serviceConf = new ServiceConfiguration();
         serviceConf.setActive(true);
-        serviceConf.setDescription("This service revokes certificates where issuance has failed, but pre-certificates have been submitted to CT logs.");
+        serviceConf.setDescription("This service maintains certificates where issuance has failed, but pre-certificates have been submitted to CT logs.");
         serviceConf.setActionClassPath(NoAction.class.getName());
         serviceConf.setIntervalClassPath(PeriodicalInterval.class.getName());
         final Properties intervalProperties = new Properties();
         intervalProperties.setProperty(PeriodicalInterval.PROP_VALUE, "5");
         intervalProperties.setProperty(PeriodicalInterval.PROP_UNIT, PeriodicalInterval.UNIT_MINUTES);
         serviceConf.setIntervalProperties(intervalProperties);
-        serviceConf.setWorkerClassPath(PreCertificateRevocationWorkerConstants.WORKER_CLASS);
+        serviceConf.setWorkerClassPath(PreCertificateMaintenanceWorkerConstants.WORKER_CLASS);
         final Properties workerProperties = new Properties();
-        workerProperties.setProperty(PreCertificateRevocationWorkerConstants.PROP_MAX_ISSUANCE_TIME, PreCertificateRevocationWorkerConstants.DEFAULT_MAX_ISSUANCE_TIME);
-        workerProperties.setProperty(PreCertificateRevocationWorkerConstants.PROP_MAX_ISSUANCE_TIMEUNIT, PreCertificateRevocationWorkerConstants.DEFAULT_MAX_ISSUANCE_TIMEUNIT);
+        workerProperties.setProperty(PreCertificateMaintenanceWorkerConstants.PROP_MAX_ISSUANCE_TIME, PreCertificateMaintenanceWorkerConstants.DEFAULT_MAX_ISSUANCE_TIME);
+        workerProperties.setProperty(PreCertificateMaintenanceWorkerConstants.PROP_MAX_ISSUANCE_TIMEUNIT, PreCertificateMaintenanceWorkerConstants.DEFAULT_MAX_ISSUANCE_TIMEUNIT);
+        workerProperties.setProperty(PreCertificateMaintenanceWorkerConstants.PROP_REVOKE_PRE_CERTS, PreCertificateMaintenanceWorkerConstants.DEFAULT_IS_REVOKE_PRE_CERTS);
         serviceConf.setWorkerProperties(workerProperties);
         serviceConf.setPinToNodes(new String[0]);
         try {
-            final String serviceName = "Pre-Certificate Revocation Service";
+            final String serviceName = "Pre-Certificate Maintenance Service";
             serviceSession.addService(getAdmin(), serviceName, serviceConf);
             addInfoMessage("CTLOGCONFIGURATION_SERVICEADDED", serviceName);
         } catch (ServiceExistsException e) {
@@ -630,22 +774,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
             log.info(msg + e.getLocalizedMessage());
             addNonTranslatedErrorMessage(msg);
         }
-        incompleteIssuanceServiceCheckDone = false; // trigger a new check
-    }
-
-    public GlobalCesecoreConfiguration getGlobalCesecoreConfiguration() {
-        if (globalCesecoreConfiguration == null) {
-            globalCesecoreConfiguration = (GlobalCesecoreConfiguration) getEjbcaWebBean().getEjb().getGlobalConfigurationSession()
-                    .getCachedConfiguration(GlobalCesecoreConfiguration.CESECORE_CONFIGURATION_ID);
-        }
-        return globalCesecoreConfiguration;
-    }
-
-    public GlobalConfiguration getGlobalConfiguration() {
-        if(globalConfig == null) {
-            globalConfig = getEjbcaWebBean().getGlobalConfiguration();
-        }
-        return globalConfig;
+        preCertificateMaintenanceServiceCheckDone = false; // trigger a new check
     }
 
     private OAuthConfiguration getOAuthConfiguration() {
@@ -655,7 +784,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         return oAuthConfiguration;
     }
 
-    public AdminPreference getAdminPreference() throws Exception {
+    public AdminPreference getAdminPreference() {
         if(adminPreference == null) {
             adminPreference = getEjbcaWebBean().getDefaultAdminPreference();
         }
@@ -666,7 +795,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
     public GuiInfo getCurrentConfig() {
         if (this.currentConfig == null) {
             try {
-                this.currentConfig = new GuiInfo(getGlobalConfiguration(), getGlobalCesecoreConfiguration(), getAdminPreference());
+                this.currentConfig = new GuiInfo(getAdminPreference());
             } catch (Exception e) {
                 String msg = "Cannot read Administrator Preferences.";
                 log.info(msg + e.getLocalizedMessage());
@@ -680,9 +809,11 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
     public ValidatorSettings getValidatorSettings() {
         if (validatorSettings == null) {
             validatorSettings = new ValidatorSettings(new ValidatorSettings.ValidatorSettingsHelper() {
+                private static final long serialVersionUID = 1L;
+
                 @Override
                 public GlobalConfiguration getGlobalConfiguration() {
-                    return SystemConfigMBean.this.getGlobalConfiguration();
+                    return (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
                 }
 
                 @Override
@@ -702,22 +833,6 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
             });
         }
         return validatorSettings;
-    }
-
-    public String getSelectedTab() {
-        final String tabHttpParam = ((HttpServletRequest) FacesContext.getCurrentInstance().getExternalContext().getRequest()).getParameter("tab");
-        // First, check if the user has requested a valid tab
-        List<String> availableTabs = getAvailableTabs();
-        if (tabHttpParam != null && availableTabs.contains(tabHttpParam)) {
-            // The requested tab is an existing tab. Flush caches so we reload the page content
-            flushCache();
-            selectedTab = tabHttpParam;
-        }
-        if (selectedTab == null) {
-            // If no tab was requested, we use the first available tab as default
-            selectedTab = availableTabs.get(0);
-        }
-        return selectedTab;
     }
 
     public String getCurrentNode() {
@@ -761,11 +876,11 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         this.statedumpDir = statedumpDir;
     }
 
-    public UploadedFile getStatedumpFile() {
+    public Part getStatedumpFile() {
         return statedumpFile;
     }
 
-    public void setStatedumpFile(final UploadedFile statedumpFile) {
+    public void setStatedumpFile(final Part statedumpFile) {
         this.statedumpFile = statedumpFile;
     }
 
@@ -779,7 +894,8 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
 
     /** Returns true if EJBCA was built with Statedump (from EJBCA 6.5.0 or later) and it hasn't been locked down in the user interface. */
     public boolean isStatedumpAvailable() {
-        return statedumpSession != null && !getGlobalConfiguration().getStatedumpLockedDown();
+        final GlobalConfiguration globalConfiguration = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
+        return statedumpSession != null && !globalConfiguration.getStatedumpLockedDown();
     }
 
     public List<SelectItem> getStatedumpAvailableTemplates() {
@@ -907,9 +1023,9 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
     }
 
     private void lockDownStatedump() throws AuthorizationDeniedException {
-        getGlobalConfiguration(); // sets globalConfig
-        globalConfig.setStatedumpLockedDown(true);
-        getEjbcaWebBean().saveGlobalConfiguration(globalConfig);
+        final GlobalConfiguration globalConfiguration = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
+        globalConfiguration.setStatedumpLockedDown(true);
+        globalConfigurationSession.saveConfiguration(getAdmin(), globalConfiguration);
         if (log.isDebugEnabled()) {
             final boolean state = getEjbcaWebBean().getGlobalConfiguration().getStatedumpLockedDown();
             log.debug("Statedump lockdown state changed to "+state);
@@ -939,7 +1055,8 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
             return;
         }
 
-        if (getGlobalConfiguration().getStatedumpLockedDown()) {
+        final GlobalConfiguration globalConfiguration = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
+        if (globalConfiguration.getStatedumpLockedDown()) {
             FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, "Statedump has been locked down on this EJBCA installation and is not available.", null));
             return;
         }
@@ -950,7 +1067,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                 importStatedump(new File(basedir, statedumpDir), statedumpLockdownAfterImport);
                 super.addNonTranslatedErrorMessage("Statedump imported successfully.");
             } else {
-                byte[] uploadedFileBytes = statedumpFile.getBytes();
+                byte[] uploadedFileBytes =  IOUtils.toByteArray(statedumpFile.getInputStream(), statedumpFile.getSize());      
                 importStatedump(uploadedFileBytes, statedumpLockdownAfterImport);
                 // This value is only used to cross-check the imported statedump against a key ceremony script, to prevent
                 // the wrong statedump from being imported by accident. It has nothing to do with security.
@@ -1014,38 +1131,21 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                 return;
             }
             try {
+                final GlobalCtConfiguration globalCtConfiguration = (GlobalCtConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCtConfiguration.CT_CONFIGURATION_ID);
+                final GlobalConfiguration globalConfig = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
+
                 globalConfig.setEjbcaTitle(currentConfig.getTitle());
-                globalConfig.setHeadBanner(currentConfig.getHeadBanner());
-                globalConfig.setFootBanner(currentConfig.getFootBanner());
-                globalConfig.setEnableEndEntityProfileLimitations(currentConfig.getEnableEndEntityProfileLimitations());
                 globalConfig.setEnableKeyRecovery(currentConfig.getEnableKeyRecovery());
                 globalConfig.setLocalKeyRecovery(currentConfig.getLocalKeyRecovery());
                 globalConfig.setLocalKeyRecoveryCryptoTokenId(zeroToNull(currentConfig.getLocalKeyRecoveryCryptoTokenId()));
                 globalConfig.setLocalKeyRecoveryKeyAlias(currentConfig.getLocalKeyRecoveryKeyAlias());
-                globalConfig.setAutoEnrollUse(currentConfig.getUseAutoEnrollment());
-                globalConfig.setAutoEnrollCA(currentConfig.getAutoEnrollmentCA());
-                globalConfig.setAutoEnrollSSLConnection(currentConfig.getAutoEnrollUseSSLConnection());
-                globalConfig.setAutoEnrollADServer(currentConfig.getAutoEnrollAdServer());
-                globalConfig.setAutoEnrollADPort(currentConfig.getAutoEnrollAdServerPort());
-                globalConfig.setAutoEnrollConnectionDN(currentConfig.getAutoEnrollConnectionDN());
-                globalConfig.setAutoEnrollBaseDNUser(currentConfig.getAutoEnrollUserBaseDN());
-                globalConfig.setAutoEnrollConnectionPwd(currentConfig.getAutoEnrollConnectionPassword());
                 globalConfig.setNodesInCluster(currentConfig.getNodesInCluster());
                 globalConfig.setEnableCommandLineInterface(currentConfig.getEnableCommandLine());
                 globalConfig.setEnableCommandLineInterfaceDefaultUser(currentConfig.getEnableCommandLineDefaultUser());
-                globalConfig.setEnableExternalScripts(currentConfig.getEnableExternalScripts());
                 globalConfig.setPublicWebCertChainOrderRootFirst(currentConfig.getPublicWebCertChainOrderRootFirst());
                 globalConfig.setUseSessionTimeout(currentConfig.isEnableSessionTimeout());
-                globalConfig.setHidePublicWeb(currentConfig.getHidePublicWeb());
                 globalConfig.setSessionTimeoutTime(currentConfig.getSessionTimeoutTime());
                 globalConfig.setVaStatusTimeConstraint(currentConfig.getVaStatusTimeConstraint());
-                globalConfig.setEnableIcaoCANameChange(currentConfig.getEnableIcaoCANameChange());
-
-                if (isValidOcspCleanupSettings()) {
-                    globalConfig.setOcspCleanupSchedule(currentConfig.getOcspCleanupSchedule());
-                    globalConfig.setOcspCleanupScheduleUnit(currentConfig.getOcspCleanupScheduleUnit());
-                    globalConfig.setOcspCleanupUse(currentConfig.getOcspCleanupUse());
-                }
 
                 LinkedHashMap<Integer, CTLogInfo> ctlogsMap = new LinkedHashMap<>();
                 for (CTLogInfo ctlog : currentConfig.getCtLogs()) {
@@ -1054,35 +1154,62 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                 globalConfig.setCTLogs(ctlogsMap);
 
                 if (getGoogleCtPolicy().isValid()) {
-                    globalConfig.setGoogleCtPolicy(getGoogleCtPolicy());
+                    globalCtConfiguration.setGoogleCtPolicy(getGoogleCtPolicy());
                 } else {
                     addErrorMessage("INVALID_CT_POLICY");
                 }
 
                 getEjbcaWebBean().saveGlobalConfiguration(globalConfig);
 
+                saveCurrentHeaderFile();
+
                 // Restart OCSP cleanup job timers
                 ocspCleanupSession.restart();
+                scepKeyRenewalSession.restart();
 
+                GlobalCesecoreConfiguration globalCesecoreConfiguration = (GlobalCesecoreConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCesecoreConfiguration.CESECORE_CONFIGURATION_ID);
                 globalCesecoreConfiguration.setMaximumQueryCount(currentConfig.getMaximumQueryCount());
                 globalCesecoreConfiguration.setMaximumQueryTimeout(currentConfig.getMaximumQueryTimeout());
-                getEjbcaWebBean().getEjb().getGlobalConfigurationSession().saveConfiguration(getAdmin(), globalCesecoreConfiguration);
+                globalCesecoreConfiguration.setRedactPiiByDefault(currentConfig.isRedactPiiByDefault());
+                globalCesecoreConfiguration.setRedactPiiEnforced(currentConfig.isRedactPiiEnforced());
+                globalCesecoreConfiguration.setForbiddenCharacters(currentConfig.getForbiddenCharactersAsCharArray());
+                globalCesecoreConfiguration.setCrlGenerationFetchSize(currentConfig.getCrlGenerationFetchSize());
+                globalCesecoreConfiguration.setCrlGenerationFetchOrdered(currentConfig.getCrlGenerationFetchOrdered());
+                globalConfigurationSession.saveConfiguration(getAdmin(), globalCesecoreConfiguration);
+
+                globalCtConfiguration.setCtCacheEnabled(currentConfig.isCtCacheEnabled());
+                globalCtConfiguration.setCtCacheSize(currentConfig.getCtCacheSize());
+                globalCtConfiguration.setCtCacheCleanupInterval(currentConfig.getCtCacheCleanupInterval());
+                globalCtConfiguration.setCtCacheFastFailEnabled(currentConfig.getCtCacheFastFailEnabled());
+                globalCtConfiguration.setCtCacheFastFailBackoff(currentConfig.getCtCacheFastFailBackoff());
+                globalConfigurationSession.saveConfiguration(getAdmin(), globalCtConfiguration);
                 // Purge access rule for key recovery from all roles if key recovery is disabled
                 // This is done after the configuration has been saved successfully, thus making
                 // sure the administrator has access to edit the configuration, since no access
                 // control check is performed in this step.
                 if (!currentConfig.getEnableKeyRecovery()) {
                     log.info("Key recovery has been disabled. Checking if there are any stale access rules to remove...");
-                    for (final Role role : roleSession.getAllRoles()) {
-                        if (role.getAccessRules().containsKey(AccessRulesHelper.normalizeResource(AccessRulesConstants.REGULAR_KEYRECOVERY))) {
-                            role.getAccessRules().remove(AccessRulesHelper.normalizeResource(AccessRulesConstants.REGULAR_KEYRECOVERY));
-                            roleSession.persistRole(role);
-                            log.info("Removed access rule " + AccessRulesConstants.REGULAR_KEYRECOVERY + " from role " + role.getRoleName());
+                    for (final RoleDataDto role : roleSession.getAllRoles()) {
+                        if (role.accessRules().containsKey(AccessRulesHelper.normalizeResource(AccessRulesConstants.REGULAR_KEYRECOVERY))) {
+                            Map<String, Boolean> accessRules = new HashMap<>(role.accessRules());
+                            accessRules.remove(AccessRulesHelper.normalizeResource(AccessRulesConstants.REGULAR_KEYRECOVERY));
+                            roleSession.persistRole(role.withAccessRules(accessRules));
+                            log.info("Removed access rule " + AccessRulesConstants.REGULAR_KEYRECOVERY + " from role " + role.name());
                         }
                     }
                 }
             } catch (AuthorizationDeniedException | InvalidConfigurationException e) {
                 String msg = "Cannot save System Configuration. " + e.getLocalizedMessage();
+                log.info(msg);
+                super.addNonTranslatedErrorMessage(msg);
+            }
+
+            final GlobalEndEntityProfileConfiguration globalEEPConfiguration = (GlobalEndEntityProfileConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalEndEntityProfileConfiguration.EEP_CONFIGURATION_ID);
+            globalEEPConfiguration.setEnableEndEntityProfileLimitations(currentConfig.getEnableEndEntityProfileLimitations());
+            try {
+                globalConfigurationSession.saveConfiguration(getAdmin(), globalEEPConfiguration);
+            } catch (AuthorizationDeniedException e) {
+                String msg = "Cannot save Global EEP Configuration. " + e.getLocalizedMessage();
                 log.info(msg);
                 super.addNonTranslatedErrorMessage(msg);
             }
@@ -1106,6 +1233,36 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         }
     }
 
+    private void saveCurrentHeaderFile() throws AuthorizationDeniedException {
+        if (headerFile != null) {
+
+            String fileName = headerFile.getFileName();
+            String fileExtension = getFileExtension(fileName);
+
+            if (!isAllowedExtension(fileExtension)) {
+                super.addNonTranslatedErrorMessage("Invalid header file type. Allowed types: jpg, jpeg, png.");
+                return;
+            }
+
+            try (InputStream inputStream = headerFile.getInputStream(); ByteArrayOutputStream outputStream = new ByteArrayOutputStream()) {
+
+                // Read the uploaded file into the byte array
+                byte[] buffer = new byte[1024]; // Buffer for reading
+                int bytesRead;
+                while ((bytesRead = inputStream.read(buffer)) != -1) {
+                    outputStream.write(buffer, 0, bytesRead);
+                }
+                // Convert the output stream to byte array
+                GlobalConfiguration globalConfig = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
+                globalConfig.setHeadBannerLogo(outputStream.toByteArray());
+                globalConfigurationSession.saveConfiguration(getAdmin(), globalConfig);
+
+            } catch (IOException e) {
+                log.error("Exception while trying to save the logo file in database.");
+            }
+        }
+    }
+    
     /** Invoked when admin saves the admin preferences */
     public void saveCurrentAdminPreferences() {
         if(currentConfig != null) {
@@ -1125,7 +1282,6 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
     }
 
     public void flushCache() {
-        globalConfig = null;
         oAuthConfiguration = null;
         adminPreference = null;
         currentConfig = null;
@@ -1143,10 +1299,11 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         selectedCustomCertExtensionID = 0;
         googleCtPolicy = null;
         validatorSettings = null;
-        incompleteIssuanceServiceCheckDone = false;
+        preCertificateMaintenanceServiceCheckDone = false;
+        enableCustomHeaderRest = getAvailableProtocolsConfiguration().isCustomHeaderForRestEnabled();
+        customHeaderRestName = getAvailableProtocolsConfiguration().getCustomHeaderForRest();
     }
 
-    public void toggleUseAutoEnrollment() { getCurrentConfig().setUseAutoEnrollment(!getCurrentConfig().getUseAutoEnrollment()); }
     public void toggleEnableKeyRecovery() { getCurrentConfig().setEnableKeyRecovery(!getCurrentConfig().getEnableKeyRecovery()); }
     public void toggleLocalKeyRecovery() { getCurrentConfig().setLocalKeyRecovery(!getCurrentConfig().getLocalKeyRecovery()); }
 
@@ -1162,7 +1319,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                     return o1.getLabel().compareToIgnoreCase(o1.getLabel());
                 }
             });
-            availableCryptoTokens.add(0, new SelectItem(null, getEjbcaWebBean().getText("PLEASE_SELECT_ENCRYPTION_CRYPTOTOKEN")));
+            availableCryptoTokens.add(0, new SelectItem(null, getEjbcaWebBean().getText("PLEASE_SELECT_ENCRYPTION_CRYPTO_TOKEN")));
         }
         return availableCryptoTokens;
     }
@@ -1240,44 +1397,6 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         return list;
     }
 
-    private boolean isValidOcspCleanupSettings() {
-        if (getCurrentConfig().getOcspCleanupUse()) {
-            final String unit = currentConfig.getOcspCleanupScheduleUnit();
-            final Integer interval;
-
-            // Validate number
-            try {
-                interval = Integer.parseInt(currentConfig.getOcspCleanupSchedule());
-            } catch (NumberFormatException ex) {
-                addErrorMessage("OCSP_ERROR_NUMBER");
-                return false;
-            }
-
-            // Validate units and amounts
-            if (unit.equals(TimeUnit.DAYS.toString())) {
-                if (interval > 31 || interval < 1) {
-                    addErrorMessage("OCSP_ERROR_DAYS");
-                    return false;
-                }
-            } else if (unit.equals(TimeUnit.HOURS.toString())) {
-                if (interval > 23 || interval < 1) {
-                    addErrorMessage("OCSP_ERROR_HOURS");
-                    return false;
-                }
-            } else if (unit.equals(TimeUnit.MINUTES.toString())) {
-                if (interval > 59 || interval < 1) {
-                    addErrorMessage("OCSP_ERROR_MINUTES");
-                    return false;
-                }
-            } else {
-                addErrorMessage("OCSP_ERROR_UNIT");
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     // --------------------------------------------
     //               Protocol Configuration
     // --------------------------------------------
@@ -1294,6 +1413,11 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         } else {
             availableProtocolsConfiguration.setProtocolStatus(protocolToToggle.getProtocol(), true);
         }
+
+        if (AvailableProtocols.SCEP.getName().equals(protocolToToggle.getProtocol())) {
+            scepKeyRenewalSession.restart();
+        }
+
         // Save config
         try {
             getEjbcaWebBean().getEjb().getGlobalConfigurationSession().saveConfiguration(getAdmin(), availableProtocolsConfiguration);
@@ -1342,7 +1466,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         public ProtocolGuiInfo(String protocol, boolean enabled) {
             this.protocol = protocol;
             this.enabled = enabled;
-            this.url = AvailableProtocols.getContextPathByName(protocol, isRunningEnterprise());
+            this.url = AvailableProtocols.getContextPathByName(protocol);
             this.available = true;
         }
 
@@ -1369,6 +1493,9 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
             if (protocol.equals(AvailableProtocols.MSAE.getName()) && !isMSAESettingsAvailable()) {
                 available = false;
             }
+            if (protocol.equals(AvailableProtocols.REST_COAP_MANAGEMENT.getName()) && !isRunningEnterprise()) {
+                available = false;
+            }
             if (protocol.equals(AvailableProtocols.REST_CA_MANAGEMENT.getName()) && !isRunningEnterprise()) {
                 available = false;
             }
@@ -1379,6 +1506,15 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                 available = false;
             }
             if (protocol.equals(AvailableProtocols.REST_ENDENTITY_MANAGEMENT.getName()) && !isRunningEnterprise()) {
+                available = false;
+            }
+            if (protocol.equals(AvailableProtocols.REST_ENDENTITY_MANAGEMENT_V2.getName()) && !isRunningEnterprise()) {
+                available = false;
+            }
+            if (protocol.equals(AvailableProtocols.REST_SSH_V1.getName()) && !isRunningEnterprise()) {
+                available = false;
+            }
+            if (protocol.equals(AvailableProtocols.REST_SYSTEM_V1.getName()) && !isRunningEnterprise()) {
                 available = false;
             }
             if (protocol.equals(AvailableProtocols.ACME.getName()) && !isAcmeAvailable()) {
@@ -1395,14 +1531,43 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
             return enabled ? getEjbcaWebBean().getText("PC_STATUS_ENABLED") : getEjbcaWebBean().getText("PC_STATUS_DISABLED");
         }
     }
+    
+    public boolean isEnableCustomHeaderRest() {
+        return enableCustomHeaderRest;
+    }
+    
+    public void setEnableCustomHeaderRest(boolean value) {
+        enableCustomHeaderRest = value;
+    }
+    
+    public String getCustomHeaderRestName() {
+        return customHeaderRestName;
+    }
+    
+    public void setCustomHeaderRestName(String value) {
+        customHeaderRestName = value;
+    }
 
+    public void saveProtocolConfigurations() {
+        final AvailableProtocolsConfiguration availableProtocolsConfiguration = getAvailableProtocolsConfiguration();
+        getAvailableProtocolsConfiguration().setCustomHeaderForRestEnabled(enableCustomHeaderRest);
+        getAvailableProtocolsConfiguration().setCustomHeaderForRest(customHeaderRestName);
+        // Save config
+        try {
+            getEjbcaWebBean().getEjb().getGlobalConfigurationSession().saveConfiguration(getAdmin(), availableProtocolsConfiguration);
+        } catch (AuthorizationDeniedException e) {
+            String msg = "Cannot save System Configuration. " + e.getLocalizedMessage();
+            log.info("Administrator '" + getAdmin() + "' " + msg);
+            super.addNonTranslatedErrorMessage(msg);
+        }
+    }
 
     // --------------------------------------------
     //               Extended Key Usage
     // --------------------------------------------
 
     private AvailableExtendedKeyUsagesConfiguration availableExtendedKeyUsagesConfig = null;
-    private ListDataModel<EKUInfo> availableExtendedKeyUsages = null;
+    private transient ListDataModel<EKUInfo> availableExtendedKeyUsages = null;
     private String currentEKUOid = "";
     private String currentEKUName = "";
 
@@ -1453,7 +1618,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                 int length = Math.min(oidFirst.length, oidSecond.length);
                 try {
                     for(int i=0; i<length ; i++) {
-                        if(!StringUtils.equals(oidFirst[i], oidSecond[i])) {
+                        if(!Strings.CS.equals(oidFirst[i], oidSecond[i])) {
                             if(Integer.parseInt(oidFirst[i]) < Integer.parseInt(oidSecond[i])) {
                                 return -1;
                             }
@@ -1477,7 +1642,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
     public void addEKU() {
         AvailableExtendedKeyUsagesConfiguration ekuConfig = getAvailableEKUConfig();
         List<String> extKeyUsageNames = ekuConfig.getAllExtKeyUsageName();
-        List<String> translatedNames = new ArrayList<String>();
+        List<String> translatedNames = new ArrayList<>();
         for (String name : extKeyUsageNames) {
             translatedNames.add(getEjbcaWebBean().getText(name));
         }
@@ -1487,7 +1652,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                     new FacesMessage(FacesMessage.SEVERITY_ERROR, "No ExtendedKeyUsage OID is set.", null));
             return;
         }
-        if (!isOidNumericalOnly(currentEKUOid)) {
+        if (!OidUtils.isOidNumericalOnly(currentEKUOid)) {
             FacesContext.getCurrentInstance().addMessage(null,
                     new FacesMessage(FacesMessage.SEVERITY_ERROR, "OID " + currentEKUOid + " contains non-numerical values.", null));
             return;
@@ -1508,7 +1673,12 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
             return;
         }
 
-        ekuConfig.addExtKeyUsage(currentEKUOid, currentEKUName);
+        try {
+            ekuConfig.addExtKeyUsage(currentEKUOid, currentEKUName);
+        } catch (InvalidConfigurationException e) {
+            FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR,
+                    "EKU with OID " + currentEKUOid + " was invalid and could not be saved.", e.getLocalizedMessage()));
+        }
         try {
             getEjbcaWebBean().saveAvailableExtendedKeyUsagesConfiguration(ekuConfig);
             availableExtendedKeyUsages = new ListDataModel<>(getNewAvailableExtendedKeyUsages());
@@ -1536,7 +1706,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         ArrayList<String> cpNamesUsingEKU = getCertProfilesUsingEKU(oid);
         if(!cpNamesUsingEKU.isEmpty()) {
             final String cpNamesMessage = getCertProfilesNamesMessage(cpNamesUsingEKU);
-            final String message = "ExtendedKeyUsage '" + ekuToRemove.getName() + "' has been removed, but is still used in the following certitifcate profiles: " +  cpNamesMessage;
+            final String message = "ExtendedKeyUsage '" + ekuToRemove.getName() + "' has been removed, but is still used in the following certificate profiles: " +  cpNamesMessage;
             FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_WARN, message, null));
         }
     }
@@ -1570,31 +1740,15 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         return sb.toString();
     }
 
-    private boolean isOidNumericalOnly(String oid) {
-        String[] oidParts = oid.split("\\.");
-        for(int i=0; i < oidParts.length ; i++) {
-            if (oidParts[i].equals("*")) {
-                // Allow wildcard characters
-                continue;
-            }
-            try {
-                Integer.parseInt(oidParts[i]);
-            } catch (NumberFormatException e) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     // ----------------------------------------------------
     //               Custom RA Styles
     // ----------------------------------------------------
 
     private GlobalCustomCssConfiguration globalCustomCssConfiguration = null;
-    private ListDataModel<RaStyleInfo> raStyleInfos = null;
+    private transient ListDataModel<RaStyleInfo> raStyleInfos = null;
     private List<RaStyleInfo> raStyleInfosList;
-    private UploadedFile raCssFile = null;
-    private UploadedFile raLogoFile = null;
+    private transient Part raCssFile = null;
+    private transient Part raLogoFile = null;
     private Map<String, RaCssInfo> importedRaCssInfos = null;
     private String archiveName = null;
     private String logoName = null;
@@ -1674,16 +1828,16 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
     private void importLogoFromImageFile() throws IOException {
         String contentType = raLogoFile.getContentType();
         if (!contentType.equals("image/jpeg") && !contentType.equals("image/png")) {
-            addErrorMessage("LOGOIMPORTIGNORE", raLogoFile.getName());
+            addErrorMessage("LOGOIMPORTIGNORE", raLogoFile.getSubmittedFileName());
             return;
         }
-        logoName = raLogoFile.getName();
-        logoBytes = raLogoFile.getBytes();
+        logoName = raLogoFile.getSubmittedFileName();
+        logoBytes = IOUtils.toByteArray(raLogoFile.getInputStream(), raLogoFile.getSize());     
         addInfoMessage("LOGOIMPORTSUCCESS", logoName);
     }
 
     private void importCssFromFile() throws IOException {
-        final byte[] fileBuffer = raCssFile.getBytes();
+        final byte[] fileBuffer = IOUtils.toByteArray(raCssFile.getInputStream(), raCssFile.getSize()); 
         if (fileBuffer.length == 0) {
             throw new IllegalArgumentException("Empty input file");
         }
@@ -1698,10 +1852,10 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                 .stream()
                 .map(unpackedFile -> new RaCssInfo(unpackedFile.getContentAsBytes(), unpackedFile.getFileName()))
                 .collect(Collectors.toMap(RaCssInfo::getCssName, Function.identity()));
-        if (raCssInfosMap.isEmpty() && raCssFile.getName().endsWith(".css")) {
+        if (raCssInfosMap.isEmpty() && raCssFile.getSubmittedFileName().endsWith(".css")) {
             // Single file selected (not zip)
-            raCssInfosMap.put(raCssFile.getName(), new RaCssInfo(raCssFile.getBytes(), raCssFile.getName()));
-            importedFiles.add(raCssFile.getName());
+            raCssInfosMap.put(raCssFile.getSubmittedFileName(), new RaCssInfo(fileBuffer, raCssFile.getSubmittedFileName()));
+            importedFiles.add(raCssFile.getSubmittedFileName());
         } else if (raCssInfosMap.isEmpty()) {
             addErrorMessage("CANNOT_PROCESS_ZIP_FILE");
             return;
@@ -1723,19 +1877,19 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         saveCustomCssConfiguration();
     }
 
-    public UploadedFile getRaCssFile() {
+    public Part getRaCssFile() {
         return raCssFile;
     }
 
-    public void setRaCssFile(final UploadedFile raCssFile) {
+    public void setRaCssFile(final Part raCssFile) {
         this.raCssFile = raCssFile;
     }
 
-    public UploadedFile getRaLogoFile() {
+    public Part getRaLogoFile() {
         return raLogoFile;
     }
 
-    public void setRaLogoFile(final UploadedFile raLogoFile) {
+    public void setRaLogoFile(final Part raLogoFile) {
         this.raLogoFile = raLogoFile;
     }
 
@@ -1783,7 +1937,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
 
     private final String DEFAULT_EXTENSION_CLASSPATH = "org.cesecore.certificates.certificate.certextensions.BasicCertificateExtension";
     private AvailableCustomCertificateExtensionsConfiguration availableCustomCertExtensionsConfig = null;
-    private ListDataModel<CustomCertExtensionInfo> availableCustomCertExtensions = null;
+    private transient ListDataModel<CustomCertExtensionInfo> availableCustomCertExtensions = null;
     private int selectedCustomCertExtensionID = 0;
     private String newOID = "";
     private String newDisplayName = "";
@@ -1847,7 +2001,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         final ArrayList<String> cpNamedUsingExtension = getCertProfilesUsingExtension(extID);
         if(!cpNamedUsingExtension.isEmpty()) {
             final String cpNamesMessage = getCertProfilesNamesMessage(cpNamedUsingExtension);
-            final String message = "CustomCertificateExtension '" + extensionToRemove.getDisplayName() + "' has been removed, but it is still used in the following certitifcate profiles: " +  cpNamesMessage;
+            final String message = "CustomCertificateExtension '" + extensionToRemove.getDisplayName() + "' has been removed, but it is still used in the following certificate profiles: " +  cpNamesMessage;
             FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_WARN, message, null));
         }
     }
@@ -1856,12 +2010,12 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         String newOID = getNewOID();
         if (StringUtils.isEmpty(newOID)) {
             FacesContext.getCurrentInstance()
-            .addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, "No CustomCertificateExenstion OID is set.", null));
+            .addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, "Custom Certificate Extension OID is not set.", null));
             return;
         }
-        if (!isOidNumericalOnly(newOID)) {
+        if (!OidUtils.isOidNumericalOnly(newOID)) {
             FacesContext.getCurrentInstance()
-                    .addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, "OID " + currentEKUOid + " contains non-numerical values.", null));
+                    .addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, "Custom Certificate Extension OID contains non-numerical values.", null));
             return;
         }
 
@@ -1875,7 +2029,12 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         }
 
         if (StringUtils.isEmpty(getNewDisplayName())) {
-            FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, "No CustomCertificateExension Label is set.", null));
+            FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, "No CustomCertificateExtension Label is set.", null));
+            return;
+        }
+
+        if (!isDisplayNameUnique(cceConfig)) {
+            FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, "CustomCertificateExtension Label '" + getNewDisplayName() + "' already exists in the database.", null));
             return;
         }
 
@@ -1922,6 +2081,14 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
             i++;
         }
         return i;
+    }
+
+
+    protected boolean isDisplayNameUnique(final AvailableCustomCertificateExtensionsConfiguration cceConfig) {
+        final String newDisplayName = getNewDisplayName();
+
+        return cceConfig.getAllAvailableCustomCertificateExtensions().stream()
+                .noneMatch(ce -> ce.getDisplayName().equals(newDisplayName));
     }
 
     private boolean isExtensionUsedInCertProfiles(final int id, final Map<Integer, CertificateProfile> allCertProfiles) {
@@ -2004,24 +2171,6 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         return ret;
     }
 
-    public List<SelectItem> getAvailableOcspCleanupUnits() {
-        final List<SelectItem> units = new ArrayList<>();
-        final String days = TimeUnit.DAYS.toString();
-        final String hours = TimeUnit.HOURS.toString();
-        final String minutes = TimeUnit.MINUTES.toString();
-
-        // Minutes
-        units.add(new SelectItem(minutes, StringUtils.capitalize(minutes.toLowerCase())));
-
-        // Hours
-        units.add(new SelectItem(hours, StringUtils.capitalize(hours.toLowerCase())));
-
-        // Days
-        units.add(new SelectItem(days, StringUtils.capitalize(days.toLowerCase())));
-
-        return units;
-    }
-
     public List<SelectItem> getAvailableLanguageSelectItems() {
         final List<SelectItem> selectItems = new ArrayList<>();
         final List<WebLanguage> availableWebLanguages = getEjbcaWebBean().getWebLanguagesList();
@@ -2033,8 +2182,9 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
     }
 
     public List<SelectItem> getAvailableThemes() {
+        final GlobalConfiguration globalConfig = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
         final List<SelectItem> ret = new ArrayList<>();
-        final String[] themes = getGlobalConfiguration().getAvailableThemes();
+        final String[] themes = globalConfig.getAvailableThemes();
         for(String theme : themes) {
             ret.add(new SelectItem(theme, theme));
         }
@@ -2043,8 +2193,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
 
     public List<SelectItem> getPossibleEntriesPerPage() {
         final List<SelectItem> ret = new ArrayList<>();
-        final String[] possibleValues = getGlobalConfiguration().getPossibleEntiresPerPage();
-        for(String value : possibleValues) {
+        for(String value : GlobalConfiguration.DEFAULT_POSSIBLE_ENTRIES_PER_PAGE) {
             ret.add(new SelectItem(Integer.parseInt(value), value));
         }
         return ret;
@@ -2057,6 +2206,8 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
     public EABConfigManager getEABConfigManager() {
         if (eabConfigManager == null) {
             eabConfigManager = new EABConfigManager(new EABConfigManager.SystemConfigurationHelper() {
+                private static final long serialVersionUID = 1L;
+
                 @Override
                 public void addErrorMessage(String languageKey) {
                     SystemConfigMBean.this.addErrorMessage(languageKey);
@@ -2075,7 +2226,7 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
                 @Override
                 public void saveEabConfig(Map<String, Set<String>> eabConfigMap, String eabConfigFileHash) {
                     final EABConfiguration eabConfiguration = getEjbcaWebBean().getEABConfiguration();
-                    eabConfiguration.setEabConfigMap(eabConfigMap);
+                    eabConfiguration.setEABMap(eabConfigMap);
                     eabConfiguration.setFileHash(eabConfigFileHash);
                     try {
                         getEjbcaWebBean().saveEABConfiguration(eabConfiguration);
@@ -2095,41 +2246,75 @@ public class SystemConfigMBean extends BaseManagedBean implements Serializable {
         }
         return eabConfigManager;
     }
-
-    public List<String> getAvailableTabs() {
-        final List<String> availableTabs = new ArrayList<>();
-        if (authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.SYSTEMCONFIGURATION_VIEW.resource())) {
-            availableTabs.add("Basic Configurations");
-            availableTabs.add("Administrator Preferences");
-            availableTabs.add("Protocol Configuration");
-        }
-        if (authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.EKUCONFIGURATION_VIEW.resource())) {
-            availableTabs.add("Extended Key Usages");
-        }
-        if (authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.ROLE_ROOT.resource()) && getEjbcaWebBean().isRunningEnterprise()) {
-            availableTabs.add("Trusted OAuth Providers");
-        }
-        if (getEjbcaWebBean().isRunningBuildWithCA()
+    
+    public boolean renderCertificateTransparency() {
+        return getEjbcaWebBean().isRunningBuildWithCA()
                 && authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.SYSTEMCONFIGURATION_VIEW.resource())
-                && CertificateTransparencyFactory.isCTAvailable()) {
-            availableTabs.add("Certificate Transparency Logs");
-        }
-        if (authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.CUSTOMCERTEXTENSIONCONFIGURATION_VIEW.resource())) {
-            availableTabs.add("Custom Certificate Extensions");
-        }
-        if (authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.ROLE_ROOT.resource())) {
-            availableTabs.add("Custom RA Styles");
-        }
-        if (authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.ROLE_ROOT.resource()) && isStatedumpAvailable()) {
-            availableTabs.add("Statedump");
-        }
-        if (authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.SYSTEMCONFIGURATION_VIEW.resource())) {
-            availableTabs.add("External Scripts");
-            availableTabs.add("Configuration Checker");
-            availableTabs.add("External Account Bindings");
-        }
-
-        return availableTabs;
+                && CertificateTransparencyFactory.isCTAvailable();
+    }
+    
+    public boolean renderSystemConfiguration() {
+        return authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.SYSTEMCONFIGURATION_VIEW.resource());
+    }
+    
+    public boolean renderExtendedKeyUsages() {
+        return authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.EKUCONFIGURATION_VIEW.resource());
+    }
+    
+    public boolean renderOAuthProviders() {
+        return authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.ROLE_ROOT.resource());
+    }
+    
+    public boolean renderCustomCertificateExtensions() {
+        return authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.CUSTOMCERTEXTENSIONCONFIGURATION_VIEW.resource());
+    }
+    
+    public boolean renderCustomRaStyles() {
+        return authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.ROLE_ROOT.resource());
+    }
+    
+    public boolean renderStatedumpTab() {
+        return authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.ROLE_ROOT.resource()) && isStatedumpAvailable();
     }
 
+    public boolean isCtCacheEnabled() {
+        return getCurrentConfig().isCtCacheEnabled();
+    }
+    
+    public void setCtCacheEnabled(final boolean cacheEnabled) {
+        getCurrentConfig().setCtCacheEnabled(cacheEnabled);
+    }
+    
+    public long getCtCacheSize() {
+        return getCurrentConfig().getCtCacheSize();
+    }
+    
+    public void setCtCacheSize(final long ctCacheSize) {
+        getCurrentConfig().setCtCacheSize(ctCacheSize);
+    }
+    
+    public long getCtCacheCleanupInterval() {
+        return getCurrentConfig().getCtCacheCleanupInterval();
+    }
+    
+    public void setCtCacheCleanupInterval(final long interval) {
+        getCurrentConfig().setCtCacheCleanupInterval(interval);
+    }
+    
+    public boolean getCtCacheFastFailEnabled() {
+        return getCurrentConfig().getCtCacheFastFailEnabled();
+    }
+    
+    public void setCtCacheFastFailEnabled(final boolean fastFailEnabled) {
+        getCurrentConfig().setCtCacheFastFailEnabled(fastFailEnabled);
+    }
+
+    
+    public long getCtCacheFastFailBackoff() {
+        return getCurrentConfig().getCtCacheFastFailBackoff();
+    }
+    
+    public void setCtCacheFastFailBackoff(final long backoffTime) {
+        getCurrentConfig().setCtCacheFastFailBackoff(backoffTime);
+    }
 }

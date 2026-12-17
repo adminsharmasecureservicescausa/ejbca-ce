@@ -15,12 +15,12 @@ package org.cesecore.profiles;
 import java.util.Collection;
 import java.util.List;
 
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.TypedQuery;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.TypedQuery;
 
 import org.apache.log4j.Logger;
 import org.cesecore.config.CesecoreConfiguration;
@@ -133,6 +133,14 @@ public class ProfileSessionBean implements ProfileSessionLocal {
         query.setParameter("profileType", profileType);
         List<ProfileData> ret = query.getResultList();
         return ret;
+    }
+    
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    @Override
+    public long getNumberOfProfileByType(final String profileType) {
+        TypedQuery<Long> query = entityManager.createQuery("SELECT count(a) FROM ProfileData a WHERE a.profileType=:profileType", Long.class);
+        query.setParameter("profileType", profileType);
+        return query.getSingleResult();
     }
     
     private boolean isFreeProfileId(final int id) {

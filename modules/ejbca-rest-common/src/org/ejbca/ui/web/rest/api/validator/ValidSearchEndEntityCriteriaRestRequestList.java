@@ -12,15 +12,16 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.validator;
 
+import org.ejbca.ui.web.rest.api.io.request.EndEntityStatus;
 import org.ejbca.ui.web.rest.api.io.request.SearchEndEntityCriteriaRestRequest;
 
-import static org.ejbca.ui.web.rest.api.io.request.SearchEndEntityCriteriaRestRequest.EndEntityStatus;
+
 import static org.ejbca.ui.web.rest.api.io.request.SearchEndEntityCriteriaRestRequest.CriteriaProperty;
 
-import javax.validation.Constraint;
-import javax.validation.ConstraintValidator;
-import javax.validation.ConstraintValidatorContext;
-import javax.validation.Payload;
+import jakarta.validation.Constraint;
+import jakarta.validation.ConstraintValidator;
+import jakarta.validation.ConstraintValidatorContext;
+import jakarta.validation.Payload;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
@@ -86,6 +87,8 @@ public @interface ValidSearchEndEntityCriteriaRestRequestList {
                     //final CriteriaOperation criteriaOperation = CriteriaOperation.resolveCriteriaOperation(searchEndEntityCriteriaRestRequest.getOperation());
                     switch (criteriaProperty) {
                     	case QUERY:
+                    	case SUBJECT_DN:
+                    	case USERNAME:
                     		queryCount++;
                     		break;
                         case STATUS:

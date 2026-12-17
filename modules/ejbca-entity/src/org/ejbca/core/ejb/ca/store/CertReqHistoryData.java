@@ -24,28 +24,28 @@ import java.io.UnsupportedEncodingException;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
 import java.util.Date;
-import java.util.List;
-
-import javax.persistence.Entity;
-import javax.persistence.EntityManager;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Table;
-import javax.persistence.Transient;
-import javax.persistence.TypedQuery;
 
 import org.apache.log4j.Logger;
 import org.cesecore.certificates.endentity.EndEntityInformation;
+import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.dbprotection.DatabaseProtectionException;
 import org.cesecore.dbprotection.ProtectedData;
 import org.cesecore.dbprotection.ProtectionStringBuilder;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.Base64PutHashMap;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.SecureXMLDecoder;
-import org.cesecore.util.StringTools;
 import org.ejbca.core.model.ca.store.CertReqHistory;
-import org.ejbca.core.model.ra.UserDataVO;
 import org.ejbca.util.FixEndOfBrokenXML;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 /**
  * Representation of historical information about the data user to create a certificate.
@@ -53,10 +53,7 @@ import org.ejbca.util.FixEndOfBrokenXML;
  * the information is currently used to:
  * - list request history for a user
  * - find issuing User DN (EndEntityInformation) when republishing a certificate (in case the userDN for the user changed)
- * 
- * @version $Id$
  */ 
-@SuppressWarnings("deprecation")
 @Entity
 @Table(name="CertReqHistoryData")
 public class CertReqHistoryData extends ProtectedData implements Serializable {
@@ -99,11 +96,10 @@ public class CertReqHistoryData extends ProtectedData implements Serializable {
 			try (final XMLEncoder encoder = new XMLEncoder(baos)) {
 			    encoder.writeObject(endEntityInformation);
 			}
-			final String s = baos.toString("UTF-8");
 			if (log.isDebugEnabled()) {
-				log.debug(printEndEntityInformationXML("endEntityInformation:",s));
+			    log.debug(printEndEntityInformationXML("endEntityInformation:", endEntityInformation));
 			}
-			setUserDataVO(s);
+			setUserDataVO(baos.toString("UTF-8"));
 		} catch (UnsupportedEncodingException e) {
 			log.error("", e);
 			throw new RuntimeException(e);    	                                              
@@ -255,18 +251,21 @@ public class CertReqHistoryData extends ProtectedData implements Serializable {
 		// The EndEntityInformation object is not fully serializable by XMLEncoder/Decoder
 		// (the "type" field is not serialized correctly), so we set ignoreErrors to true
 		try (final SecureXMLDecoder decoder = new SecureXMLDecoder(new ByteArrayInputStream(baXML), true)) {
-			Object o = decoder.readObject();
-			try  {
-				endEntityInformation  = (EndEntityInformation)o;
-			} catch( ClassCastException e ) {
-				if (log.isTraceEnabled()) {
-					log.trace("Trying to decode old type of CertReqHistoryData: "+e.getMessage());
-				}
-				// It is probably an older object of type UserDataVO
-				UserDataVO olddata = (UserDataVO)o;
-				endEntityInformation = olddata.toEndEntityInformation();
-			}
-		} catch( Throwable t ) { // NOPMD: catch all to try to repair
+            final Object o = decoder.readObject();
+            if (o instanceof EndEntityInformation) {
+                endEntityInformation  = (EndEntityInformation)o;
+            } else if (o instanceof Base64PutHashMap) {
+                // Base64PutHashMap has been seen in some cases (from old EJBCA versions? or a bug?)
+                // This will not be accessible in the GUI, since the end entity profile ID is missing.
+                log.debug("Trying to decode old type of CertReqHistoryData with Base64PutHashMap. Entry will not be viewable in GUI");
+                final ExtendedInformation extinfo = new ExtendedInformation();
+                extinfo.loadData(o);
+                endEntityInformation = new EndEntityInformation();
+                endEntityInformation.setExtendedInformation(extinfo);
+            } else {
+                throw new IllegalStateException("Decoded CertReqHistoryData with unexpected class: " + (o != null ? o.getClass() : null));
+            }
+        } catch (Exception t) { // NOPMD: catch all to try to repair
 			// try to repair the end of the XML string.
 			// this will only succeed if a limited number of chars is lost in the end of the string
 			// note that this code will not make anything worse and that it will not be run if the XML can be encoded.
@@ -293,9 +292,11 @@ public class CertReqHistoryData extends ProtectedData implements Serializable {
 					throw new NotPossibleToFixXML();
 				}
 				storeEndEntityInformation(endEntityInformation); // store it right so it does not have to be repaired again.
+				// Old and most probably unused code. Do not redact here. 
 				log.warn(printEndEntityInformationXML("XML has been repaired. Trailing tags fixed. DB updated with correct XML.", sXML));
 				return endEntityInformation;
 			} catch ( NotPossibleToFixXML e ) {
+			    // Old and most probably unused code. Do not redact here.
 				log.error(printEndEntityInformationXML("Not possible to decode EndEntityInformation. No way to fix the XML.", sXML), t);
 				return null;
 			}
@@ -311,11 +312,13 @@ public class CertReqHistoryData extends ProtectedData implements Serializable {
 		 */
 		return endEntityInformation;
 	}
+    
 	private String printEndEntityInformationXML(String sComment, String sXML) {
 		final StringWriter sw = new StringWriter();
 		final PrintWriter pw = new PrintWriter(sw);
 		pw.println(sComment);
 		pw.println("XMLDATA start on next line:");
+		// Nothing to redact in the XML data.
 		pw.print(sXML);
 		pw.println("| end of XMLDATA. The char before '|' was the last XML.");
 		pw.println();
@@ -326,6 +329,29 @@ public class CertReqHistoryData extends ProtectedData implements Serializable {
 		pw.println();
 		return sw.toString();
 	}
+	
+	private String printEndEntityInformationXML(final String sComment, final EndEntityInformation endEntityInformation) throws UnsupportedEncodingException {
+        
+        final EndEntityInformation eeiToLog;
+        if (LogRedactionUtils.isRedactPii(endEntityInformation.getEndEntityProfileId())) {
+            eeiToLog = new EndEntityInformation(endEntityInformation);
+            // Set to null, for <redacted> an IndexOutOfBoundsException is thrown.
+            eeiToLog.setDN(null);
+            eeiToLog.setSubjectAltName(LogRedactionUtils.REDACTED_CONTENT);
+            if (eeiToLog.getExtendedInformation() != null) {
+                eeiToLog.getExtendedInformation().setCertificateRequest(new byte[] {});
+            }
+        } else {
+            eeiToLog = endEntityInformation;
+        }
+        
+        final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (final XMLEncoder encoder = new XMLEncoder(baos)) {
+            encoder.writeObject(eeiToLog);
+        }
+        
+        return printEndEntityInformationXML(sComment, baos.toString("UTF-8"));
+    }
 
     //
     // Start Database integrity protection methods
@@ -368,28 +394,4 @@ public class CertReqHistoryData extends ProtectedData implements Serializable {
     //
     // End Database integrity protection methods
     //
-
-	//
-	// Search functions. 
-	//
-
-	/** @return the found entity instance or null if the entity does not exist */
-	public static CertReqHistoryData findById(EntityManager entityManager, String fingerprint) {
-		return entityManager.find(CertReqHistoryData.class, fingerprint);
-	}
-	
-	/** @return return the query results as a List. */
-    public static List<CertReqHistoryData> findByIssuerDNSerialNumber(EntityManager entityManager, String issuerDN, String serialNumber) {
-		final TypedQuery<CertReqHistoryData> query = entityManager.createQuery("SELECT a FROM CertReqHistoryData a WHERE a.issuerDN=:issuerDN AND a.serialNumber=:serialNumber", CertReqHistoryData.class);
-		query.setParameter("issuerDN", issuerDN);
-		query.setParameter("serialNumber", serialNumber);
-		return query.getResultList();
-	}
-
-	/** @return return the query results as a List. */
-    public static List<CertReqHistoryData> findByUsername(EntityManager entityManager, String username) {
-	    final TypedQuery<CertReqHistoryData> query = entityManager.createQuery("SELECT a FROM CertReqHistoryData a WHERE a.username=:username", CertReqHistoryData.class);
-		query.setParameter("username", username);
-		return query.getResultList();
-	}
 }

@@ -14,9 +14,13 @@ package org.cesecore.keys.token;
 
 import java.security.PrivateKey;
 
-import javax.ejb.Remote;
+import jakarta.ejb.Remote;
 
+import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.keys.util.PublicKeyWrapper;
+
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * Bridge for local EJB calls that we only want to expose to in test deployments.
@@ -40,4 +44,6 @@ public interface CryptoTokenManagementProxySessionRemote {
     void flushCache();
 
     int mergeCryptoToken(CryptoToken cryptoToken) throws CryptoTokenNameInUseException;
+
+    void deleteCryptoToken(String cryptoTokenName) throws AuthorizationDeniedException;
 }

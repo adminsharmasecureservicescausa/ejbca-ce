@@ -22,11 +22,16 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.cert.X509CRLHolder;
 import org.bouncycastle.jce.X509KeyUsage;
 import org.bouncycastle.operator.OperatorCreationException;
+import org.cesecore.certificates.KeyEncryptionPaddingAlgorithm;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAService;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceNotActiveException;
@@ -42,15 +47,12 @@ import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.util.CertTools;
 
 /**
  * Common methods for unrestricted X509 and CVC CA implementations.
  */
 public interface CA extends CACommon {
-    
+
     long getCRLPeriod();
 
     void setCRLPeriod(long crlperiod);
@@ -58,10 +60,18 @@ public interface CA extends CACommon {
     long getDeltaCRLPeriod();
 
     void setDeltaCRLPeriod(long deltacrlperiod);
-    
+
     boolean getGenerateCrlUponRevocation();
 
     void setGenerateCrlUponRevocation(boolean generate);
+
+    boolean getAllowChangingRevocationReason();
+
+    void setAllowChangingRevocationReason(boolean allow);
+
+    boolean getAllowInvalidityDate();
+
+    void setAllowInvalidityDate(boolean allow);
 
     long getCRLIssueInterval();
 
@@ -71,18 +81,20 @@ public interface CA extends CACommon {
 
     void setCRLOverlapTime(long crlOverlapTime);
 
-    boolean getKeepExpiredCertsOnCRL();
-
-    void setKeepExpiredCertsOnCRL(boolean keepexpiredcertsoncrl);
-
     int getDefaultCertificateProfileId();
-    
+
+    boolean getKeepExpiredCertsOnCrl();
+
+    void setKeepExpiredCertsOnCrl(boolean keepExpiredCertsOnCrl);
+
     boolean isDoEnforceUniquePublicKeys();
     boolean isDoEnforceKeyRenewal();
 
     boolean isDoEnforceUniqueDistinguishedName();
 
     boolean isDoEnforceUniqueSubjectDNSerialnumber();
+
+    boolean isDoEnforceNameConstraints();
 
     /**
      * Whether certificate request history should be used or not. The default value here is
@@ -98,9 +110,18 @@ public interface CA extends CACommon {
     /** whether issued certificates should be stored or not, default true as was the case before 3.10.x */
     boolean isUseCertificateStorage();
 
+    /** whether compromised keys should be added or not, by default false */
+    boolean isAddCompromisedKeysToBlockList();
+
     /** whether revocations for non existing entry accepted */
     boolean isAcceptRevocationNonExistingEntry();
-    
+
+    /**
+     * @return padding algorithm chosen for PKCS#12 encryption
+     * @since 9.3
+     */
+    KeyEncryptionPaddingAlgorithm getKeyEncryptionPaddingAlgorithm();
+
     // Methods used with extended services
 
     /** Method used to retrieve information about the service. */
@@ -123,7 +144,7 @@ public interface CA extends CACommon {
 
     /** Returns a Collection of ExternalCAServices (int) added to this CA. */
     Collection<Integer> getExternalCAServiceTypes();
-    
+
     /**
      * Initializes the ExtendedCAService
      *
@@ -133,8 +154,8 @@ public interface CA extends CACommon {
      * @param cceConfig containing a list of available custom certificate extensions
      */
     void initExtendedService(CryptoToken cryptoToken, int type, CA ca, AvailableCustomCertificateExtensionsConfiguration cceConfig) throws Exception;
-    
-    /**
+
+   /**
     *
     * @param publicKey provided public key. Will not have any precedence over subject.extendedInformation.certificateRequest
     * @param subject end entity information. If it contains certificateRequest under extendedInformation, it will be used instead of the provided RequestMessage and publicKey
@@ -146,7 +167,7 @@ public interface CA extends CACommon {
     *            CVC CAs for sequence field. Can be set to null.
     * @param cceConfig containing a list of available custom certificate extensions
     * @return The newly created certificate, never null
-    * 
+    *
     * @throws CryptoTokenOfflineException if the crypto token was unavailable
     * @throws CertificateExtensionException  if any of the certificate extensions were invalid
     * @throws CertificateCreateException if an error occurred when trying to create a certificate.
@@ -207,8 +228,8 @@ public interface CA extends CACommon {
     * publicKey == null && subject.extendedInformation.certificateRequest == null
     * @param publicKey provided public key which will have precedence over public key from the provided RequestMessage but not over subject.extendedInformation.certificateRequest
     * @param subject end entity information. If it contains certificateRequest under extendedInformation, it will be used instead of the provided RequestMessage and publicKey
-    * 
-    * @return the generated certificate, never null. 
+    *
+    * @return the generated certificate, never null.
     */
    Certificate generateCertificate(CryptoToken cryptoToken, EndEntityInformation subject, RequestMessage request, PublicKey publicKey, int keyusage,
            Date notBefore, Date notAfter, CertificateProfile certProfile, Extensions extensions, String sequence,
@@ -217,22 +238,22 @@ public interface CA extends CACommon {
            OperatorCreationException, CertificateCreateException, CertificateExtensionException, SignatureException, IllegalKeyException;
 
    X509CRLHolder generateCRL(CryptoToken cryptoToken, int crlPartitionIndex, Collection<RevokedCertInfo> certs, int crlnumber, Certificate partitionCaCert) throws Exception;
-   
+
    X509CRLHolder generateCRL(CryptoToken cryptoToken, int crlPartitionIndex, Collection<RevokedCertInfo> certs, int crlnumber, Certificate partitionCaCert, final Date validFrom) throws Exception;
 
    default X509CRLHolder generateDeltaCRL(CryptoToken cryptoToken, int crlPartitionIndex, Collection<RevokedCertInfo> certs, int crlnumber, int basecrlnumber, Certificate latestCaCertForParition) throws Exception {
-      throw new UnsupportedOperationException("This operation is not supported in this CA type!"); 
+      throw new UnsupportedOperationException("This operation is not supported in this CA type!");
    }
 
    /**
     * Create a signed PKCS#7 / CMS message.
     *
-    * @param cryptoToken
-    * @param cert
-    * @param includeChain
+    * @param cryptoToken the crypto token to use
+    * @param cert the certificate to be included in the CMS
+    * @param includeChain true to include the chain
     * @return A DER-encoded PKCS#7
     * @throws SignRequestSignatureException if the certificate doesn't seem to be signed by this CA
-    * @see CertTools#createCertsOnlyCMS(List) for how to craete a certs-only PKCS7/CMS
+    * @see CertTools#createCertsOnlyCMS(List) for how to create a certs-only PKCS7/CMS
     */
    byte[] createPKCS7(CryptoToken cryptoToken, X509Certificate cert, boolean includeChain) throws SignRequestSignatureException;
 
@@ -264,6 +285,6 @@ public interface CA extends CACommon {
            throws CryptoTokenOfflineException, CertificateExtensionException;
 
    byte[] createAuthCertSignRequest(CryptoToken cryptoToken, byte[] request) throws CryptoTokenOfflineException;
-   
+
 
 }

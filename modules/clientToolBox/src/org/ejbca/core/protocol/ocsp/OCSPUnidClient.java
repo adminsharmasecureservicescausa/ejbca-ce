@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 
 import javax.net.ssl.HostnameVerifier;
@@ -52,7 +53,6 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 
 import org.apache.commons.io.IOUtils;
-import org.apache.commons.lang.ArrayUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1InputStream;
 import org.bouncycastle.asn1.ASN1OctetString;
@@ -78,13 +78,14 @@ import org.bouncycastle.operator.BufferingContentSigner;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
-import org.cesecore.certificates.ocsp.SHA1DigestCalculator;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
 import org.ejbca.core.protocol.ocsp.extension.unid.FnrFromUnidExtension;
 import org.ejbca.core.protocol.ocsp.extension.unid.OCSPUnidResponse;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.SHA1DigestCalculator;
+import com.keyfactor.util.keys.KeyTools;
 
 /** A simple OCSP lookup client used to query the OCSPUnidExtension. Attributes needed to call the client is a keystore
  * issued from the same CA as has issued the TLS server certificate of the OCSP/Lookup server.
@@ -95,9 +96,6 @@ import org.ejbca.core.protocol.ocsp.extension.unid.OCSPUnidResponse;
  * 1.The client was not authorized to request an Fnr
  * 2.There was no Unid Fnr mapping available
  * 3.There was no Unid in the certificate (serialNumber DN component)
- *
- * @version $Id$
- *
  */
 public class OCSPUnidClient {
 
@@ -121,18 +119,18 @@ public class OCSPUnidClient {
 	 * @throws NoSuchAlgorithmException
 	 * @throws IOException if ASN1 parsing error occurs
 	 */
-	private OCSPUnidClient(KeyStore keystore, String pwd, String ocspurl, Certificate[] certs, PrivateKey _signKey, boolean getfnr) throws NoSuchAlgorithmException, IOException {
+	private OCSPUnidClient(KeyStore keystore, String pwd, String ocspurl, Certificate[] certs, PrivateKey _signKey, int nonceLength, boolean getfnr) throws NoSuchAlgorithmException, IOException {
 	    this.httpReqPath = ocspurl;
 	    this.passphrase = pwd;
 	    this.ks = keystore;
 	    this.signKey = _signKey;
 	    this.certChain = certs!=null ? Arrays.asList(certs).toArray(new X509Certificate[0]) : null;
-        this.nonce = new byte[16];
+        this.nonce = new byte[nonceLength];
 	    {
-	        List<Extension> extensionList = new ArrayList<Extension>();
+	        List<Extension> extensionList = new ArrayList<>();
 	        final Random randomSource = new Random();
             randomSource.nextBytes(nonce);
-	       extensionList.add(new Extension(OCSPObjectIdentifiers.id_pkix_ocsp_nonce, false, new DEROctetString(nonce)));
+            extensionList.add(new Extension(OCSPObjectIdentifiers.id_pkix_ocsp_nonce, false, new DEROctetString(nonce).getEncoded()));
 	        // Don't bother adding Unid extension if we are not using client authentication
 	        if ( getfnr ) {
 	            extensionList.add(new Extension(FnrFromUnidExtension.FnrFromUnidOid, false, new DEROctetString(new FnrFromUnidExtension("1"))));
@@ -146,10 +144,11 @@ public class OCSPUnidClient {
      * @param ksfilename String Filename of PKCS#12 keystore used to authenticate TLS client authentication, or null if TLS is not used
      * @param pwd String password for the key store,or null if no keystore is used 
      * @param ocspurl String url to the OCSP server, or null if we should try to use the AIA extension from the cert; e.g. http://127.0.0.1:8080/ejbca/publicweb/status/ocsp (or https for TLS)
+     * @param nonceLength Length of the nonce extension in bytes. Per RFC-9654 it must be no longer than 128 bytes.
 	 * @return the client to use
      * @throws Exception
 	 */
-	public static OCSPUnidClient getOCSPUnidClient(String ksfilename, String pwd, String ocspurl, boolean doSignRequst, boolean getfnr) throws Exception {
+	public static OCSPUnidClient getOCSPUnidClient(String ksfilename, String pwd, String ocspurl, int nonceLength, boolean doSignRequst, boolean getfnr) throws Exception {
 	    if ( doSignRequst && ksfilename==null ) {
             throw new Exception("You got to give the path name for a keystore to use when using signing.");
 	    }
@@ -168,30 +167,38 @@ public class OCSPUnidClient {
                 throw new IOException("Can not find a certificate entry in PKCS12 keystore for alias "+alias);
             }
             final PrivateKey privateKey = doSignRequst ? (PrivateKey)ks.getKey(alias, null) : null;
-            return new OCSPUnidClient(ks, pwd, ocspurl, certs, privateKey, getfnr);
+            return new OCSPUnidClient(ks, pwd, ocspurl, certs, privateKey, nonceLength, getfnr);
 		} else {
-            return new OCSPUnidClient(null, null, ocspurl, null, null, getfnr);
+            return new OCSPUnidClient(null, null, ocspurl, null, null, nonceLength, getfnr);
 		}
 	}
 	/**
-	 * @param cert X509Certificate to query, the DN should contain serialNumber which is Unid to be looked up
-	 * @param cacert CA certificate that issued the certificate to be queried
-     * @param useGet if true GET will be used instead of POST as HTTP method
-	 * @return OCSPUnidResponse conatining the response and the fnr, can contain and an error code and the fnr can be null, never returns null.
+	 * @param certificates  X509Certificates to query, the DN should contain serialNumber which is
+     *                      Unid to be looked up
+	 * @param cacert        CA certificate that issued the certificate to be queried
+     * @param useGet        if true, GET will be used instead of POST as the HTTP method
+	 * @return              OCSPUnidResponse containing the response and the fnr, can contain and an error code,
+     *                      and the fnr can be null, never returns null.
 	 * @throws OCSPException
 	 * @throws IOException
 	 * @throws GeneralSecurityException
 	 * @throws OperatorCreationException 
 	 * @throws IllegalArgumentException 
 	 */
-	public OCSPUnidResponse lookup(Certificate cert, X509Certificate cacert, boolean useGet) throws OCSPException, IOException, GeneralSecurityException, IllegalArgumentException, OperatorCreationException {
-        return lookup( CertTools.getSerialNumber(cert), cacert, useGet);
+	public OCSPUnidResponse lookupWithCertificates(List<X509Certificate> certificates, X509Certificate cacert, boolean useGet) throws OCSPException, IOException, GeneralSecurityException, IllegalArgumentException, OperatorCreationException {
+        List<BigInteger> certificateSerialNumbers = certificates.stream()
+                                                                .map(CertTools::getSerialNumber)
+                                                                .toList();
+
+        return lookupWithSerialNumbers(certificateSerialNumbers, cacert, useGet);
     }
+
     /**
-     * @param serialNr serial number of the certificate to verify
-     * @param cacert issuer of the certificate to verify
-     * @param useGet if true GET will be used instead of POST as HTTP method
-     * @return response can contain and an error code but the fnr is allways null, never returns null.
+     * @param serialNumbers     serial numbers of the certificates to verify
+     * @param cacert            issuer of the certificate to verify
+     * @param useGet            if true, GET will be used instead of POST as the HTTP method
+     * @return                  response can contain and an error code, but the fnr is always null,
+     *                          never returns null.
      * @throws OCSPException 
      * @throws IOException
      * @throws OperatorCreationException if Signer couldn't be created
@@ -201,7 +208,7 @@ public class OCSPUnidClient {
      * @throws KeyManagementException 
      * @throws UnrecoverableKeyException 
      */
-    public OCSPUnidResponse lookup(BigInteger serialNr, X509Certificate cacert, boolean useGet) throws OCSPException, IOException,
+    public OCSPUnidResponse lookupWithSerialNumbers(List<BigInteger> serialNumbers, X509Certificate cacert, boolean useGet) throws OCSPException, IOException,
              OperatorCreationException, UnrecoverableKeyException, KeyManagementException, CertificateException, NoSuchAlgorithmException, KeyStoreException {
         if (this.httpReqPath == null) {
             // If we didn't pass a url to the constructor and the cert does not have the URL, we will fail...
@@ -210,15 +217,20 @@ public class OCSPUnidClient {
             return ret;
         }
         final OCSPReqBuilder gen = new OCSPReqBuilder();
-        final CertificateID certId = new JcaCertificateID(SHA1DigestCalculator.buildSha1Instance(), (X509Certificate)cacert, serialNr);
-        gen.addRequest(certId);
+
+        for (BigInteger serialNumber : serialNumbers) {
+            final CertificateID certId = new JcaCertificateID(SHA1DigestCalculator.buildSha1Instance(), cacert, serialNumber);
+            gen.addRequest(certId);
+        }
+
         if (!useGet) {
             // Add a nonce to the request
             gen.setRequestExtensions(this.extensions);        	
         }
+
         final OCSPReq req;
         if (this.signKey != null) {
-            final X509Certificate localCertChain[] = this.certChain != null ? this.certChain : new X509Certificate[] { (X509Certificate) cacert };
+            final X509Certificate localCertChain[] = this.certChain != null ? this.certChain : new X509Certificate[] { cacert };
             final JcaX509CertificateHolder[] certificateHolderChain = CertTools.convertToX509CertificateHolder(localCertChain);
             gen.setRequestorName(certificateHolderChain[0].getSubject());
             req = gen.build(new BufferingContentSigner(new JcaContentSignerBuilder("SHA1withRSA").setProvider(BouncyCastleProvider.PROVIDER_NAME)
@@ -229,7 +241,7 @@ public class OCSPUnidClient {
         // write request if directory exists.
         File  ocspReqDir = new File(requestDirectory);
         if ( ocspReqDir.isDirectory() ) {
-            OutputStream os = new FileOutputStream(new File( ocspReqDir, serialNr.toString()));
+            OutputStream os = new FileOutputStream(new File( ocspReqDir, serialNumbers.get(0).toString()));
             os.write(req.getEncoded());
             os.close();
         }
@@ -303,11 +315,11 @@ public class OCSPUnidClient {
         // Compare nonces to see if the server sent the same nonce as we sent
         Extension nonceext = brep.getExtension(OCSPObjectIdentifiers.id_pkix_ocsp_nonce);
     	if (nonceext != null) {
-            final byte[] noncerep = nonceext.getExtnValue().getEncoded();
+            final byte[] noncerep = nonceext.getExtnValue().getOctets();
         	ASN1InputStream ain = new ASN1InputStream(noncerep);
         	ASN1OctetString oct = ASN1OctetString.getInstance(ain.readObject());
         	ain.close();
-        	boolean eq = ArrayUtils.isEquals(this.nonce, oct.getOctets());    		
+        	boolean eq = Objects.deepEquals(this.nonce, oct.getOctets());    		
             if (!eq) {
             	ret.setErrorCode(OCSPUnidResponse.ERROR_INVALID_NONCE);
             	return ret;
@@ -400,10 +412,14 @@ public class OCSPUnidClient {
         if (fnrrep == null) {
             return null;            
         }
-        ASN1InputStream aIn = new ASN1InputStream(new ByteArrayInputStream(fnrrep.getExtnValue().getEncoded()));
-        final ASN1OctetString octs = ASN1OctetString.getInstance(aIn.readObject());
-        aIn = new ASN1InputStream(new ByteArrayInputStream(octs.getOctets()));
-        final FnrFromUnidExtension fnrobj = FnrFromUnidExtension.getInstance(aIn.readObject());
+        final ASN1OctetString octs;
+        try(ASN1InputStream aIn = new ASN1InputStream(new ByteArrayInputStream(fnrrep.getExtnValue().getEncoded()))) {
+            octs = ASN1OctetString.getInstance(aIn.readObject());
+        }
+        final FnrFromUnidExtension fnrobj;
+        try(ASN1InputStream aIn = new ASN1InputStream(new ByteArrayInputStream(octs.getOctets()))) {
+            fnrobj = FnrFromUnidExtension.getInstance(aIn.readObject());
+        }
         return fnrobj.getFnr();
     }
 
@@ -466,6 +482,7 @@ public class OCSPUnidClient {
     }
 
     class SimpleVerifier implements HostnameVerifier {
+        @Override
         public boolean verify(String hostname, SSLSession session) {
             return true;
         }

@@ -17,7 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 
-import javax.faces.model.SelectItem;
+import jakarta.faces.model.SelectItem;
 
 import org.ejbca.core.model.services.intervals.PeriodicalInterval;
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
@@ -37,11 +37,13 @@ public class PeriodicalIntervalType extends IntervalType {
 	public static final String DEFAULT_UNIT = PeriodicalInterval.UNIT_MINUTES;
 	public static final String DEFAULT_VALUE = "5";
 	
+	private static final String PERIODICALINTERVAL_SUB_PAGE = "periodicalinterval.xhtml";
+	
     private String unit;
     private String value;
 	
 	public PeriodicalIntervalType() {
-		super(ServiceTypeUtil.PERIODICALINTERVAL_SUB_PAGE, NAME, true);
+		super(PERIODICALINTERVAL_SUB_PAGE, NAME, true);
 		this.unit = DEFAULT_UNIT;
 		this.value = DEFAULT_VALUE;
 	}

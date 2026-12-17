@@ -16,22 +16,23 @@ import java.math.BigInteger;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.util.Date;
+import java.util.Locale;
 
-import javax.persistence.EntityManager;
-import javax.persistence.Transient;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.Transient;
 
-import org.apache.commons.lang.ClassUtils;
+import org.apache.commons.lang3.ClassUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.dbprotection.ProtectedData;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
 
 /**
- * Used as base class for NoConflictCertificateData and CertificateData to group the common logic for those entites
- *
- * @version $Id: ProtectedCertificateData.java 28264 2018-04-09 15:56:54Z tarmo $
+ * Used as base class for NoConflictCertificateData and CertificateData to group the common logic for those entities
  */
 public abstract class BaseCertificateData extends ProtectedData {
 
@@ -108,6 +109,10 @@ public abstract class BaseCertificateData extends ProtectedData {
     /** @returns the number of milliseconds since 1970-01-01 00:00:00 GMT until the certificate expires. */
     public abstract long getExpireDate();
     
+    /** @returns invalidity date, the number of milliseconds since 1970-01-01 00:00:00 GMT until the certificate was considered invalid. */
+     
+    public abstract Long getInvalidityDate();
+    
     /**
      * Set to revocation reason if status == CERT_REVOKED
      *
@@ -170,7 +175,7 @@ public abstract class BaseCertificateData extends ProtectedData {
     public abstract int getRowVersion();
     
     /**
-     * @return certificateRequest the certificate request used to issue this certificate, or null, as Base64 encoded string, with line breaks, like org.cesecore.util.Base64.encode(csr.getEncoded()), StandardCharsets.UTF_8)
+     * @return certificateRequest the certificate request used to issue this certificate, or null, as Base64 encoded string, with line breaks, like com.keyfactor.util.Base64.encode(csr.getEncoded()), StandardCharsets.UTF_8)
      */
     public abstract String getCertificateRequest();
     
@@ -199,6 +204,13 @@ public abstract class BaseCertificateData extends ProtectedData {
      * @param expireDate expire date
      */
     public abstract void setExpireDate(long expireDate);
+    
+    /**
+     * Set to date from when revoked certificate should be counted as invalid. Format == Date.getTime()
+     *
+     * @param invalidityDate revocation date
+     */
+    public abstract void setInvalidityDate(Long invalidityDate);
     
     /**
      * Set to date when revocation occurred if status == CERT_REVOKED. Format == Date.getTime()
@@ -292,7 +304,7 @@ public abstract class BaseCertificateData extends ProtectedData {
     public abstract void setCaFingerprint(String cafp);
     
     /**
-     * @param certificateRequest the certificate request used to issue this certificate, or null, as Base64 encoded string, with line breaks, like org.cesecore.util.Base64.encode(csr.getEncoded()), StandardCharsets.UTF_8)
+     * @param certificateRequest the certificate request used to issue this certificate, or null, as Base64 encoded string, with line breaks, like com.keyfactor.util.Base64.encode(csr.getEncoded()), StandardCharsets.UTF_8)
      */
     public abstract void setCertificateRequest(String certificateRequest);
     
@@ -308,7 +320,7 @@ public abstract class BaseCertificateData extends ProtectedData {
             setExpireDate(expireDate.getTime());
         }
     }
-    
+
     /**
      * date the certificate was revoked
      *
@@ -322,6 +334,19 @@ public abstract class BaseCertificateData extends ProtectedData {
         }
     }
 
+    /**
+     * date from when the certificate was considered invalid
+     *
+     * @param invalidityDate invalidity date
+     */
+    public void setInvalidityDate(Date invalidityDate) {
+        if (invalidityDate == null) {
+            setInvalidityDate(-1L);
+        } else {
+            setInvalidityDate(invalidityDate.getTime());
+        }       
+    }
+    
     /**
      * return the current class name
      *  
@@ -349,7 +374,7 @@ public abstract class BaseCertificateData extends ProtectedData {
                     " found with fingerprint " + 
                     getFingerprint() + 
                     " for '" + 
-                    getSubjectDN() + 
+                    LogRedactionUtils.getSubjectDnLogSafe(getSubjectDN()) +
                     "' issued by '" +  
                     getIssuerDN() + 
                     "'.";
@@ -418,7 +443,7 @@ public abstract class BaseCertificateData extends ProtectedData {
     @Transient
     public String getSerialNumberHex() throws NumberFormatException {
         try {
-            return new BigInteger(getSerialNumber(), 10).toString(16).toUpperCase();
+            return new BigInteger(getSerialNumber(), 10).toString(16).toUpperCase(Locale.ROOT);
         } catch (NumberFormatException e) {
             return getSerialNumber();
         }
@@ -439,6 +464,11 @@ public abstract class BaseCertificateData extends ProtectedData {
     public String getSubjectDnNeverNull() {
         final String subjectDn = getSubjectDN();
         return subjectDn == null ? "" : subjectDn;
+    }
+    
+    @Transient
+    public String getLogSafeSubjectDn() {
+        return LogRedactionUtils.getSubjectDnLogSafe(getSubjectDnNeverNull(), getEndEntityProfileIdOrZero());
     }
     
     /**

@@ -14,12 +14,13 @@ package org.ejbca.core.ejb.authentication.web;
 
 import java.security.cert.X509Certificate;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.cesecore.authentication.oauth.OAuthGrantResponseInfo;
 import org.cesecore.authentication.oauth.TokenExpiredException;
 import org.cesecore.authentication.tokens.AuthenticationProvider;
 import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.authentication.tokens.X509CertificateAuthenticationToken;
 import org.cesecore.config.OAuthConfiguration;
 
 /**
@@ -31,14 +32,15 @@ import org.cesecore.config.OAuthConfiguration;
 public interface WebAuthenticationProviderSessionLocal extends AuthenticationProvider {
 
     /** @return an X509CertificateAuthenticationToken based on the provided client TLS certificate. */
-    AuthenticationToken authenticateUsingClientCertificate(X509Certificate x509Certificate);
+    X509CertificateAuthenticationToken authenticateUsingClientCertificate(X509Certificate x509Certificate);
 
     /** @return a PublicAccessAuthenticationToken based on the provided info. */
     AuthenticationToken authenticateUsingNothing(String principal, boolean confidentialTransport);
 
     /** @return an OAuth2AuthenticationToken based on the given encoded token.  Returns null if token not valid. */
-    AuthenticationToken authenticateUsingOAuthBearerToken(OAuthConfiguration oauthConfiguration, String encodedOauthBearerToken) throws TokenExpiredException;
+    AuthenticationToken authenticateUsingOAuthBearerToken(OAuthConfiguration oauthConfiguration, String encodedOauthBearerToken, String oauthIdToken) throws TokenExpiredException;
 
-    /** @return new OAuthGrantResponseInfo from oauth provider based on the given refresh token */
-    OAuthGrantResponseInfo refreshOAuthBearerToken(OAuthConfiguration oauthConfiguration, String encodedOauthBearerToken, String refreshToken) throws TokenExpiredException;
+
+    /** @return new OAuthGrantResponseInfo from oauth provider based on the given refresh token, using the provided request URL if allowed */
+    OAuthGrantResponseInfo refreshOAuthBearerToken(OAuthConfiguration oauthConfiguration, String encodedOauthBearerToken, String oauthIdToken, String refreshToken, String requestUrl) throws TokenExpiredException;
 }

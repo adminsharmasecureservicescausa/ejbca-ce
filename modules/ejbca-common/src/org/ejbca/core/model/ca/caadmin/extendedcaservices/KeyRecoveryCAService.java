@@ -15,11 +15,16 @@ package org.ejbca.core.model.ca.caadmin.extendedcaservices;
 
 import java.io.Serializable;
 import java.security.KeyPair;
+import java.security.PrivateKey;
+import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Optional;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
+import org.cesecore.certificates.KeyEncryptionPaddingAlgorithm;
 import org.cesecore.certificates.ca.CA;
 import org.cesecore.certificates.ca.catoken.CATokenConstants;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAService;
@@ -30,17 +35,19 @@ import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceRequestExc
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceResponse;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceTypes;
 import org.cesecore.certificates.ca.extendedservices.IllegalExtendedCAServiceRequestException;
+import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CryptoProviderTools;
+import org.cesecore.certificates.certificate.request.MsKeyArchivalRequestMessage;
 import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.util.crypto.CryptoTools;
 
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
 /** Handles and maintains the CA-part of the Key Recovery functionality
- * 
- * @version $Id$
  */
 public class KeyRecoveryCAService extends ExtendedCAService implements Serializable {
 
@@ -62,7 +69,7 @@ public class KeyRecoveryCAService extends ExtendedCAService implements Serializa
 		data = new LinkedHashMap<Object, Object>();
 		data.put(ExtendedCAServiceInfo.IMPLEMENTATIONCLASS, this.getClass().getName());
 		data.put(EXTENDEDCASERVICETYPE, Integer.valueOf(ExtendedCAServiceTypes.TYPE_KEYRECOVERYEXTENDEDSERVICE));
-		data.put(VERSION, new Float(LATEST_VERSION));
+		data.put(VERSION, Float.valueOf(LATEST_VERSION));
 		setStatus(serviceinfo.getStatus());
 	}
 
@@ -113,6 +120,9 @@ public class KeyRecoveryCAService extends ExtendedCAService implements Serializa
                 if (log.isDebugEnabled()) {
                     log.debug("Encrypting using alias '"+keyAlias+"' from crypto token "+cryptoToken.getId());
                 }
+                if (keyAlias==null) {
+                    throw new IllegalExtendedCAServiceRequestException("No keyEncryptionKey is selected for CA " + getCa().getName(), true);
+                }
 	            // Creating the KeyId may just throw an exception, we will log this but store the cert and ignore the error
 	            String keyId = null;
 	            try {
@@ -120,58 +130,82 @@ public class KeyRecoveryCAService extends ExtendedCAService implements Serializa
 	            } catch (Exception e) { // NOPMD: we catch wide here because we do not want this to cause a transaction failure
 	                log.warn("Error creating subjectKeyId for key recovery, cryptoToken: " + cryptoToken.getId() + ", keyAlias: " + keyAlias, e);
 	            }
+				final KeyEncryptionPaddingAlgorithm keyEncryptionPaddingAlgorithm =
+						Optional.ofNullable(getCa().getKeyEncryptionPaddingAlgorithm())
+								.orElse(KeyEncryptionPaddingAlgorithm.PKCS_1_5);
 				returnval = new KeyRecoveryCAServiceResponse(KeyRecoveryCAServiceResponse.TYPE_ENCRYPTKEYSRESPONSE, 
-						CryptoTools.encryptKeys(cryptoToken, keyAlias, serviceReq.getKeyPair()), cryptoToken.getId(), keyAlias, keyId);
+                        CryptoTools.encryptKeys((X509Certificate) getCa().getCACertificate(), cryptoToken, keyAlias, serviceReq.getKeyPair(), keyEncryptionPaddingAlgorithm),
+                        cryptoToken.getId(), keyAlias, keyId);
+			} catch (IllegalExtendedCAServiceRequestException e) {
+			    throw e;
+		    } catch(Exception e) {
+				throw new IllegalExtendedCAServiceRequestException(e);
+			}
+		} else if (serviceReq.getCommand() == KeyRecoveryCAServiceRequest.COMMAND_DECRYPTKEYS) {
+			try {
+				String keyAlias = serviceReq.getKeyAlias();
+				final String defaultAlias = getCa().getCAToken().getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT);
+				if (StringUtils.isEmpty(keyAlias)) {
+					// If we haven't stored any key alias, in the entry, use the default one
+					keyAlias = defaultAlias;
+				}
+				KeyPair keys = null;
+				try {
+					if (log.isDebugEnabled()) {
+						log.debug("Trying to decrypt using alias '"+keyAlias+"' from crypto token " +cryptoToken.getId());
+					}
+					keys = CryptoTools.decryptKeys(cryptoToken.getEncProviderName(), (X509Certificate) getCa().getCACertificate(),
+							cryptoToken.getPrivateKey(keyAlias), serviceReq.getKeyData());
+				} catch (Exception e) { // NOPMD: we have to catch wide here, using the wrong key to decrypt can result in several different errors
+					if (log.isDebugEnabled()) {
+						log.debug("Decryption with alias '"+keyAlias+"' failed, trying defaultAlias: ", e);
+					}
+					// Did we use the wrong key alias? Try with the default one, if we din't do that already
+					if (!Strings.CS.equals(keyAlias, defaultAlias)) {
+						if (log.isDebugEnabled()) {
+							log.debug("Trying to decrypt using default alias '"+defaultAlias+"' from crypto token "+cryptoToken.getId());
+						}
+						keys = CryptoTools.decryptKeys(cryptoToken.getEncProviderName(), (X509Certificate) getCa().getCACertificate(),
+								cryptoToken.getPrivateKey(defaultAlias), serviceReq.getKeyData());
+					} else {
+						// Just re-throw if we have nothing to test here
+						throw e;
+					}
+				}
+				// Creating the KeyId in String format may just throw an exception, we will log this but store the cert and ignore the error
+				String keyId = null;
+				try {
+					keyId = new String(Base64.encode(KeyTools.createSubjectKeyId(cryptoToken.getPublicKey(keyAlias)).getKeyIdentifier(), false));
+				} catch (Exception e) {
+					log.warn("Error creating subjectKeyId for key recovery, cryptoToken: " + cryptoToken.getId() + ", keyAlias: " + keyAlias, e);
+				}
+				returnval = new KeyRecoveryCAServiceResponse(KeyRecoveryCAServiceResponse.TYPE_DECRYPTKEYSRESPONSE, 
+						keys, cryptoToken.getId(), keyAlias, keyId);
+			} catch(RuntimeException e) {
+				throw e; // Rethrow RuntimeExceptions, they always cause rollback
 			} catch(Exception e) {
 				throw new IllegalExtendedCAServiceRequestException(e);
 			}
-		} else {
-			if (serviceReq.getCommand() == KeyRecoveryCAServiceRequest.COMMAND_DECRYPTKEYS) {
-				try {
-				    String keyAlias = serviceReq.getKeyAlias();
-				    final String defaultAlias = getCa().getCAToken().getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT);
-				    if (StringUtils.isEmpty(keyAlias)) {
-				        // If we haven't stored any key alias, in the entry, use the default one
-                        keyAlias = defaultAlias;				        
-				    }
-				    KeyPair keys = null;
-				    try {
-				        if (log.isDebugEnabled()) {
-				            log.debug("Trying to decrypt using alias '"+keyAlias+"' from crypto token "+cryptoToken.getId());
-				        }
-				        keys = CryptoTools.decryptKeys(cryptoToken, keyAlias, serviceReq.getKeyData());
-				    } catch (Exception e) { // NOPMD: we have to catch wide here, using the wrong key to decrypt can result in several different errors
-				        if (log.isDebugEnabled()) {
-				            log.debug("Decryption with alias '"+keyAlias+"' failed, trying defaultAlias: ", e);
-				        }
-				        // Did we use the wrong key alias? Try with the default one, if we din't do that already
-				        if (!StringUtils.equals(keyAlias, defaultAlias)) {
-	                        if (log.isDebugEnabled()) {
-	                            log.debug("Trying to decrypt using default alias '"+defaultAlias+"' from crypto token "+cryptoToken.getId());
-	                        }
-	                        keys = CryptoTools.decryptKeys(cryptoToken, defaultAlias, serviceReq.getKeyData());
-				        } else {
-				            // Just re-throw if we have nothing to test here
-				            throw e;
-				        }
-				    }
-	                // Creating the KeyId in String format may just throw an exception, we will log this but store the cert and ignore the error
-	                String keyId = null;
-	                try {
-	                    keyId = new String(Base64.encode(KeyTools.createSubjectKeyId(cryptoToken.getPublicKey(keyAlias)).getKeyIdentifier(), false));
-	                } catch (Exception e) {
-	                    log.warn("Error creating subjectKeyId for key recovery, cryptoToken: " + cryptoToken.getId() + ", keyAlias: " + keyAlias, e);
-	                }
-					returnval = new KeyRecoveryCAServiceResponse(KeyRecoveryCAServiceResponse.TYPE_DECRYPTKEYSRESPONSE, 
-							keys, cryptoToken.getId(), keyAlias, keyId);
-                } catch(RuntimeException e) {
-                    throw e; // Rethrow RuntimeExceptions, they always cause rollback
-				} catch(Exception e) {
-					throw new IllegalExtendedCAServiceRequestException(e);
+		} else if (serviceReq.getCommand() == KeyRecoveryCAServiceRequest.COMMAND_DECRYPT_MS_KEY_ARCHIVAL_PRIVKEY) {
+			String keyAlias = serviceReq.getKeyAlias();
+			try {
+				final String defaultAlias = getCa().getCAToken().getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT);
+				if (StringUtils.isEmpty(keyAlias)) {
+					// If we haven't stored any key alias, in the entry, use the default one
+					keyAlias = defaultAlias;
 				}
-			} else {
-				throw new IllegalExtendedCAServiceRequestException("Illegal command: "+serviceReq.getCommand()); 
+				final PrivateKey decryptionKey = cryptoToken.getPrivateKey(keyAlias);
+				final MsKeyArchivalRequestMessage msKeyArchivalRequestMessage = serviceReq.getMsKeyArchivalRequestMessage();
+				// Here we need to pass the corresponding encryption provider name instead of simply BC, cause the private key might be from real hardware HSM. See ECA-13119 for more info 
+				msKeyArchivalRequestMessage.decryptPrivateKey(cryptoToken.getEncProviderName(), decryptionKey);
+				returnval = new KeyRecoveryCAServiceResponse(KeyRecoveryCAServiceResponse.TYPE_DECRYPTKEYSRESPONSE,
+						msKeyArchivalRequestMessage.getKeyPairToArchive(), cryptoToken.getId(), keyAlias, null);
+			} catch (CryptoTokenOfflineException | CertificateCreateException e) {
+				throw new IllegalExtendedCAServiceRequestException(e);
 			}
+		}
+		else {
+			throw new IllegalExtendedCAServiceRequestException("Illegal command: "+serviceReq.getCommand());
 		}
         if (log.isTraceEnabled()) {
             log.trace("<extendedService");
@@ -187,9 +221,9 @@ public class KeyRecoveryCAService extends ExtendedCAService implements Serializa
 	@Override
 	public void upgrade() {
 		if (Float.compare(LATEST_VERSION, getVersion()) != 0) {
-			String msg = intres.getLocalizedMessage("caservice.upgrade", new Float(getVersion()));
+			String msg = intres.getLocalizedMessage("caservice.upgrade", Float.valueOf(getVersion()));
 			log.info(msg);
-			data.put(VERSION, new Float(LATEST_VERSION));
+			data.put(VERSION, Float.valueOf(LATEST_VERSION));
 		}  		
 	}
 

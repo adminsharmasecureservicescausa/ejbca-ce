@@ -17,6 +17,7 @@ import static org.easymock.EasyMock.expect;
 import static org.easymock.EasyMock.replay;
 import static org.easymock.EasyMock.verify;
 import static org.ejbca.ui.web.rest.api.Assert.EjbcaAssert.assertJsonContentType;
+import static org.ejbca.ui.web.rest.api.Assert.EjbcaAssert.assertNotNullJsonObject;
 import static org.ejbca.ui.web.rest.api.Assert.EjbcaAssert.assertProperJsonExceptionErrorResponse;
 import static org.ejbca.ui.web.rest.api.Assert.EjbcaAssert.assertProperJsonExceptionInfoResponse;
 import static org.junit.Assert.assertEquals;
@@ -24,13 +25,13 @@ import static org.junit.Assert.assertEquals;
 import java.io.IOException;
 import java.security.cert.CertificateEncodingException;
 
-import javax.ejb.Stateless;
-import javax.ws.rs.GET;
-import javax.ws.rs.Path;
-import javax.ws.rs.WebApplicationException;
-import javax.ws.rs.client.Invocation;
-import javax.ws.rs.core.Response;
-import javax.ws.rs.core.Response.Status;
+import jakarta.ejb.Stateless;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.client.Invocation;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.Response.Status;
 
 import org.cesecore.authentication.AuthenticationFailedException;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -45,10 +46,8 @@ import org.cesecore.certificates.certificate.certextensions.CertificateExtension
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
 import org.cesecore.certificates.certificateprofile.CertificateProfileDoesNotExistException;
 import org.cesecore.certificates.certificatetransparency.CTLogException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.roles.RoleExistsException;
 import org.cesecore.roles.RoleNotFoundException;
-import org.cesecore.util.StreamSizeLimitExceededException;
 import org.easymock.EasyMockRunner;
 import org.easymock.Mock;
 import org.easymock.TestSubject;
@@ -74,10 +73,14 @@ import org.ejbca.core.model.ra.raadmin.UserDoesntFullfillEndEntityProfile;
 import org.ejbca.ui.web.rest.api.InMemoryRestServer;
 import org.ejbca.ui.web.rest.api.exception.RestException;
 import org.ejbca.ui.web.rest.api.resource.BaseRestResource;
+import org.json.simple.JSONObject;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+
+import com.keyfactor.util.StreamSizeLimitExceededException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * A unit test class for ExceptionHandler to test correctness of mapping between Exception and Error/Info response.
@@ -686,7 +689,8 @@ public class ExceptionHandlerUnitTest {
         // given
         final long expectedCode = Status.ACCEPTED.getStatusCode();
         final String expectedMessage = "WaitingForApprovalException error message";
-        expect(dummyMock.throwException(anyInt())).andThrow(new WaitingForApprovalException(expectedMessage, 0));
+        final int expectedRequestId = 123456;
+        expect(dummyMock.throwException(anyInt())).andThrow(new WaitingForApprovalException(expectedMessage, expectedRequestId));
         replay(dummyMock);
         // when
         final Invocation.Builder request = server
@@ -699,6 +703,10 @@ public class ExceptionHandlerUnitTest {
         assertJsonContentType(actualResponse);
         assertEquals(expectedCode, actualStatus);
         assertProperJsonExceptionInfoResponse(expectedCode, expectedMessage, actualJson);
+        // Verify requestId is present in the response
+        final JSONObject jsonObject = assertNotNullJsonObject(actualJson);
+        final Object requestIdObject = jsonObject.get("request_id");
+        assertEquals("Request ID should be present in response", Long.valueOf(expectedRequestId), requestIdObject);
         verify(dummyMock);
     }
 

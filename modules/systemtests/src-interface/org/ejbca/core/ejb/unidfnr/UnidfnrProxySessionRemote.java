@@ -12,7 +12,7 @@
  *************************************************************************/
 package org.ejbca.core.ejb.unidfnr;
 
-import javax.ejb.Remote;
+import jakarta.ejb.Remote;
 
 /**
  * 
@@ -21,7 +21,9 @@ import javax.ejb.Remote;
  */
 @Remote
 public interface UnidfnrProxySessionRemote {
-    
+
+    boolean isUnidFnrAvailable();
+
     void removeUnidFnrDataIfPresent(final String unid);
 
     void storeUnidFnrData(final String unid, final String fnr);

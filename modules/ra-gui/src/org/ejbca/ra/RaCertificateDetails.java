@@ -14,7 +14,11 @@ package org.ejbca.ra;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.Serializable;
 import java.math.BigInteger;
+import java.security.KeyFactory;
+import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
 import java.security.PublicKey;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
@@ -23,24 +27,28 @@ import java.security.cert.X509Certificate;
 import java.security.interfaces.DSAPublicKey;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
+import java.security.spec.InvalidKeySpecException;
+import java.security.spec.X509EncodedKeySpec;
 import java.text.ParseException;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
 
-import javax.faces.component.UIComponent;
-import javax.faces.component.UIInput;
-import javax.faces.context.ExternalContext;
-import javax.faces.context.FacesContext;
-import javax.faces.event.ComponentSystemEvent;
-import javax.faces.model.SelectItem;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
+import org.bouncycastle.asn1.ASN1GeneralizedTime;
 import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.util.ASN1Dump;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+import org.bouncycastle.asn1.x509.AltSignatureAlgorithm;
 import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.PrivateKeyUsagePeriod;
+import org.bouncycastle.asn1.x509.SubjectAltPublicKeyInfo;
+import org.bouncycastle.cert.X509CertificateHolder;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
 import org.bouncycastle.util.encoders.Base64;
 import org.bouncycastle.util.encoders.Hex;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -48,42 +56,80 @@ import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.certificate.CertificateData;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
+import org.cesecore.certificates.certificate.ssh.SshCertificate;
+import org.cesecore.certificates.certificate.ssh.SshEndEntityProfileFields;
 import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
+import org.cesecore.certificates.certificateprofile.CertificateProfileDoesNotExistException;
 import org.cesecore.certificates.certificatetransparency.CertificateTransparency;
 import org.cesecore.certificates.certificatetransparency.CertificateTransparencyFactory;
 import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.certificates.endentity.EndEntityConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
 import org.cesecore.certificates.util.cert.QCStatementExtension;
 import org.cesecore.certificates.util.cert.SubjectDirAttrExtension;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+import org.cesecore.util.SshCertificateUtils;
 import org.cesecore.util.ValidityDate;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
+import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
+import org.ejbca.core.model.ra.AlreadyRevokedException;
+import org.ejbca.core.model.ra.RevokeBackDateNotAllowedForProfileException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
 import org.ejbca.cvc.AuthorizationField;
 import org.ejbca.cvc.CVCertificateBody;
 import org.ejbca.cvc.CardVerifiableCertificate;
+import org.ejbca.ui.web.CertificateView;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+
+import jakarta.faces.component.UIComponent;
+import jakarta.faces.component.UIInput;
+import jakarta.faces.context.ExternalContext;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.event.ComponentSystemEvent;
+import jakarta.faces.model.SelectItem;
 
 /**
  * UI representation of a certificate from the back end.
- *
- * @version $Id$
  */
-public class RaCertificateDetails {
+public class RaCertificateDetails implements Serializable {
 
-    public interface Callbacks {
+    private static final long serialVersionUID = -909308593706119329L;
+
+    public interface Callbacks extends Serializable {
         RaLocaleBean getRaLocaleBean();
+
         boolean changeStatus(RaCertificateDetails raCertificateDetails, int newStatus, int newRevocationReason) throws ApprovalException, WaitingForApprovalException;
+
+        /**
+         * Tries to update the revocation reason (and optionally backdate it).
+         *
+         * @param newRevocationReason The revocation reason to update to
+         * @param newDate             New revocation date (can be null if backdate is not desired)
+         * @param issuerDn            Distinguished name of certificate issuer
+         * @throws RevokeBackDateNotAllowedForProfileException Backdating fails if not allowed in certificate profile
+         * @throws CertificateProfileDoesNotExistException
+         * @throws IllegalArgumentException
+         */
+        void changeRevocationReason(final RaCertificateDetails raCertificateDetails, final int newRevocationReason, final Date newDate,
+                                    final String issuerDn) throws NoSuchEndEntityException, ApprovalException, RevokeBackDateNotAllowedForProfileException,
+                AlreadyRevokedException, CADoesntExistsException, AuthorizationDeniedException, WaitingForApprovalException, CertificateProfileDoesNotExistException;
+
         boolean recoverKey(RaCertificateDetails raCertificateDetails) throws ApprovalException, CADoesntExistsException, AuthorizationDeniedException,
-                                                                                WaitingForApprovalException, NoSuchEndEntityException, EndEntityProfileValidationException;
+                WaitingForApprovalException, NoSuchEndEntityException, EndEntityProfileValidationException;
+
         boolean keyRecoveryPossible(RaCertificateDetails raCertificateDetails);
+
         UIComponent getConfirmPasswordComponent();
     }
 
     private static final Logger log = Logger.getLogger(RaCertificateDetails.class);
+    private static final InternalEjbcaResources intres = InternalEjbcaResources.getInstance();
+
     public static String PARAM_REQUESTID = "requestId";
 
     private final Callbacks callbacks;
@@ -96,6 +142,8 @@ public class RaCertificateDetails {
     private String typeVersion = "";
     private String serialnumber;
     private String serialnumberRaw;
+    private String publicKeyFull;
+    private String altPublicKeyFull;
     private String subjectDn;
     private String subjectAn = "";
     private String subjectDa = "";
@@ -112,12 +160,16 @@ public class RaCertificateDetails {
     private int revocationReason;
     private String updated;
     private String revocationDate = "";
+    private String invalidityDate = "";
     private String publicKeyAlgorithm = "";
+    private String publicAlternativeKeyAlgorithm = "";
     private String publicKeySpecification = "";
+    private String publicAlternativeKeySpecification = "";
     private String publicKeyParameter = "";
     private String subjectKeyId = "";
     private String accountBindingId = "";
     private String basicConstraints = "";
+    private String privateKeyUsagePeriod = "";
     private String cvcAuthorizationRole = "";
     private String cvcAuthorizationAccessRights = "";
     private final List<String> keyUsages = new ArrayList<>();
@@ -127,11 +179,23 @@ public class RaCertificateDetails {
     private boolean isPreCertificate = false;
     private boolean hasCertificateTransparencyScts = false;
     private String signatureAlgorithm;
+    private String alternativeSignatureAlgorithm;
     private String password;
     private String confirmPassword;
     private int requestId;
+    private String tag;
+
+    private String sshKeyId = "";
+    private String principals = "";
+    private String comment = "";
+    private String sshCertificateType = "";
+    private String sshExtensions = "";
+    private String sshSourceAddress = "";
+    private String sshForceCommand = "";
+    private boolean sshVerifyRequired = false;
 
     private boolean more = false;
+    private boolean showFullPublicKeys = false;
     private boolean renderConfirmRecovery = false;
     private Boolean keyRecoveryPossible;
     private int styleRowCallCounter = 0;
@@ -139,17 +203,27 @@ public class RaCertificateDetails {
     private RaCertificateDetails next = null;
     private RaCertificateDetails previous = null;
 
-
     private int newRevocationReason = RevokedCertInfo.REVOCATION_REASON_UNSPECIFIED;
+    private String updatedRevocationDate = null;
+    private boolean caAllowsChangeOfRevocationReason = false;
+    private boolean cpAllowsRevocationBackdate = false;
+    private boolean caAllowsInvalidityDate = false;
 
     public RaCertificateDetails(final CertificateDataWrapper cdw, final Callbacks callbacks,
-            final Map<Integer, String> cpIdToNameMap, final Map<Integer, String> eepIdToNameMap, final Map<String,String> caSubjectToNameMap) {
+                                final Map<Integer, String> cpIdToNameMap, final Map<Integer, String> eepIdToNameMap, final Map<String, String> caSubjectToNameMap,
+                                final Map<String, Boolean> caNameToAllowsInvalidityDate,
+                                final Map<String, Boolean> caNameToAllowsChangeOfRevocationReason,
+                                final Map<String, Boolean> cpNameToAllowsRevocationBackdating) {
         this.callbacks = callbacks;
-        reInitialize(cdw, cpIdToNameMap, eepIdToNameMap, caSubjectToNameMap);
+        reInitialize(cdw, cpIdToNameMap, eepIdToNameMap, caSubjectToNameMap, caNameToAllowsInvalidityDate,
+                caNameToAllowsChangeOfRevocationReason, cpNameToAllowsRevocationBackdating);
     }
 
-    public void reInitialize(final CertificateDataWrapper cdw,
-            final Map<Integer, String> cpIdToNameMap, final Map<Integer, String> eepIdToNameMap, final Map<String,String> caSubjectToNameMap) {
+    public void reInitialize(final CertificateDataWrapper cdw, final Map<Integer, String> cpIdToNameMap,
+                             final Map<Integer, String> eepIdToNameMap, final Map<String, String> caSubjectToNameMap,
+                             final Map<String, Boolean> caNameToAllowsInvalidityDate,
+                             final Map<String, Boolean> caNameToAllowsChangeOfRevocationReason,
+                             final Map<String, Boolean> cpNameToAllowsRevocationBackdating) {
         this.cdw = cdw;
         final CertificateData certificateData = cdw.getCertificateData();
         this.cpId = certificateData.getCertificateProfileId();
@@ -160,7 +234,7 @@ public class RaCertificateDetails {
         }
         this.eepId = certificateData.getEndEntityProfileIdOrZero();
         if (eepIdToNameMap != null) {
-            this.eepName = eepIdToNameMap.get(Integer.valueOf(eepId));
+            this.eepName = eepIdToNameMap.get(eepId);
         } else {
             this.eepName = null;
         }
@@ -169,6 +243,18 @@ public class RaCertificateDetails {
             this.caName = getCaNameFromIssuerDn(caSubjectToNameMap, issuerDn);
         } else {
             this.caName = null;
+        }
+        if (caNameToAllowsChangeOfRevocationReason != null && this.caName != null &&
+                caNameToAllowsChangeOfRevocationReason.containsKey(this.caName)) {
+            this.caAllowsChangeOfRevocationReason = caNameToAllowsChangeOfRevocationReason.get(this.caName);
+        }
+        if (cpNameToAllowsRevocationBackdating != null && this.cpName != null &&
+                cpNameToAllowsRevocationBackdating.containsKey(this.cpName)) {
+            this.cpAllowsRevocationBackdate = cpNameToAllowsRevocationBackdating.get(this.cpName);
+        }
+        if (caNameToAllowsInvalidityDate != null && this.caName != null &&
+                caNameToAllowsInvalidityDate.containsKey(this.caName)) {
+            this.caAllowsInvalidityDate = caNameToAllowsInvalidityDate.get(this.caName);
         }
         this.status = certificateData.getStatus();
         this.revocationReason = certificateData.getRevocationReason();
@@ -181,11 +267,13 @@ public class RaCertificateDetails {
                 log.debug("Failed to format serial number as hex. Probably a CVC certificate. Message: " + e.getMessage());
             }
         }
-        this.username = certificateData.getUsername()==null ? "" : certificateData.getUsername();
+
+        this.username = certificateData.getUsername() == null ? "" : certificateData.getUsername();
         this.subjectDn = certificateData.getSubjectDnNeverNull();
+        this.tag = certificateData.getTag();
         final Certificate certificate = cdw.getCertificate();
         byte[] certificateEncoded = null;
-        if (certificate!=null) {
+        if (certificate != null) {
             try {
                 certificateEncoded = certificate.getEncoded();
             } catch (CertificateEncodingException e) {
@@ -194,28 +282,92 @@ public class RaCertificateDetails {
                 }
             }
         }
-        if (certificate!=null || certificateEncoded!=null) {
+        //Hide username if this is a pre-cert
+        if (certificate instanceof X509Certificate) {
+            X509Certificate x509Certificate = (X509Certificate) certificate;
+            if (x509Certificate.getExtensionValue(CertTools.PRECERT_POISON_EXTENSION_OID) != null) {
+                this.username = "";
+            } else {
+                this.username = certificateData.getUsername() == null ? "" : certificateData.getUsername();
+            }
+        } else {
+            this.username = certificateData.getUsername() == null ? "" : certificateData.getUsername();
+        }
+
+        if (certificateData.getType() == CertificateConstants.CERTTYPE_SSH) {
+            this.sshKeyId = SshCertificateUtils.getKeyId(certificateData.getSubjectDnNeverNull());
+            String[] principalsAndComment = SshCertificateUtils.parsePrincipalsAndComment(certificateData.getSubjectAltNameNeverNull());
+            if (cdw.getCertificate()!=null) {
+                String allPrincipals = ((SshCertificate) cdw.getCertificate()).getPrincipals().toString();
+                this.principals =  allPrincipals.substring(1, allPrincipals.length()-1);
+            } else {
+                this.principals = principalsAndComment[0];
+            }
+            this.comment = principalsAndComment[1];
+            this.type = SshCertificate.CERTIFICATE_TYPE;
+        }
+        if (certificate != null || certificateEncoded != null) {
             this.type = certificate.getType();
             this.fingerprintSha256 = new String(Hex.encode(CertTools.generateSHA256Fingerprint(certificateEncoded)));
             final PublicKey publicKey = certificate.getPublicKey();
             this.publicKeyAlgorithm = AlgorithmTools.getKeyAlgorithm(publicKey);
-            this.publicKeySpecification = AlgorithmTools.getKeySpecification(publicKey);
-            if (publicKey instanceof RSAPublicKey) {
-                this.publicKeyParameter = ((RSAPublicKey)publicKey).getModulus().toString(16);
-            } else if(certificate.getPublicKey() instanceof DSAPublicKey) {
-                this.publicKeyParameter = ((DSAPublicKey)publicKey).getY().toString(16);
-            } else if(certificate.getPublicKey() instanceof ECPublicKey) {
-                this.publicKeyParameter = ((ECPublicKey)publicKey).getW().getAffineX().toString(16) + " " + ((ECPublicKey)publicKey).getW().getAffineY().toString(16);
+            this.publicKeySpecification = checkForPQCAndGetPublicKeySpec(publicKey, publicKeyAlgorithm);
+            if (certificate instanceof X509Certificate) {
+                X509Certificate x509Certificate = (X509Certificate) certificate;
+                try {
+                    X509CertificateHolder certHolder = new JcaX509CertificateHolder(x509Certificate);
+                    SubjectAltPublicKeyInfo subjectAltPublicKeyInfo = SubjectAltPublicKeyInfo.fromExtensions(certHolder.getExtensions());
+                    if (subjectAltPublicKeyInfo != null) {
+                        final AlgorithmIdentifier keyAlgorithm = subjectAltPublicKeyInfo.getAlgorithm();
+                        final X509EncodedKeySpec x509EncodedKeySpec = new X509EncodedKeySpec(subjectAltPublicKeyInfo.getEncoded());
+                        KeyFactory keyFactory = KeyFactory.getInstance(keyAlgorithm.getAlgorithm().getId(),
+                                CryptoProviderTools.getProviderNameFromAlg(keyAlgorithm.getAlgorithm().getId()));
+                        final PublicKey alternativePublicKey = keyFactory.generatePublic(x509EncodedKeySpec);
+                        this.publicAlternativeKeyAlgorithm = AlgorithmTools.getKeyAlgorithm(alternativePublicKey);
+                        this.publicAlternativeKeySpecification = checkForPQCAndGetPublicKeySpec(alternativePublicKey, publicAlternativeKeyAlgorithm);
+                    }
+                } catch (CertificateEncodingException | IOException | NoSuchAlgorithmException | NoSuchProviderException
+                        | InvalidKeySpecException e) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Failed to parse Alternative Public Key: " + e.getMessage());
+                    }
+                }
             }
-            this.signatureAlgorithm = AlgorithmTools.getCertSignatureAlgorithmNameAsString(certificate);
+            
+            if (publicKey instanceof RSAPublicKey) {
+                this.publicKeyParameter = ((RSAPublicKey) publicKey).getModulus().toString(16);
+            } else if (publicKey instanceof DSAPublicKey) {
+                this.publicKeyParameter = ((DSAPublicKey) publicKey).getY().toString(16);
+            } else if (publicKey instanceof ECPublicKey) {
+                this.publicKeyParameter = ((ECPublicKey) publicKey).getW().getAffineX().toString(16) + " " + ((ECPublicKey) publicKey).getW().getAffineY().toString(16);
+            }
+            
+            CertificateView certView = new CertificateView(cdw);
+            this.publicKeyFull = certView.getPublicKeyHex(false);
+            this.altPublicKeyFull = certView.getPublicAlternativeKeyHex(false);
             this.expireDate = certificateData.getExpireDate();
 
             if (certificate instanceof X509Certificate) {
                 this.created = ValidityDate.formatAsISO8601ServerTZ(CertTools.getNotBefore(certificate).getTime(), TimeZone.getDefault());
-
-                final X509Certificate x509Certificate = (X509Certificate)certificate;
+                this.signatureAlgorithm = CertTools.getCertSignatureAlgorithmNameAsString(certificate);
+                
+                final X509Certificate x509Certificate = (X509Certificate) certificate;
+                
+                X509CertificateHolder certHolder;
+                try {
+                    certHolder = new JcaX509CertificateHolder(x509Certificate);
+                    AltSignatureAlgorithm altSignatureAlgorithm = AltSignatureAlgorithm.fromExtensions(certHolder.getExtensions());
+                    if (altSignatureAlgorithm != null) {
+                        this.alternativeSignatureAlgorithm = AlgorithmTools.getAlgorithmNameFromOID(altSignatureAlgorithm.getAlgorithm().getAlgorithm());
+                    } 
+                } catch (CertificateEncodingException e) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Could not parse alternative signature algorithm from certificate.", e);
+                    }
+                }
+              
                 this.typeVersion = Integer.toString(x509Certificate.getVersion());
-                this.subjectAn = CertTools.getSubjectAlternativeName(certificate);
+                this.subjectAn = DnComponents.getSubjectAlternativeName(certificate);
                 try {
                     this.subjectDa = SubjectDirAttrExtension.getSubjectDirectoryAttributes(certificate);
                 } catch (ParseException e) {
@@ -224,7 +376,7 @@ public class RaCertificateDetails {
                     }
                 }
                 final int basicConstraints = x509Certificate.getBasicConstraints();
-                if (basicConstraints==Integer.MAX_VALUE) {
+                if (basicConstraints == Integer.MAX_VALUE) {
                     this.basicConstraints = "";
                 } else if (basicConstraints == -1) {
                     this.basicConstraints = callbacks.getRaLocaleBean().getMessage("component_certdetails_info_basicconstraints_ee");
@@ -234,10 +386,20 @@ public class RaCertificateDetails {
                 keyUsages.clear();
                 final boolean[] keyUsageArray = x509Certificate.getKeyUsage();
                 if (keyUsageArray != null) {
-                    for (int i=0; i<keyUsageArray.length; i++) {
+                    for (int i = 0; i < keyUsageArray.length; i++) {
                         if (keyUsageArray[i]) {
                             keyUsages.add(String.valueOf(i));
                         }
+                    }
+                }
+                PrivateKeyUsagePeriod pkup = CertTools.getPrivateKeyUsagePeriod(x509Certificate);
+                if (pkup != null) {
+                    try {
+                        String pkupNotBefore = generalizedTimeToString(pkup.getNotBefore());
+                        String pkupNotAfter = generalizedTimeToString(pkup.getNotAfter());
+                        this.privateKeyUsagePeriod = "Not Before: " + pkupNotBefore + ", Not After: " + pkupNotAfter;
+                    } catch (ParseException e) {
+                        log.debug("Failed to parse Subject Directory Attributes extension: " + e.getMessage());
                     }
                 }
                 extendedKeyUsages.clear();
@@ -259,12 +421,14 @@ public class RaCertificateDetails {
                 this.expires = ValidityDate.formatAsISO8601ServerTZ(expireDate, TimeZone.getDefault());
             } else if (certificate instanceof CardVerifiableCertificate) {
                 this.created = ValidityDate.formatAsUTCSecondsGranularity(CertTools.getNotBefore(certificate).getTime());
-                final CardVerifiableCertificate cardVerifiableCertificate = (CardVerifiableCertificate)certificate;
+                this.signatureAlgorithm = CertTools.getCertSignatureAlgorithmNameAsString(certificate);
+
+                final CardVerifiableCertificate cardVerifiableCertificate = (CardVerifiableCertificate) certificate;
                 this.typeVersion = String.valueOf(CVCertificateBody.CVC_VERSION);
-                // Role and access rights
+                // RoleDataDto and access rights
                 try {
                     final AuthorizationField authorizationField = cardVerifiableCertificate.getCVCertificate().getCertificateBody().getAuthorizationTemplate().getAuthorizationField();
-                    if (authorizationField!=null) {
+                    if (authorizationField != null) {
                         this.cvcAuthorizationRole = String.valueOf(authorizationField.getAuthRole());
                         this.cvcAuthorizationAccessRights = String.valueOf(authorizationField.getAccessRights());
                     }
@@ -274,36 +438,113 @@ public class RaCertificateDetails {
                     }
                 }
                 this.expires = ValidityDate.formatAsUTCSecondsGranularity(expireDate);
+            } else if (certificate.getType().equalsIgnoreCase(SshCertificate.CERTIFICATE_TYPE)) {
+                this.created = ValidityDate.formatAsISO8601ServerTZ(CertTools.getNotBefore(certificate).getTime(), TimeZone.getDefault());
+                this.expires = ValidityDate.formatAsISO8601ServerTZ(expireDate, TimeZone.getDefault());
+                final SshCertificate sshCertificate = (SshCertificate) certificate;
+
+                this.signatureAlgorithm = sshCertificate.getSignatureAlgorithm();
+                this.sshCertificateType = sshCertificate.getSshCertificateType().getLabel();
+                this.sshExtensions = sshCertificate.getExtensions().keySet().toString();
+                this.sshForceCommand = sshCertificate.getCriticalOptions().getOrDefault(
+                        SshEndEntityProfileFields.SSH_CRITICAL_OPTION_FORCE_COMMAND_CERT_PROP, "");
+                this.sshSourceAddress = sshCertificate.getCriticalOptions().getOrDefault(
+                        SshEndEntityProfileFields.SSH_CRITICAL_OPTION_SOURCE_ADDRESS_CERT_PROP, "");
+                this.sshVerifyRequired = sshCertificate.getCriticalOptions().containsKey(
+                        SshEndEntityProfileFields.SSH_CRITICAL_OPTION_VERIFY_REQUIRED_CERT_PROP);
             }
         }
 
-        if (status==CertificateConstants.CERT_ARCHIVED || status==CertificateConstants.CERT_REVOKED) {
+        if (status == CertificateConstants.CERT_ARCHIVED || status == CertificateConstants.CERT_REVOKED) {
             this.updated = ValidityDate.formatAsISO8601ServerTZ(certificateData.getRevocationDate(), TimeZone.getDefault());
             this.revocationDate = ValidityDate.formatAsISO8601ServerTZ(certificateData.getRevocationDate(), TimeZone.getDefault());
         } else {
             this.updated = ValidityDate.formatAsISO8601ServerTZ(certificateData.getUpdateTime(), TimeZone.getDefault());
         }
+        if (certificateData.getInvalidityDateNeverNull() != -1 && isCaAllowsInvalidityDate()) {
+            this.invalidityDate = ValidityDate.formatAsISO8601ServerTZ(certificateData.getInvalidityDateNeverNull(), TimeZone.getDefault());
+        }
         final String subjectKeyIdB64 = certificateData.getSubjectKeyId();
-        if (subjectKeyIdB64!=null) {
+        if (subjectKeyIdB64 != null) {
             this.subjectKeyId = new String(Hex.encode(Base64.decode(subjectKeyIdB64.getBytes())));
         }
         this.accountBindingId = certificateData.getAccountBindingId();
         styleRowCallCounter = 0;    // Reset
     }
 
-    public String getFingerprint() { return fingerprint; }
-    public String getFingerprintSha256() { return fingerprintSha256; }
-    public String getUsername() { return username; }
-    public String getType() { return type; }
-    public boolean isTypeX509() { return "X.509".equals(type); }
-    public boolean isTypeCvc() { return "CVC".equals(type); }
-    public String getTypeVersion() { return typeVersion; }
-    public String getSerialnumber() { return serialnumber; }
-    public String getSerialnumberRaw() { return serialnumberRaw; }
-    public String getIssuerDn() { return issuerDn; }
-    public String getSubjectDn() { return subjectDn; }
+    private String checkForPQCAndGetPublicKeySpec(final PublicKey pubKey, final String pubKeyAlgorithm) {
+        String pubKeySpecification = AlgorithmTools.getKeySpecification(pubKey);
+        if (AlgorithmTools.isPQC(pubKeyAlgorithm)) {
+            pubKeySpecification = pubKeyAlgorithm.equals(pubKeySpecification) ? "" : pubKeySpecification;
+        }
+        return pubKeySpecification;
+    }
 
-    /** @return the Subject DN string of the current certificate in unescaped RDN format */
+    private String generalizedTimeToString(final ASN1GeneralizedTime gt) throws ParseException {
+        return gt != null
+                ? ValidityDate.formatAsISO8601ServerTZ(gt.getDate().getTime(), TimeZone.getDefault())
+                : "not specified";
+    }
+
+    public String getFingerprint() {
+        return fingerprint;
+    }
+
+    public String getFingerprintSha256() {
+        return fingerprintSha256;
+    }
+
+    public String getUsername() {
+        return username;
+    }
+
+    public String getType() {
+        return type;
+    }
+
+    public boolean isTypeX509() {
+        return "X.509".equals(type);
+    }
+
+    public boolean isTypeCvc() {
+        return "CVC".equals(type);
+    }
+
+    public boolean isTypeSsh() {
+        return SshCertificate.CERTIFICATE_TYPE.equals(type);
+    }
+
+    public String getTypeVersion() {
+        return typeVersion;
+    }
+
+    public String getSerialnumber() {
+        return serialnumber;
+    }
+
+    public String getSerialnumberRaw() {
+        return serialnumberRaw;
+    }
+    
+    public String getPublicKeyFull() {
+        return publicKeyFull;
+    }
+    
+    public String getAltPublicKeyFull() {
+        return altPublicKeyFull;
+    }
+
+    public String getIssuerDn() {
+        return issuerDn;
+    }
+
+    public String getSubjectDn() {
+        return subjectDn;
+    }
+
+    /**
+     * @return the Subject DN string of the current certificate in unescaped RDN format
+     */
     public final String getSubjectDnUnescapedValue() {
         if (StringUtils.isNotEmpty(subjectDn)) {
             return org.ietf.ldap.LDAPDN.unescapeRDN(subjectDn);
@@ -311,86 +552,222 @@ public class RaCertificateDetails {
             return subjectDn;
         }
     }
-    
-    public String getSubjectAn() { return subjectAn; }
-    
-    /** @return the Subject Alternative Name string of the current certificate in (comma) unescaped RDN format */
-    public final String getSubjectAnUnescapedComma() {
-        return subjectAn = StringUtils.isNotEmpty(subjectAn) ? subjectAn.replace("\\,", ",") : subjectAn; 
+
+    public String getSubjectAn() {
+        return subjectAn;
     }
-    
-    public String getSubjectDa() { return subjectDa; }
-    public String getCaName() { return caName; }
-    /** @return Certificate Profile Name from the provided CP ID or a localized error String */
+
+    /**
+     * @return the Subject Alternative Name string of the current certificate in (comma) unescaped RDN format
+     */
+    public final String getSubjectAnUnescapedComma() {
+        return subjectAn = StringUtils.isNotEmpty(subjectAn) ? subjectAn.replace("\\,", ",") : subjectAn;
+    }
+
+    public String getSubjectDa() {
+        return subjectDa;
+    }
+
+    public String getCaName() {
+        return caName;
+    }
+
+    /**
+     * @return Certificate Profile Name from the provided CP ID or a localized error String
+     */
     public String getCpName() {
-        if (cpId != null && cpId.intValue()==CertificateProfileConstants.NO_CERTIFICATE_PROFILE) {
+        if (cpId != null && cpId.intValue() == CertificateProfileConstants.NO_CERTIFICATE_PROFILE) {
             return callbacks.getRaLocaleBean().getMessage("component_certdetails_info_unknowncp");
-        } else if (cpName!=null) {
+        } else if (cpName != null) {
             return cpName;
         }
         return callbacks.getRaLocaleBean().getMessage("component_certdetails_info_missingcp", cpId);
     }
-    public boolean isCpNameSameAsEepName() { return getEepName().equals(getCpName()); }
-    /** @return End Entity Profile Name from the provided EEP ID or a localized error String */
+
+    public boolean isCpNameSameAsEepName() {
+        return getEepName().equals(getCpName());
+    }
+    
+    public boolean isHybridCertificate() {
+        return StringUtils.isNotEmpty(this.alternativeSignatureAlgorithm);
+    }
+
+    /**
+     * @return End Entity Profile Name from the provided EEP ID or a localized error String
+     */
     public String getEepName() {
-        if (eepId==EndEntityConstants.NO_END_ENTITY_PROFILE) {
+        if (eepId == EndEntityConstants.NO_END_ENTITY_PROFILE) {
             return callbacks.getRaLocaleBean().getMessage("component_certdetails_info_unknowneep");
         }
-        if (eepName!=null) {
+        if (eepName != null) {
             return eepName;
         }
         return callbacks.getRaLocaleBean().getMessage("component_certdetails_info_missingeep", eepId);
     }
-    public String getCreated() { return created; }
-    public String getExpires() { return expires; }
 
-    public boolean isExpired() { return expireDate<System.currentTimeMillis(); }
-    public boolean isActive() {
-        return status==CertificateConstants.CERT_ACTIVE || status==CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION;
+    public String getCreated() {
+        return created;
     }
+
+    public String getExpires() {
+        return expires;
+    }
+
+    public boolean isExpired() {
+        return expireDate < System.currentTimeMillis();
+    }
+
+    public boolean isActive() {
+        return status == CertificateConstants.CERT_ACTIVE || status == CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION;
+    }
+
     public boolean isSuspended() {
         return status == CertificateConstants.CERT_REVOKED && revocationReason == RevokedCertInfo.REVOCATION_REASON_CERTIFICATEHOLD;
     }
 
-    /** @return a localized certificate (revocation) status string */
+    /**
+     * @return boolean is certificate revoked
+     */
+    public boolean isRevoked() {
+        return status == CertificateConstants.CERT_REVOKED;
+    }
+
+    /**
+     * @return boolean is certificate revoked with reason key compromise
+     */
+    public boolean isRevokedWithKeyCompromise() {
+        return this.isRevoked() && this.revocationReason == RevokedCertInfo.REVOCATION_REASON_KEYCOMPROMISE;
+    }
+
+    /**
+     * Check if the CA that issues the certificate allows changing the revocation reason.
+     *
+     * @return boolean does CA allow revocation reason change
+     */
+    public boolean isCaAllowingChangeOfRevocationReason() {
+        return this.caAllowsChangeOfRevocationReason;
+    }
+
+    /**
+     * Check if the Certificate profile is set to allowing revocation backdating.
+     *
+     * @return boolean does CP allow revocation backdate
+     */
+    public boolean isCpAllowingRevocationBackdate() {
+        return this.cpAllowsRevocationBackdate;
+    }
+
+    public boolean isCaAllowsInvalidityDate() {
+        return caAllowsInvalidityDate;
+    }
+
+    /**
+     * @return a localized certificate (revocation) status string
+     */
     public String getStatus() {
         switch (status) {
-        case CertificateConstants.CERT_ACTIVE:
-        case CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION:
-        {
-            if(isExpired()) {
-                return callbacks.getRaLocaleBean().getMessage("component_certdetails_status_expired");
-            } else {
-                return callbacks.getRaLocaleBean().getMessage("component_certdetails_status_active");
+            case CertificateConstants.CERT_ACTIVE:
+            case CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION: {
+                if (isExpired()) {
+                    return callbacks.getRaLocaleBean().getMessage("component_certdetails_status_expired");
+                } else {
+                    return callbacks.getRaLocaleBean().getMessage("component_certdetails_status_active");
+                }
             }
-        }
-        case CertificateConstants.CERT_ARCHIVED:
-        case CertificateConstants.CERT_REVOKED:
-            return callbacks.getRaLocaleBean().getMessage("component_certdetails_status_revoked_"+revocationReason);
-        default:
-            return callbacks.getRaLocaleBean().getMessage("component_certdetails_status_other");
+            case CertificateConstants.CERT_ARCHIVED:
+            case CertificateConstants.CERT_REVOKED:
+                return callbacks.getRaLocaleBean().getMessage("component_certdetails_status_revoked_" + revocationReason);
+            default:
+                return callbacks.getRaLocaleBean().getMessage("component_certdetails_status_other");
         }
     }
-    public String getUpdated() { return updated; }
-    public String getRevocationDate() { return revocationDate; }
-    public String getPublicKeyAlgorithm() { return publicKeyAlgorithm; }
-    public String getPublicKeySpecification() { return publicKeySpecification; }
-    public String getPublicKeyParameter() { return publicKeyParameter; }
-    public String getSubjectKeyId() { return subjectKeyId; }
-    public String getAccountBindingId() { return accountBindingId; }
-    public String getBasicConstraints() { return basicConstraints; }
-    public String getCvcAuthorizationRole() { return cvcAuthorizationRole; }
-    public String getCvcAuthorizationAccessRights() { return cvcAuthorizationAccessRights; }
-    public List<String> getKeyUsages() { return keyUsages; }
-    public List<String> getExtendedKeyUsages() { return extendedKeyUsages; }
-    public String getNameConstraints() { return hasNameConstraints ? callbacks.getRaLocaleBean().getMessage("component_certdetails_info_present") : ""; }
-    public String getQcStatements() { return hasQcStatements ? callbacks.getRaLocaleBean().getMessage("component_certdetails_info_present") : ""; }
-    public String getCertificateTransparencyScts() { return hasCertificateTransparencyScts ? callbacks.getRaLocaleBean().getMessage("component_certdetails_info_present") : ""; }
-    public String getSignatureAlgorithm() { return signatureAlgorithm; }
+
+    public String getUpdated() {
+        return updated;
+    }
+
+    public String getRevocationDate() {
+        return revocationDate;
+    }
+
+    public String getInvalidityDate() {
+        return invalidityDate;
+    }
+
+    public String getPublicKeyAlgorithm() {
+        return publicKeyAlgorithm;
+    }
+
+    public String getPublicKeySpecification() {
+        return publicKeySpecification;
+    }
+    
+    public String getPublicAlternativeKeySpecification() {
+        return publicAlternativeKeySpecification;
+    }
+
+    public String getPublicKeyParameter() {
+        return publicKeyParameter;
+    }
+
+    public String getSubjectKeyId() {
+        return subjectKeyId;
+    }
+
+    public String getAccountBindingId() {
+        return accountBindingId;
+    }
+
+    public String getBasicConstraints() {
+        return basicConstraints;
+    }
+
+    public String getPrivateKeyUsagePeriod() {
+        return privateKeyUsagePeriod;
+    }
+
+    public String getCvcAuthorizationRole() {
+        return cvcAuthorizationRole;
+    }
+
+    public String getCvcAuthorizationAccessRights() {
+        return cvcAuthorizationAccessRights;
+    }
+
+    public List<String> getKeyUsages() {
+        return keyUsages;
+    }
+
+    public List<String> getExtendedKeyUsages() {
+        return extendedKeyUsages;
+    }
+
+    public String getNameConstraints() {
+        return hasNameConstraints ? callbacks.getRaLocaleBean().getMessage("component_certdetails_info_present") : "";
+    }
+
+    public String getQcStatements() {
+        return hasQcStatements ? callbacks.getRaLocaleBean().getMessage("component_certdetails_info_present") : "";
+    }
+
+    public String getCertificateTransparencyScts() {
+        return hasCertificateTransparencyScts
+                ? callbacks.getRaLocaleBean().getMessage("component_certdetails_info_present")
+                : "";
+    }
+
+    public String getSignatureAlgorithm() {
+        return signatureAlgorithm;
+    }
+    
+    public String getAlternativeSignatureAlgorithm() {
+        return alternativeSignatureAlgorithm;
+    }
+
 
     public String getDump() {
         final Certificate certificate = cdw.getCertificate();
-        if (certificate!=null) {
+        if (certificate != null) {
             try {
                 return CertTools.dumpCertificateAsString(certificate);
             } catch (RuntimeException e) {
@@ -406,25 +783,48 @@ public class RaCertificateDetails {
         return "";
     }
 
-    /** @return Certificate as java.security.cert.Certificate */
+    /**
+     * @return Certificate as java.security.cert.Certificate
+     */
     public Certificate getCertificate() {
         return cdw.getCertificate();
     }
 
-    /** @return true if more details should be shown */
-    public boolean isMore() { return more; }
+    /**
+     * @return true if more details should be shown
+     */
+    public boolean isMore() {
+        return more;
+    }
+
     public void actionToggleMore() {
         more = !more;
         styleRowCallCounter = 0;    // Reset
     }
 
-    /** @return true every twice starting with every forth call */
-    public boolean isEven() {
-        styleRowCallCounter++;
-        return (styleRowCallCounter+1) / 2 % 2 == 0;
+    /**
+     * @return true if full public keys should be shown
+     */
+    public boolean isShowFullPublicKeys() {
+        return showFullPublicKeys;
     }
 
-    /** @return CA Name from the provided issuer DN or the IssuerDN itself if no name is known */
+    public void actionToggleShowFullPublicKeys() {
+        showFullPublicKeys = !showFullPublicKeys;
+        styleRowCallCounter = 0;    // Reset
+    }
+
+    /**
+     * @return true every twice starting with every forth call
+     */
+    public boolean isEven() {
+        styleRowCallCounter++;
+        return (styleRowCallCounter + 1) / 2 % 2 == 0;
+    }
+
+    /**
+     * @return CA Name from the provided issuer DN or the IssuerDN itself if no name is known
+     */
     private String getCaNameFromIssuerDn(final Map<String, String> caSubjectToNameMap, final String issuerDn) {
         if (issuerDn != null && caSubjectToNameMap.containsKey(issuerDn)) {
             return String.valueOf(caSubjectToNameMap.get(issuerDn));
@@ -432,11 +832,21 @@ public class RaCertificateDetails {
         return String.valueOf(issuerDn);
     }
 
-    public RaCertificateDetails getNext() { return next; }
-    public void setNext(RaCertificateDetails next) { this.next = next; }
+    public RaCertificateDetails getNext() {
+        return next;
+    }
 
-    public RaCertificateDetails getPrevious() { return previous; }
-    public void setPrevious(RaCertificateDetails previous) { this.previous = previous; }
+    public void setNext(RaCertificateDetails next) {
+        this.next = next;
+    }
+
+    public RaCertificateDetails getPrevious() {
+        return previous;
+    }
+
+    public void setPrevious(RaCertificateDetails previous) {
+        this.previous = previous;
+    }
 
     public List<SelectItem> getNewRevocationReasons() {
         final List<SelectItem> ret = new ArrayList<>();
@@ -455,13 +865,50 @@ public class RaCertificateDetails {
         return ret;
     }
 
-    public Integer getNewRevocationReason() { return Integer.valueOf(newRevocationReason); }
-    public void setNewRevocationReason(final Integer newRevocationReason) { this.newRevocationReason = newRevocationReason.intValue(); }
+    /**
+     * Returns list of options for changing revocation reason.
+     * The Mozilla Root Store Policy only allows change of revocation reason to keyCompromise.
+     *
+     * @return list of SelectItem revocation reasons
+     */
+    public List<SelectItem> getChangeRevocationReasons() {
+        final List<SelectItem> ret = new ArrayList<>();
+        ret.add(new SelectItem(Integer.valueOf(RevokedCertInfo.REVOCATION_REASON_KEYCOMPROMISE),
+                callbacks.getRaLocaleBean().getMessage("component_certdetails_status_revoked_reason_1")));
+        return ret;
+    }
+
+    public Integer getNewRevocationReason() {
+        return Integer.valueOf(newRevocationReason);
+    }
+
+    public void setNewRevocationReason(final Integer newRevocationReason) {
+        this.newRevocationReason = newRevocationReason.intValue();
+    }
+
+    /**
+     * Get the date String for the revocation backdate that has been input by the GUI user.
+     *
+     * @return String date
+     */
+    public String getChangedRevocationReasonDate() {
+        return updatedRevocationDate;
+    }
+
+    /**
+     * Set the revocation backdate date String.
+     *
+     * @param dateString new date String
+     */
+    public void setChangedRevocationReasonDate(String dateString) {
+        updatedRevocationDate = dateString;
+    }
 
     public void actionRevoke() {
         try {
             if (callbacks.changeStatus(this, CertificateConstants.CERT_REVOKED, newRevocationReason)) {
                 callbacks.getRaLocaleBean().addMessageInfo("component_certdetails_info_revocation_successful");
+                setNewRevocationReason(RevokedCertInfo.REVOCATION_REASON_UNSPECIFIED);
             } else {
                 callbacks.getRaLocaleBean().addMessageError("component_certdetails_error_revocation_failed");
             }
@@ -471,6 +918,47 @@ public class RaCertificateDetails {
             callbacks.getRaLocaleBean().addMessageInfo("component_certdetails_info_revocation_approvalrequest", e.getRequestId());
         }
         styleRowCallCounter = 0;    // Reset
+    }
+
+    /**
+     * Tries to change revocation reason. Also used to backdate when revocation reason already is KeyCompromise.
+     */
+    public void actionChangeRevocationReason() {
+        Date changedDate = null;
+        if (!StringUtils.isEmpty(getChangedRevocationReasonDate())) {
+            try {
+                changedDate = ValidityDate.parseAsIso8601(getChangedRevocationReasonDate().trim());
+            } catch (ParseException e) {
+                callbacks.getRaLocaleBean().addMessageError("component_certdetails_error_incorrect_date_format");
+                return;
+            }
+        }
+        try {
+            callbacks.changeRevocationReason(this, getNewRevocationReason().intValue(), changedDate, this.issuerDn);
+            callbacks.getRaLocaleBean().addMessageInfo("component_certdetails_info_revocation_successful");
+            setNewRevocationReason(RevokedCertInfo.REVOCATION_REASON_UNSPECIFIED);
+        } catch (ApprovalException e) {
+            callbacks.getRaLocaleBean().addMessageError("component_certdetails_error_revocation_approvalrequest");
+            log.error(e);
+        } catch (WaitingForApprovalException e) {
+            callbacks.getRaLocaleBean().addMessageInfo("component_certdetails_info_revocation_approvalrequest", e.getRequestId());
+            log.error(e);
+        } catch (RevokeBackDateNotAllowedForProfileException e) {
+            callbacks.getRaLocaleBean().addMessageInfo("component_certdetails_error_certificate_profile_backdating");
+            log.error(e);
+        } catch (AlreadyRevokedException e) {
+            final String msg = e.getMessage();
+            if (Strings.CS.equals(msg, intres.getLocalizedMessage("ra.invalidrevocationdate"))) {
+                callbacks.getRaLocaleBean().addMessageError("component_certdetails_error_invalid_revocation_date");
+            } else {
+                callbacks.getRaLocaleBean().addMessageError("component_certdetails_error_revocation_failed");
+            }
+            log.error(e);
+        } catch (NoSuchEndEntityException | CertificateProfileDoesNotExistException | CADoesntExistsException |
+                 AuthorizationDeniedException e) {
+            callbacks.getRaLocaleBean().addMessageError("component_certdetails_error_revocation_failed");
+            log.error(e);
+        }
     }
 
     public void actionReactivate() {
@@ -507,10 +995,10 @@ public class RaCertificateDetails {
             log.info("Request with Id: " + e.getRequestId() + " has been sent for approval");
         } catch (CADoesntExistsException e) {
             callbacks.getRaLocaleBean().addMessageInfo("component_certdetails_keyrecovery_unknown_error");
-                log.debug("CA does not exist", e);
+            log.debug("CA does not exist", e);
         } catch (AuthorizationDeniedException e) {
             callbacks.getRaLocaleBean().addMessageInfo("component_certdetails_keyrecovery_unauthorized");
-                log.debug("Not authorized to perform key recovery", e);
+            log.debug("Not authorized to perform key recovery", e);
         } catch (NoSuchEndEntityException e) {
             callbacks.getRaLocaleBean().addMessageInfo("component_certdetails_keyrecovery_no_such_end_entity", username);
             if (log.isDebugEnabled()) {
@@ -526,16 +1014,20 @@ public class RaCertificateDetails {
         renderConfirmRecoveryToggle();
     }
 
-    /** Validate that password and password confirm entries match and render error messages otherwise. */
+    /**
+     * Validate that password and password confirm entries match and render error messages otherwise.
+     */
     public final void validatePassword(ComponentSystemEvent event) {
-        if (renderConfirmRecovery){
+        if (renderConfirmRecovery) {
             FacesContext fc = FacesContext.getCurrentInstance();
             UIComponent components = event.getComponent();
             UIInput uiInputPassword = (UIInput) components.findComponent("passwordField");
             String password = uiInputPassword.getLocalValue() == null ? "" : uiInputPassword.getLocalValue().toString();
             UIInput uiInputConfirmPassword = (UIInput) components.findComponent("passwordConfirmField");
-            String confirmPassword = uiInputConfirmPassword.getLocalValue() == null ? "" : uiInputConfirmPassword.getLocalValue().toString();
-            if (password.isEmpty()){
+            String confirmPassword = uiInputConfirmPassword.getLocalValue() == null
+                    ? ""
+                    : uiInputConfirmPassword.getLocalValue().toString();
+            if (password.isEmpty()) {
                 fc.addMessage(callbacks.getConfirmPasswordComponent().getClientId(fc), callbacks.getRaLocaleBean().getFacesMessage("enroll_password_can_not_be_empty"));
                 fc.renderResponse();
             }
@@ -544,9 +1036,11 @@ public class RaCertificateDetails {
                 fc.renderResponse();
             }
         }
-    }   
-    
-    /** Download CSR attached to certificate in .pem format */
+    }
+
+    /**
+     * Download CSR attached to certificate in .pem format
+     */
     public void downloadCsr() {
         final CertificateData certificateData = cdw.getCertificateData();
         if (certificateData != null) {
@@ -557,7 +1051,7 @@ public class RaCertificateDetails {
             throw new IllegalStateException("Could not find CSR attached to end entity with username " + username + ". CSR is expected to be set at this point");
         }
     }
-    
+
     private final void downloadToken(byte[] token, String responseContentType, String fileExtension, CertificateData certificateData) {
         if (token == null) {
             return;
@@ -570,7 +1064,7 @@ public class RaCertificateDetails {
         ec.setResponseContentLength(token.length);
         String fileNameWithoutExtension = "request_csr";
         if (certificateData.getSubjectDN() != null) {
-            fileNameWithoutExtension = CertTools.getPartFromDN(certificateData.getSubjectDN(), "CN");
+            fileNameWithoutExtension = DnComponents.getPartFromDN(certificateData.getSubjectDN(), "CN");
         }
 
         final String filename = StringTools.stripFilename(fileNameWithoutExtension + fileExtension);
@@ -595,7 +1089,7 @@ public class RaCertificateDetails {
         }
     }
 
-    public final String getParamRequestId(){
+    public final String getParamRequestId() {
         return PARAM_REQUESTID;
     }
 
@@ -623,6 +1117,14 @@ public class RaCertificateDetails {
         this.requestId = requestId;
     }
 
+    public String getTag() {
+        return tag;
+    }
+
+    public void setTag(String tag) {
+        this.tag = tag;
+    }
+
     public boolean isKeyRecoveryPossible() {
         // This check performs multiple database queries. Only check it on new page load
         if (keyRecoveryPossible == null) {
@@ -642,12 +1144,49 @@ public class RaCertificateDetails {
     public boolean isRequestIdInfoRendered() {
         return requestId != 0;
     }
-    
+
     public boolean isDownloadCsrRendered() {
         return cdw.getCertificateData() != null && StringUtils.isNotEmpty(cdw.getCertificateData().getCertificateRequest());
     }
-    
+
     public boolean isPreCertificate() {
         return isPreCertificate;
     }
+
+    public String getSshKeyId() {
+        return sshKeyId;
+    }
+
+    public String getPrincipals() {
+        return principals;
+    }
+
+    public String getComment() {
+        return comment;
+    }
+
+    public String getSshCertificateType() {
+        return sshCertificateType;
+    }
+
+    public String getSshExtensions() {
+        return sshExtensions;
+    }
+
+    public String getSshSourceAddress() {
+        return sshSourceAddress;
+    }
+
+    public String getSshForceCommand() {
+        return sshForceCommand;
+    }
+
+    public boolean isSshVerifyRequired() {
+        return sshVerifyRequired;
+    }
+
+    public String getPublicAlternativeKeyAlgorithm() {
+        return publicAlternativeKeyAlgorithm;
+    }
+
 }

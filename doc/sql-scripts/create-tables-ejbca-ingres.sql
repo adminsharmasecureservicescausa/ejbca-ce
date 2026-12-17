@@ -1,35 +1,3 @@
-CREATE TABLE AccessRulesData (
-    pK INT4 NOT NULL,
-    accessRule VARCHAR(256) NOT NULL,
-    isRecursive INT4 NOT NULL,
-    rowProtection LONG VARCHAR with null,
-    rowVersion INT4 NOT NULL,
-    rule INT4 NOT NULL,
-    AdminGroupData_accessRules INT4 with null,
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminEntityData (
-    pK INT4 NOT NULL,
-    cAId INT4 NOT NULL,
-    matchType INT4 NOT NULL,
-    matchValue VARCHAR(256) with null,
-    matchWith INT4 NOT NULL,
-    rowProtection LONG VARCHAR with null,
-    rowVersion INT4 NOT NULL,
-    tokenType VARCHAR(256) with null,
-    AdminGroupData_adminEntities INT4 with null,
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminGroupData (
-    pK INT4 NOT NULL,
-    adminGroupName VARCHAR(256) NOT NULL,
-    rowProtection LONG VARCHAR with null,
-    rowVersion INT4 NOT NULL,
-    PRIMARY KEY (pK)
-);
-
 CREATE TABLE AdminPreferencesData (
     id VARCHAR(256) NOT NULL,
     data LONG BYTE NOT NULL,
@@ -47,7 +15,7 @@ CREATE TABLE ApprovalData (
     endEntityProfileId INT4 NOT NULL,
     expireDate INT8 NOT NULL,
     remainingApprovals INT4 NOT NULL,
-    subjectDn VARCHAR(256) with null,
+    subjectDn VARCHAR(400) with null,
     email VARCHAR(256) with null,
     reqAdminCertIssuerDn VARCHAR(256) with null,
     reqAdminCertSn VARCHAR(256) with null,
@@ -145,13 +113,14 @@ CREATE TABLE CertificateData (
     expireDate INT8 NOT NULL,
     issuerDN VARCHAR(256) NOT NULL,
     notBefore INT8 with null,
+    invalidityDate INT8 with null,
     revocationDate INT8 NOT NULL,
     revocationReason INT4 NOT NULL,
     rowProtection LONG VARCHAR with null,
     rowVersion INT4 NOT NULL,
     serialNumber VARCHAR(256) NOT NULL,
     status INT4 NOT NULL,
-    subjectAltName VARCHAR(2000) with null,
+    subjectAltName VARCHAR(8000) with null,
     subjectDN VARCHAR(400) NOT NULL,
     subjectKeyId VARCHAR(256) with null,
     accountBindingId VARCHAR(256) with null,
@@ -338,7 +307,7 @@ CREATE TABLE UserData (
     rowProtection LONG VARCHAR with null,
     rowVersion INT4 NOT NULL,
     status INT4 NOT NULL,
-    subjectAltName VARCHAR(2000) with null,
+    subjectAltName VARCHAR(8000) with null,
     subjectDN VARCHAR(400) with null,
     subjectEmail VARCHAR(256) with null,
     timeCreated INT8 NOT NULL,
@@ -347,20 +316,6 @@ CREATE TABLE UserData (
     type INT4 NOT NULL,
     PRIMARY KEY (username)
 );
-
-CREATE TABLE UserDataSourceData (
-    id INT4 NOT NULL,
-    data LONG VARCHAR with null,
-    name VARCHAR(256) NOT NULL,
-    rowProtection LONG VARCHAR with null,
-    rowVersion INT4 NOT NULL,
-    updateCounter INT4 NOT NULL,
-    PRIMARY KEY (id)
-);
-
-alter table AccessRulesData add constraint FKABB4C1DFDBBC970 foreign key (AdminGroupData_accessRules) references AdminGroupData;
-
-alter table AdminEntityData add constraint FKD9A99EBCB3A110AD foreign key (AdminGroupData_adminEntities) references AdminGroupData;
 
 CREATE TABLE NoConflictCertificateData (
     id VARCHAR(256) NOT NULL,
@@ -373,13 +328,14 @@ CREATE TABLE NoConflictCertificateData (
     expireDate INT8 NOT NULL,
     issuerDN VARCHAR(256) NOT NULL,
     notBefore INT8 with null,
+    invalidityDate INT8 with null,
     revocationDate INT8 NOT NULL,
     revocationReason INT4 NOT NULL,
     rowProtection LONG VARCHAR with null,
     rowVersion INT4 NOT NULL,
     serialNumber VARCHAR(256) NOT NULL,
     status INT4 NOT NULL,
-    subjectAltName VARCHAR(2000) with null,
+    subjectAltName VARCHAR(8000) with null,
     subjectDN VARCHAR(400) NOT NULL,
     subjectKeyId VARCHAR(256) with null,
     accountBindingId VARCHAR(256) with null,
@@ -431,6 +387,10 @@ CREATE TABLE AcmeChallengeData (
 
 CREATE TABLE AcmeAuthorizationData (
     authorizationId VARCHAR(256) NOT NULL,
+    identifier VARCHAR(256),
+    identifierType VARCHAR(20),
+    expires INT8,
+    status VARCHAR(20),
     orderId VARCHAR(256),
     accountId VARCHAR(256) NOT NULL,
     rawData LONG VARCHAR,
@@ -440,7 +400,7 @@ CREATE TABLE AcmeAuthorizationData (
 );
 
 CREATE TABLE SctData (
-	pk VARCHAR(256) NOT NULL,
+    pk VARCHAR(256) NOT NULL,
     logId INT4 NOT NULL,
     fingerprint VARCHAR(256) NOT NULL,
     certificateExpirationDate INT8 NOT NULL,

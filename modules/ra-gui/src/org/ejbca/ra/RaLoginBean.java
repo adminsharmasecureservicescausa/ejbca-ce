@@ -12,48 +12,51 @@
  *************************************************************************/
 package org.ejbca.ra;
 
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import jakarta.ejb.EJB;
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.context.FacesContext;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.ws.rs.core.UriBuilder;
 import java.io.IOException;
+import java.io.Serial;
 import java.io.Serializable;
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Map;
-
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ManagedProperty;
-import javax.faces.bean.SessionScoped;
-import javax.faces.context.FacesContext;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.ws.rs.core.UriBuilder;
-
-import org.cesecore.authentication.oauth.OAuthGrantResponseInfo;
-import org.cesecore.authentication.oauth.OauthRequestHelper;
-import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.config.OAuthConfiguration;
-import org.ejbca.config.GlobalConfiguration;
-import org.ejbca.config.WebConfiguration;
-import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.apache.commons.codec.binary.Base64;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
+import org.cesecore.authentication.oauth.OAuthGrantResponseInfo;
 import org.cesecore.authentication.oauth.OAuthKeyInfo;
+import org.cesecore.authentication.oauth.OauthRequestHelper;
+import org.cesecore.certificates.ca.CaSessionLocal;
+import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
+import org.cesecore.config.CesecoreConfiguration;
+import org.cesecore.config.OAuthConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
 import org.cesecore.keybind.KeyBindingFinder;
 import org.cesecore.keybind.KeyBindingNotFoundException;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
+import org.ejbca.config.GlobalConfiguration;
+import org.ejbca.config.WebConfiguration;
+import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.ejbca.util.HttpTools;
+import org.ejbca.util.oauth.OAuthTools;
 
 /**
  * JSF Managed Bean for the OAuth login page in the RA Web. 
  */
-@ManagedBean
+@Named
 @SessionScoped
 public class RaLoginBean implements Serializable {
 
+    @Serial
     private static final long serialVersionUID = 1L;
     private static final Logger log = Logger.getLogger(RaLoginBean.class);
     private GlobalConfiguration globalConfiguration;
@@ -65,6 +68,8 @@ public class RaLoginBean implements Serializable {
     private String oauthClicked = null;
 
     @EJB
+    private CaSessionLocal caSession;
+    @EJB
     private RaMasterApiProxyBeanLocal raMasterApi;
     @EJB
     private GlobalConfigurationSessionLocal globalConfigurationSession;
@@ -75,11 +80,12 @@ public class RaLoginBean implements Serializable {
     @EJB
     private InternalKeyBindingMgmtSessionLocal internalKeyBindings;
 
-    @ManagedProperty(value="#{raAuthenticationBean}")
+    @Inject
     private RaAuthenticationBean raAuthenticationBean;
     public void setRaAuthenticationBean(final RaAuthenticationBean raAuthenticationBean) { this.raAuthenticationBean = raAuthenticationBean; }
 
-    public class OAuthKeyInfoGui implements Serializable {
+    public static class OAuthKeyInfoGui implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
         String label;
 
@@ -95,7 +101,7 @@ public class RaLoginBean implements Serializable {
             this.label = label;
         }
     }
-    
+
     public void onLoginPageLoad() throws IOException {
         HttpServletRequest servletRequest = (HttpServletRequest) FacesContext.getCurrentInstance().getExternalContext().getRequest();
         final Map<String, String> params = FacesContext.getCurrentInstance().getExternalContext().getRequestParameterMap();
@@ -112,7 +118,7 @@ public class RaLoginBean implements Serializable {
         } else {
             log.debug("Generating randomized 'state' string.");
             final byte[] stateBytes = new byte[32];
-            new SecureRandom().nextBytes(stateBytes);
+            RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm()).nextBytes(stateBytes);
             stateInSession = Base64.encodeBase64URLSafeString(stateBytes);
             initOauthKeys();
         }
@@ -124,18 +130,26 @@ public class RaLoginBean implements Serializable {
         if (globalConfiguration == null) {
             initGlobalConfiguration();
         }
-        OAuthKeyInfo oAuthKeyInfo = oAuthConfiguration.getOauthKeyByLabel(oauthClicked);
+        final OAuthKeyInfo oAuthKeyInfo = oAuthConfiguration.getOauthKeyByLabel(oauthClicked);
         if (oAuthKeyInfo != null) {
             try {
-                OauthRequestHelper oauthRequestHelper = new OauthRequestHelper(new KeyBindingFinder(
-                        internalKeyBindings, certificateStoreLocal, cryptoToken));
-                OAuthGrantResponseInfo token = oauthRequestHelper.sendTokenRequest(oAuthKeyInfo, authCode, getRedirectUri());
-                if (token.compareTokenType(HttpTools.AUTHORIZATION_SCHEME_BEARER)) {
+                final OAuthGrantResponseInfo token;
+                if (oAuthKeyInfo.getKeyBinding() != null) {
+                    // Key binding flow: proxy the token request to the node that owns the key binding (e.g. CA over peer)
+                    token = raMasterApi.requestOAuthToken(oAuthKeyInfo, authCode, getRedirectUri());
+                } else {
+                    // Client secret flow: perform the token request locally as before
+                    final OauthRequestHelper oauthRequestHelper = new OauthRequestHelper(
+                            new KeyBindingFinder(internalKeyBindings, certificateStoreLocal, cryptoToken, caSession));
+                    token = oauthRequestHelper.sendTokenRequest(oAuthKeyInfo, authCode, getRedirectUri());
+                }
+                if (token != null && token.compareTokenType(HttpTools.AUTHORIZATION_SCHEME_BEARER)) {
                     servletRequest.getSession(true).setAttribute("ejbca.bearer.token", token.getAccessToken());
+                    servletRequest.getSession(true).setAttribute("ejbca.id.token", token.getIdToken());
                     servletRequest.getSession(true).setAttribute("ejbca.refresh.token", token.getRefreshToken());
                     raAuthenticationBean.resetAuthentication();
-                    FacesContext.getCurrentInstance().getExternalContext().redirect("index.xhtml");
-                } else {
+                    HttpTools.sendRedirect(FacesContext.getCurrentInstance(), "/index.xhtml");
+                } else if (token != null) {
                     log.info("Received OAuth token of unsupported type '" + token.getTokenType() + "'");
                 }
             } catch (CryptoTokenOfflineException | KeyBindingNotFoundException e) {
@@ -164,49 +178,59 @@ public class RaLoginBean implements Serializable {
             }
         }
     }
-    
+
     public Collection<OAuthKeyInfoGui> getOauthKeys() {
         return oauthKeys;
     }
-    
+
     private String getOauthLoginUrl(OAuthKeyInfo oauthKeyInfo) {
         String url = oauthKeyInfo.getOauthLoginUrl();
         return addParametersToUrl(oauthKeyInfo, url);
     }
 
-    private String addParametersToUrl(OAuthKeyInfo oauthKeyInfo, String url) {
-        UriBuilder uriBuilder = UriBuilder.fromUri(url);
-        String scope = "openid";
-        if (oauthKeyInfo.getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_AZURE)) {
-            scope += " offline_access " + oauthKeyInfo.getScope();
+    private String getScopes(final OAuthKeyInfo oAuthKeyInfo) {
+        String scopes = "openid";
+        if (oAuthKeyInfo.getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_AZURE)) {
+            scopes += " offline_access " + oAuthKeyInfo.getScope();
+        } else if (oAuthKeyInfo.getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_KEYCLOAK) && !oAuthKeyInfo.isAudienceCheckDisabled()) {
+            scopes += " " + oAuthKeyInfo.getAudience();
+        } else {
+            scopes += " " + oAuthKeyInfo.getScope();
         }
-        if (oauthKeyInfo.getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_KEYCLOAK) && !oauthKeyInfo.isAudienceCheckDisabled()) {
-            scope += " " + oauthKeyInfo.getAudience();
-        }
-        uriBuilder
-                .queryParam("scope", scope)
-                .queryParam("client_id", oauthKeyInfo.getClient())
+        return scopes;
+    }
+
+    private String addParametersToUrl(final OAuthKeyInfo oAuthKeyInfo, final String url) {
+        return UriBuilder.fromUri(url)
+                .queryParam("scope", getScopes(oAuthKeyInfo))
+                .queryParam("client_id", oAuthKeyInfo.getClient())
                 .queryParam("response_type", "code")
                 .queryParam("redirect_uri", getRedirectUri())
-                .queryParam("state", stateInSession);
-        return uriBuilder.build().toString();
+                .queryParam("state", stateInSession)
+                .build()
+                .toString();
     }
-    
+
     private String getRedirectUri() {
-        if (globalConfiguration == null) {
-            initGlobalConfiguration();
+        HttpServletRequest request = (HttpServletRequest) FacesContext.getCurrentInstance()
+                .getExternalContext().getRequest();
+        String redirectUri = request.getRequestURL().toString();
+
+        if (!OAuthTools.isHostnameAllowed(redirectUri, oAuthConfiguration)) {
+            log.info("Hostname in redirect URI is not in the allowed hostname list: " + redirectUri);
+            if (globalConfiguration == null) {
+                initGlobalConfiguration();
+            }
+            String baseUrl = globalConfiguration.getBaseUrl("https", WebConfiguration.getHostName(), WebConfiguration.getPublicHttpsPort()) + "ra/";
+            if (!baseUrl.endsWith("/")) {
+                baseUrl += "/";
+            }
+            return baseUrl +"login.xhtml";
         }
-        String baseUrl = globalConfiguration.getBaseUrl(
-                "https",
-                WebConfiguration.getHostName(),
-                WebConfiguration.getPublicHttpsPort()
-        ) + globalConfiguration.getRaWebPath();
-        if (!baseUrl.endsWith("/")) {
-            baseUrl += "/";
-        }
-        return baseUrl +"login.xhtml";
+
+        return redirectUri;
     }
-    
+
     private void initGlobalConfiguration() {
         oAuthConfiguration = raMasterApi.getGlobalConfiguration(OAuthConfiguration.class);
         // Get the local RA configuration, because we want to calculate the URL to the RA, not the CA
@@ -236,4 +260,5 @@ public class RaLoginBean implements Serializable {
         httpResponse.setHeader("Content-Security-Policy", header);
         httpResponse.setHeader("X-Content-Security-Policy", header);
     }
+
 }

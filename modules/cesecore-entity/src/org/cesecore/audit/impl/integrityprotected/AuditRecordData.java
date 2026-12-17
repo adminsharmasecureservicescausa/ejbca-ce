@@ -15,14 +15,14 @@ package org.cesecore.audit.impl.integrityprotected;
 import java.io.Serializable;
 import java.util.Map;
 
-import javax.persistence.Entity;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Table;
-import javax.persistence.Transient;
+import jakarta.persistence.Entity;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.cesecore.audit.AuditLogEntry;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.enums.EventType;
@@ -34,9 +34,10 @@ import org.cesecore.audit.enums.ServiceTypeHolder;
 import org.cesecore.dbprotection.DatabaseProtectionException;
 import org.cesecore.dbprotection.ProtectedData;
 import org.cesecore.dbprotection.ProtectionStringBuilder;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.GUIDGenerator;
 import org.cesecore.util.XmlSerializer;
+
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * This class represents an audit log record.
@@ -247,7 +248,7 @@ public class AuditRecordData extends ProtectedData implements Serializable, Audi
     public String getUnescapedRndValue(){
         String value = getAdditionalDetails();
         if (StringUtils.isNotEmpty(value)) {
-            return CertTools.getUnescapedRdnValue(value);
+            return DnComponents.getUnescapedRdnValue(value);
         } else {
             return value;
         }

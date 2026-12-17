@@ -15,28 +15,38 @@ package org.ejbca.ra;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.cesecore.certificates.ca.CAInfo;
+import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.ejbca.core.model.ra.EndEntityInformationFiller;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 
+import com.keyfactor.util.certificate.DnComponents;
+
 /** 
  * UI representation of a certificate preview to be confirmed before enrollment.
  * 
- * @version $Id$
  */
 public class RaRequestPreview {
     
-    //private static final Logger log = Logger.getLogger(RaRequestPreview.class);
     private String issuerDn = "";
     private String subjectDn = "";
+    private String csrSubjectDn = "";
+    private boolean sdnOverrideByCsr = false;
     private String publicKeyAlgorithm = "";
     private String subjectAlternativeName = "";
     private String subjectDirectoryAttributes = "";
     private String validity = "";
     private List<String> keyUsages = new ArrayList<>();
     private List<String> extendedKeyUsages = new ArrayList<>();
+    
+    // SSH certificate fields
+    private boolean sshCertificatePreview; 
+    private String sshExtensions = "";
+    private String sshPrincipals = "";
+    private String sshCertificateType = "";
 
     private boolean more = false;
     private int styleRowCallCounter = 0;
@@ -50,17 +60,26 @@ public class RaRequestPreview {
             return;
         }
         validity = certificateProfile.getEncodedValidity();
-        keyUsages.clear();
-        final boolean[] keyUsageArray = certificateProfile.getKeyUsage();
-        for (int i=0; i<keyUsageArray.length; i++) {
-            if (keyUsageArray[i]) {
-                keyUsages.add(String.valueOf(i));
+        if(certificateProfile.getType()==CertificateConstants.CERTTYPE_SSH) {
+            sshCertificatePreview = true;
+            sshCertificateType = certificateProfile.getSshCertificateType().getLabel();
+            StringBuilder sb = new StringBuilder();
+            certificateProfile.getSshExtensions().forEach(x -> sb.append(x + ", "));
+            sshExtensions = sb.toString();
+        } else {
+            sshCertificatePreview = false;
+            keyUsages.clear();
+            final boolean[] keyUsageArray = certificateProfile.getKeyUsage();
+            for (int i=0; i<keyUsageArray.length; i++) {
+                if (keyUsageArray[i]) {
+                    keyUsages.add(String.valueOf(i));
+                }
             }
-        }
-        extendedKeyUsages.clear();
-        final List<String> extendedKeyUsages = certificateProfile.getExtendedKeyUsageOids();
-        if (extendedKeyUsages != null) {
-            this.extendedKeyUsages.addAll(extendedKeyUsages);
+            extendedKeyUsages.clear();
+            final List<String> extendedKeyUsages = certificateProfile.getExtendedKeyUsageOids();
+            if (extendedKeyUsages != null && certificateProfile.getUseExtendedKeyUsage()) {
+                this.extendedKeyUsages.addAll(extendedKeyUsages);
+            }
         }
     }
     
@@ -77,37 +96,57 @@ public class RaRequestPreview {
         }
         this.subjectDn = subjectDn.getUpdatedValue();
     }
-    
-    public final void updateSubjectAlternativeName(SubjectAlternativeName subjectAlternativeName, final EndEntityProfile profile){
-        if(subjectAlternativeName == null){
+
+    public final void updateCsrSubjectDn(String subjectDnString) {
+        if (subjectDnString == null) {
             return;
         }
-        if(profile ==null) {
-            this.subjectAlternativeName =subjectAlternativeName.getUpdatedValue();
+        this.csrSubjectDn = subjectDnString;
+    }
+    
+    public final void updateSubjectAlternativeName(SubjectAlternativeName subjectAlternativeName, final EndEntityProfile profile){
+        if (subjectAlternativeName == null) {
+            return;
+        }
+        if (profile == null) {
+            this.subjectAlternativeName = subjectAlternativeName.getUpdatedValue();
         } else {
-            this.subjectAlternativeName = getAddDnsFromCnToAltName(subjectDn, subjectAlternativeName.getUpdatedValue(), profile);
+            String sanUpdatedValue = subjectAlternativeName.getUpdatedValue();
+            sanUpdatedValue = copyCnToAltName(subjectDn, sanUpdatedValue, profile, DnComponents.DNSNAME);
+            this.subjectAlternativeName = copyCnToAltName(subjectDn, sanUpdatedValue, profile, DnComponents.UPN);
         }
     }
 
     /**
-     * Update subjectAltName with dns fields with value from CN
+     * Update subjectAltName with dns and upns fields with value from CN
      * @param subjectDn subjectDn
      * @param altName altName
      * @param profile EEProfile
-     * @return altName updated with dns copied from CN
+     * @return altName updated with dns and upns copied from CN
      */
-    private String getAddDnsFromCnToAltName(final String subjectDn, String altName, final EndEntityProfile profile) {
-        String dnsNameValueFromCn = EndEntityInformationFiller.copyDnsNameValueFromCn(profile, subjectDn);
+    private String copyCnToAltName(final String subjectDn, String altName, final EndEntityProfile profile, final String specifiedDnType) {
+        String specifiedDnTypeValueFromCn = EndEntityInformationFiller.copyCnToAltName(profile, subjectDn, specifiedDnType);
         if (altName == null) {
             altName = "";
         }
-        if (StringUtils.isNotEmpty(altName) && StringUtils.isNotEmpty(dnsNameValueFromCn)) {
-            altName += ", ";
+        if (StringUtils.isNotEmpty(specifiedDnTypeValueFromCn) && !isAltNameContainsValueFromCn(altName, specifiedDnTypeValueFromCn)) {
+            if (StringUtils.isNotEmpty(altName)) {
+                altName += ", ";
+            }
+            altName += specifiedDnTypeValueFromCn;
         }
-        altName += dnsNameValueFromCn;
         return altName;
     }
-    
+
+    static boolean isAltNameContainsValueFromCn(String altName, String specifiedDnTypeValueFromCn) {
+        if (!altName.contains(specifiedDnTypeValueFromCn)) {
+            return false;
+        } else {
+            int indexOfNextChar = Strings.CS.indexOf(altName, specifiedDnTypeValueFromCn) + specifiedDnTypeValueFromCn.length();
+            return indexOfNextChar == altName.length() || altName.charAt(indexOfNextChar) == ',';
+        }
+    }
+
     public final void updateSubjectDirectoryAttributes(SubjectDirectoryAttributes subjectDirectoryAttributes){
         if(subjectDirectoryAttributes == null){
             return;
@@ -123,6 +162,14 @@ public class RaRequestPreview {
     public final void setMore(boolean more) {
         this.more = more;
         styleRowCallCounter = 0; // Reset
+    }
+
+    public final boolean isSdnOverrideByCsr() {
+        return sdnOverrideByCsr;
+    }
+
+    public final void setSdnOverrideByCsr(boolean sdnOverrideByCsr) {
+        this.sdnOverrideByCsr = sdnOverrideByCsr;
     }
 
     /** @return true every twice starting with every forth call */
@@ -192,7 +239,8 @@ public class RaRequestPreview {
     }
 
     public boolean isAnyRequestDataPresent() {
-        return !subjectDn.isEmpty() || !subjectAlternativeName.isEmpty() || !subjectDirectoryAttributes.isEmpty();
+        return !StringUtils.isEmpty(subjectDn) || (isSdnOverrideByCsr() && !StringUtils.isEmpty(csrSubjectDn))
+                || !StringUtils.isEmpty(subjectAlternativeName) || !StringUtils.isEmpty(subjectDirectoryAttributes);
     }
 
     /**
@@ -239,5 +287,27 @@ public class RaRequestPreview {
         this.extendedKeyUsages = extendedKeyUsages;
     }
     
+    public boolean isSshCertificatePreview() {
+        return sshCertificatePreview;
+    }
+
+    public String getSshExtensions() {
+        return sshExtensions;
+    }
+
+    public String getSshPrincipals() {
+        return sshPrincipals;
+    }
+
+    public String getSshCertificateType() {
+        return sshCertificateType;
+    }
+    
+    public void updateSshPrincipals(List<String> principals) {
+        StringBuilder sb = new StringBuilder();
+        principals.forEach(x -> sb.append(x + ", "));
+        sshPrincipals = sb.toString();
+    }
+
     
 }

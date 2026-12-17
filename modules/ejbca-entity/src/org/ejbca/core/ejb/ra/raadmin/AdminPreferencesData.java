@@ -18,13 +18,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.persistence.Entity;
-import javax.persistence.EntityManager;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Table;
-import javax.persistence.Transient;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 import org.apache.log4j.Logger;
 import org.cesecore.dbprotection.DatabaseProtectionException;
@@ -34,8 +34,6 @@ import org.ejbca.core.model.ra.raadmin.AdminPreference;
 
 /**
  * Representation of admin's preferences.
- * 
- * @version $Id$
  */
 @Entity
 @Table(name="AdminPreferencesData")
@@ -58,7 +56,9 @@ public class AdminPreferencesData extends ProtectedData implements Serializable 
 	public AdminPreferencesData(String id, AdminPreference adminpreference) {
 		setId(id);
 		setAdminPreference(adminpreference);
-		log.debug("Created admin preference " + id);
+		if (log.isDebugEnabled()) {
+		    log.debug("Created admin preference " + id);
+		}
 	}
 	
 	public AdminPreferencesData() { }

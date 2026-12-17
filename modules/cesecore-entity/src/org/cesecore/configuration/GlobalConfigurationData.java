@@ -19,6 +19,7 @@ import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Hashtable;
@@ -26,14 +27,15 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Properties;
-import javax.persistence.Entity;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Table;
-import javax.persistence.Transient;
 
-import org.apache.commons.lang.StringUtils;
+import jakarta.persistence.Entity;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
+
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.oauth.OAuthKeyInfo;
 import org.cesecore.authentication.oauth.OAuthPublicKey;
@@ -51,9 +53,10 @@ import org.cesecore.dbprotection.ProtectedData;
 import org.cesecore.dbprotection.ProtectionStringBuilder;
 import org.cesecore.keybind.impl.OcspKeyBinding;
 import org.cesecore.util.Base64GetHashMap;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.LookAheadObjectInputStream;
-import org.cesecore.util.StringTools;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
 
 /**
  * Entity Bean for database persisted configurations
@@ -86,7 +89,8 @@ public class GlobalConfigurationData extends ProtectedData implements Serializab
             Properties.class,
             RaCssInfo.class,
             MSAutoEnrollmentSettingsTemplate.class,
-            RaStyleInfo.class));	
+            RaStyleInfo.class,
+            Date.class));	
 
     static {
         for (String customClassName : CesecoreConfiguration.getCustomClassWhitelist().split(",")) {
@@ -163,7 +167,7 @@ public class GlobalConfigurationData extends ProtectedData implements Serializab
         try (final LookAheadObjectInputStream laois = new LookAheadObjectInputStream(new ByteArrayInputStream(getDataUnsafe()));) {
             laois.setEnabledMaxObjects(false);
             laois.setAcceptedClasses(ACCEPTED_SERIALIZATION_CLASSES_SET);
-            laois.setEnabledSubclassing(true, "org.cesecore", "org.ejbca");
+            laois.setEnabledSubclassing(true, "org.cesecore", "org.ejbca", "com.keyfactor");
             return (Serializable) laois.readObject();
         } catch (IOException e) {
             log.error("Failed to load Global Configuration as byte[].", e);

@@ -13,20 +13,16 @@
 
 package org.ejbca.core.ejb.ca.caadmin;
 
+import java.util.Collection;
 import java.util.Set;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
-import org.cesecore.certificates.ca.CAExistsException;
-import org.cesecore.certificates.ca.CAOfflineException;
-import org.cesecore.certificates.certificate.CertificateRevokeException;
-import org.cesecore.keybind.CertificateImportException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.token.IllegalCryptoTokenException;
-import org.ejbca.core.EjbcaException;
+
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 @Local
 public interface CAAdminSessionLocal extends CAAdminSession {
@@ -53,22 +49,15 @@ public interface CAAdminSessionLocal extends CAAdminSession {
      * @return an error message or an empty String if all are ok.
      */
     String healthCheck();
-
+  
     /**
-     * Regenerates the CMS certificate for a CA.
+     * Used by health-check. Validate that specified CAs are online and optionally performs
+     * a signature test.
+     * 
+     * @return an error message or an empty String if all are ok.
      */
-    void renewAndRevokeCmsCertificate(AuthenticationToken admin, int caid) throws AuthorizationDeniedException, CADoesntExistsException,
-            CAOfflineException, CertificateRevokeException;
+    String healthCheck(Collection<String> caNames);
     
-//    /**
-//     * Checks if at least one CA references a key validator.
-//     * @param keyValidatorId
-//     * @return true if there are no references.
-//     * 
-//     * @throws AuthorizationDeniedException if not authorized.
-//     */
-//    boolean existsKeyValidatorInCAs(int keyValidatorId) throws AuthorizationDeniedException;
-//    
     /** 
      * This method returns a set containing IDs of all authorized key validators. This set will be the sum of the following:
      * 
@@ -92,5 +81,4 @@ public interface CAAdminSessionLocal extends CAAdminSession {
     
     public byte[] makeRequest(AuthenticationToken administrator, int caid, byte[] caChainBytes, String nextSignKeyAlias) 
             throws CADoesntExistsException, AuthorizationDeniedException, CryptoTokenOfflineException;
-    
 }

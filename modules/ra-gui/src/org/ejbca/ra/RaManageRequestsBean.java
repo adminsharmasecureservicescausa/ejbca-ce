@@ -24,12 +24,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ManagedProperty;
-import javax.faces.bean.ViewScoped;
+import jakarta.ejb.EJB;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.ejbca.core.model.era.RaApprovalRequestInfo;
 import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
@@ -42,7 +42,7 @@ import org.ejbca.core.model.era.RaRequestsSearchResponse;
  * @see RaManageRequestBean
  * @version $Id$
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class RaManageRequestsBean implements Serializable {
 
@@ -52,15 +52,15 @@ public class RaManageRequestsBean implements Serializable {
     @EJB
     private RaMasterApiProxyBeanLocal raMasterApiProxyBean;
 
-    @ManagedProperty(value="#{raAccessBean}")
+    @Inject
     private RaAccessBean raAccessBean;
     public void setRaAccessBean(final RaAccessBean raAccessBean) { this.raAccessBean = raAccessBean; }
 
-    @ManagedProperty(value="#{raAuthenticationBean}")
+    @Inject
     private RaAuthenticationBean raAuthenticationBean;
     public void setRaAuthenticationBean(final RaAuthenticationBean raAuthenticationBean) { this.raAuthenticationBean = raAuthenticationBean; }
 
-    @ManagedProperty(value="#{raLocaleBean}")
+    @Inject
     private RaLocaleBean raLocaleBean;
     public void setRaLocaleBean(final RaLocaleBean raLocaleBean) { this.raLocaleBean = raLocaleBean; }
 
@@ -181,7 +181,7 @@ public class RaManageRequestsBean implements Serializable {
          *  PROCESSED & CUSTOM_SEARCH: Basically all the request minus those which the user doesn't have power to approve.
         **/
         for (final RaApprovalRequestInfo reqInfo : reqInfos) {
-            final ApprovalRequestGUIInfo approvalRequestGuiInfo = new ApprovalRequestGUIInfo(reqInfo, raLocaleBean, raAccessBean);
+            final ApprovalRequestGUIInfo approvalRequestGuiInfo = new ApprovalRequestGUIInfo(reqInfo, raLocaleBean, raAccessBean, raMasterApiProxyBean);
             if (searchRequest.isSearchingWaitingForMe() && approvalRequestGuiInfo.isCanApprove() && !raInfoMap.isEmpty()) {
                 guiInfos.add(approvalRequestGuiInfo);
             } else if (searchRequest.isSearchingPending() && (approvalRequestGuiInfo.isRequestedByMe() || approvalRequestGuiInfo.isCanView())) {
@@ -235,7 +235,7 @@ public class RaManageRequestsBean implements Serializable {
                 case ID: return o1.getId().compareTo(o2.getId()) * sortDir;
                 case CA: return o1.getCa().compareToIgnoreCase(o2.getCa()) * sortDir;
                 case TYPE: return o1.getType().compareToIgnoreCase(o2.getType()) * sortDir;
-                case DISPLAY_NAME: return o1.getDisplayName().compareToIgnoreCase(o2.getDisplayName()) * sortDir;
+                case DISPLAY_NAME: return o1.getDisplayName().compareToIgnoreCase(o2.getDisplayName()) * sortDir; // TODO: check if this is affected if we redact SDN
                 case REQUESTER_NAME: return o1.getRequesterName().compareToIgnoreCase(o2.getRequesterName()) * sortDir;
                 case STATUS: return o1.getStatus().compareTo(o2.getStatus()) * sortDir;
                 case REQUEST_DATE:

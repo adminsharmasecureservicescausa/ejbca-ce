@@ -12,13 +12,11 @@
  *************************************************************************/
 package org.cesecore.config;
 
-import org.apache.log4j.Logger;
-
 import java.net.InetAddress;
 import java.net.UnknownHostException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.regex.Pattern;
+
+import org.apache.log4j.Logger;
 
 /**
  * This file handles configuration from cesecore.properties
@@ -39,7 +37,6 @@ public final class CesecoreConfiguration {
     private CesecoreConfiguration() {
     }
 
-    private static final String TRUE = "true";
     private static final String FALSE = "false";
 
     /**
@@ -50,13 +47,6 @@ public final class CesecoreConfiguration {
         String name = ConfigurationHolder.getString("datasource.jndi-name");
 
         return prefix + name;
-    }
-
-    /**
-     * Password used to protect CA keystores in the database.
-     */
-    public static String getCaKeyStorePass() {
-        return ConfigurationHolder.getExpandedString("ca.keystorepass");
     }
 
     /**
@@ -89,17 +79,12 @@ public final class CesecoreConfiguration {
     
         
     /**
-     * The algorithm that should be used to generate random numbers (Random Number Generator Algorithm)
+     * The algorithm that should be used to generate random numbers (Random Number Generator Algorithm).
+     * Defaults to BCPS800HYBRID.
      */
     public static String getCaSerialNumberAlgorithm() {
-        return ConfigurationHolder.getString("ca.rngalgorithm");
-    }
-
-    /**
-     * The date and time from which an expire date of a certificate is to be considered to be too far in the future.
-     */
-    public static String getCaTooLateExpireDate() {
-        return ConfigurationHolder.getExpandedString("ca.toolateexpiredate");
+        String algorithm = ConfigurationHolder.getString("ca.rngalgorithm");
+        return algorithm == null? "BCPS800HYBRID" : algorithm; 
     }
 
     /**
@@ -111,72 +96,6 @@ public final class CesecoreConfiguration {
      */
     public static String getCertificateValidityOffset() {
         return ConfigurationHolder.getExpandedString("certificate.validityoffset");
-    }
-
-    /**
-     * @return true if it is permitted to use an extractable private key in a HSM.
-     */
-    public static boolean isPermitExtractablePrivateKeys() {
-        final String value = ConfigurationHolder.getString("ca.doPermitExtractablePrivateKeys");
-        return value != null && value.trim().equalsIgnoreCase(TRUE);
-    }
-
-    /**
-     * The language that should be used internally for logging, exceptions and approval notifications.
-     */
-    public static String getInternalResourcesPreferredLanguage() {
-        return ConfigurationHolder.getExpandedString("intresources.preferredlanguage");
-    }
-
-    /**
-     * The language used internally if a resource not found in the preferred language
-     */
-    public static String getInternalResourcesSecondaryLanguage() {
-        return ConfigurationHolder.getExpandedString("intresources.secondarylanguage");
-    }
-
-    /**
-     * Sets pre-defined EC curve parameters for the implicitlyCA facility.
-     */
-    public static String getEcdsaImplicitlyCaQ() {
-        return ConfigurationHolder.getExpandedString("ecdsa.implicitlyca.q");
-    }
-
-    /**
-     * Sets pre-defined EC curve parameters for the implicitlyCA facility.
-     */
-    public static String getEcdsaImplicitlyCaA() {
-        return ConfigurationHolder.getExpandedString("ecdsa.implicitlyca.a");
-    }
-
-    /**
-     * Sets pre-defined EC curve parameters for the implicitlyCA facility.
-     */
-    public static String getEcdsaImplicitlyCaB() {
-        return ConfigurationHolder.getExpandedString("ecdsa.implicitlyca.b");
-    }
-
-    /**
-     * Sets pre-defined EC curve parameters for the implicitlyCA facility.
-     */
-    public static String getEcdsaImplicitlyCaG() {
-        return ConfigurationHolder.getExpandedString("ecdsa.implicitlyca.g");
-    }
-
-    /**
-     * Sets pre-defined EC curve parameters for the implicitlyCA facility.
-     */
-    public static String getEcdsaImplicitlyCaN() {
-        return ConfigurationHolder.getExpandedString("ecdsa.implicitlyca.n");
-    }
-
-    /**
-     * Flag indicating if the BC provider should be removed before installing it again. When developing and re-deploying alot this is needed so you
-     * don't have to restart JBoss all the time. In production it may cause failures because the BC provider may get removed just when another thread
-     * wants to use it. Therefore the default value is false.
-     */
-    public static boolean isDevelopmentProviderInstallation() {
-        return TRUE.equalsIgnoreCase(ConfigurationHolder.getString("development.provider.installation"));
     }
 
     /** Parameter to specify if retrieving CAInfo and CA from CAAdminSession should be cached, and in that case for how long. */
@@ -270,16 +189,6 @@ public final class CesecoreConfiguration {
     }
 
     /**
-     * Option if we should keep internal CA keystores in the CAData table to be compatible with CeSecore 1.1/EJBCA 5.0.
-     * Default to true. Set to false when all nodes in a cluster have been upgraded to CeSecore 1.2/EJBCA 5.1 or later,
-     * then internal keystore in CAData will be replaced with a foreign key in to the migrated entry in CryptotokenData.
-     */
-    public static boolean isKeepInternalCAKeystores() {
-        final String value = ConfigurationHolder.getString("db.keepinternalcakeystores");
-        return value == null || !value.trim().equalsIgnoreCase("false");
-    }
-
-    /**
      * When we run in a cluster, each node should have it's own identifier. By default we use the DNS name.
      */
     public static String getNodeIdentifier() {
@@ -297,60 +206,6 @@ public final class CesecoreConfiguration {
             ConfigurationHolder.updateConfigurationWithoutBackup(PROPERTY_NAME, value);
         }
         return value;
-    }
-
-    /** Oid tree for GOST32410 */
-    public static String getOidGost3410() {
-        return ConfigurationHolder.getString("extraalgs.gost3410.oidtree");
-    }
-
-    /** Oid tree for DSTU4145 */
-    public static String getOidDstu4145() {
-        return ConfigurationHolder.getString("extraalgs.dstu4145.oidtree");
-    }
-
-    /** Returns extraalgs such as GOST, DSTU */
-    public static List<String> getExtraAlgs() {
-        return ConfigurationHolder.getPrefixedPropertyNames("extraalgs");
-    }
-
-    /** Returns title of the algorithm */
-    public static String getExtraAlgTitle(String algName) {
-        return ConfigurationHolder.getString("extraalgs." + algName.toLowerCase() + ".title");
-    }
-
-    /** Returns "subalgorithms", e.g. different keylengths or curves */
-    public static List<String> getExtraAlgSubAlgs(String algName) {
-        return ConfigurationHolder.getPrefixedPropertyNames("extraalgs." + algName + ".subalgs");
-    }
-
-    public static String getExtraAlgSubAlgTitle(String algName, String subAlg) {
-        String name = ConfigurationHolder.getString("extraalgs." + algName + ".subalgs." + subAlg + ".title");
-        if (name == null) {
-            // Show the algorithm name, if it has one
-            String end = ConfigurationHolder.getString("extraalgs." + algName + ".subalgs." + subAlg + ".name");
-            // Otherwise, show the key name in the configuration
-            if (end == null) { end = subAlg; }
-            name = ConfigurationHolder.getString("extraalgs." + algName + ".title") + " " + end;
-        }
-        return name;
-    }
-
-    public static String getExtraAlgSubAlgName(String algName, String subAlg) {
-        String name = ConfigurationHolder.getString("extraalgs." + algName + ".subalgs." + subAlg + ".name");
-        if (name == null) {
-            // Not a named algorithm
-            name = getExtraAlgSubAlgOid(algName, subAlg);
-        }
-        return name;
-    }
-
-    public static String getExtraAlgSubAlgOid(String algName, String subAlg) {
-        final String oidTree = ConfigurationHolder.getString("extraalgs." + algName + ".oidtree");
-        final String oidEnd = ConfigurationHolder.getString("extraalgs." + algName + ".subalgs." + subAlg + ".oid");
-
-        if (oidEnd != null && oidTree != null) { return oidTree + "." + oidEnd; }
-        return oidEnd;
     }
 
     /**
@@ -383,11 +238,10 @@ public final class CesecoreConfiguration {
         return Boolean.TRUE.toString().equalsIgnoreCase(ConfigurationHolder.getString("databaseprotection.enableverify"));
     }
 
-    public static boolean getCaKeepOcspExtendedService() {
-        return Boolean.parseBoolean(ConfigurationHolder.getString("ca.keepocspextendedservice").toLowerCase());
-    }
-
-    /** @return the number of rows that should be fetched at the time when creating CRLs. */
+    /** @return the number of rows that should be fetched at the time when creating CRLs. 
+     * @deprecated since 9.5.0, only retained for upgrades. Use the value from GlobalCesecoreConfiguration
+     */
+    @Deprecated(since = "9.5.0")
     public static int getDatabaseRevokedCertInfoFetchSize() {
         return (int) getLongValue("database.crlgenfetchsize", 500000L, "rows");
     }
@@ -395,68 +249,12 @@ public final class CesecoreConfiguration {
     /**
      * Whether EJBCA should request ordered fetching of revoked certificates when generating CRLs.
      * This is a workaround for MS-SQL.
+     * 
+     * @deprecated since 9.5.0, only retained for upgrades. Use the value from GlobalCesecoreConfiguration
      */
+    @Deprecated(since = "9.5.0")
     public static boolean getDatabaseRevokedCertInfoFetchOrdered() {
         return Boolean.TRUE.toString().equalsIgnoreCase(ConfigurationHolder.getString("database.crlgenfetchordered"));
-    }
-
-    /**
-     * Used just in {@link #getForbiddenCharacters()}. The method is called very
-     * often so we declare this String in the class so it does not have to be
-     * each time the method is called.
-     */
-    final static private String FORBIDDEN_CARACTERS_KEY = "forbidden.characters";
-    /**
-     * Characters forbidden in fields to be stored in the DB.
-     * @return all forbidden characters.
-     */
-    public static char[] getForbiddenCharacters() {
-        // Using 'instance().getString' instead of 'getString' since an empty
-        // String (size 0) must be returned when the property is defined without
-        // any value.
-        final String s = ConfigurationHolder.instance().getString(FORBIDDEN_CARACTERS_KEY);
-        if (s==null) {
-            return ConfigurationHolder.getDefaultValue(FORBIDDEN_CARACTERS_KEY).toCharArray();
-        }
-        return s.toCharArray();
-    }
-
-    /**
-     * @return true if sign mechanisms that uses PKCS#11 for hashing should be disabled, 
-     * if no value is defined for pkcs11.disableHashingSignMechanisms default value is true.
-     */
-    public static boolean p11disableHashingSignMechanisms() {
-        final String value = ConfigurationHolder.getString("pkcs11.disableHashingSignMechanisms");
-        return value==null || Boolean.parseBoolean(value.trim());
-    }
-
-    /** @return true key store content of Crypto Tokens should be cached. */
-    public static boolean isKeyStoreCacheEnabled() {
-        return Boolean.parseBoolean(ConfigurationHolder.getString("cryptotoken.keystorecache"));
-    }
-
-    /** @return a list of enabled TLS protocol versions and cipher suites */
-    /*
-     * Java 6: http://docs.oracle.com/javase/6/docs/technotes/guides/security/SunProviders.html#SunJSSEProvider
-     *  TLS versions: SSLv3, TLSv1, SSLv2Hello
-     * Java 7: http://docs.oracle.com/javase/7/docs/technotes/guides/security/SunProviders.html#SunJSSEProvider
-     *  TLS versions: SSLv3, TLSv1, TLSv1.1, TLSv1.2
-     *  Cipher suites with SHA384 and SHA256 are available only for TLS 1.2 or later.
-     * Java 8: http://docs.oracle.com/javase/8/docs/technotes/guides/security/SunProviders.html#SunJSSEProvider
-     *  TLS versions: SSLv3, TLSv1, TLSv1.1, TLSv1.2
-     *  Cipher suites with SHA384 and SHA256 are available only for TLS 1.2 or later.
-     */
-    public static String[] getAvailableCipherSuites() {
-        final List<String> availableCipherSuites = new ArrayList<>();
-        for (int i=0; i<255; i++) {
-            final String key = "authkeybind.ciphersuite." + i;
-            final String value = ConfigurationHolder.getString(key);
-            if (value==null || !value.contains(AVAILABLE_CIPHER_SUITES_SPLIT_CHAR)) {
-                continue;
-            }
-            availableCipherSuites.add(value);
-        }
-        return availableCipherSuites.toArray(new String[0]);
     }
 
     /**
@@ -468,7 +266,10 @@ public final class CesecoreConfiguration {
      * -1 means no limit (and not "off"). The default is 100 000.
      *
      * @see #getCTCacheEnabled
+     * 
+     * @deprecated Only used for upgrades to 9.2.0 and later
      */
+    @Deprecated(since = "9.2.0")
     public static long getCTCacheMaxEntries() {
         return getLongValue("ct.cache.maxentries", 100000L, "number of entries in cache");
     }
@@ -476,12 +277,19 @@ public final class CesecoreConfiguration {
     /**
      * How many milliseconds between periodic cache cleanup. The cleanup routine is only
      * run when the cache is filled with too many entries.
+     * 
+     * @deprecated Only used for upgrades to 9.2.0 and later
      */
+    @Deprecated(since = "9.2.0")
     public static long getCTCacheCleanupInterval() {
         return getLongValue("ct.cache.cleanupinterval", 10000L, "milliseconds between periodic cache cleanup");
     }
 
-    /** Whether caching of SCTs should be enabled. The default is true. */
+    /** Whether caching of SCTs should be enabled. The default is true. 
+     * 
+     * @deprecated Only used for upgrades to 9.2.0 and later
+     */
+    @Deprecated(since = "9.2.0")
     public static boolean getCTCacheEnabled() {
         final String value = ConfigurationHolder.getString("ct.cache.enabled");
         return value == null || !value.trim().equalsIgnoreCase(FALSE);
@@ -491,7 +299,10 @@ public final class CesecoreConfiguration {
      * Whether log availability should be tracked, and requests should "fast fail"
      * whenever a log is known to be down. A log is "known to be down" when it
      * is either unreachable or responds with an HTTP error status to a request.
+     * 
+     * @deprecated Only used for upgrades to 9.2.0 and later
      */
+    @Deprecated(since = "9.2.0")
     public static boolean getCTFastFailEnabled() {
         final String value = ConfigurationHolder.getString("ct.fastfail.enabled");
         return value == null || !value.trim().equalsIgnoreCase(FALSE);
@@ -500,17 +311,12 @@ public final class CesecoreConfiguration {
     /**
      * How long time (in milliseconds) EJBCA should wait until trying to use a log
      * which has failed to respond to a request.
+     * 
+     *  @deprecated Only used for upgrades to 9.2.0 and later
      */
+    @Deprecated(since = "9.2.0")
     public static long getCTFastFailBackOff() {
         return getLongValue("ct.fastfail.backoff", 1000L, "milliseconds");
-    }
-
-    /**
-     * @return true if key should be unmodifiable after generation.
-     */
-    public static boolean makeKeyUnmodifiableAfterGeneration() {
-        final String value = ConfigurationHolder.getString("pkcs11.makeKeyUnmodifiableAfterGeneration");
-        return value!=null && Boolean.parseBoolean(value.trim());
     }
     
     /**
@@ -522,9 +328,4 @@ public final class CesecoreConfiguration {
         return (customClassWhitelist != null ? customClassWhitelist : "");
     }
 
-    public static boolean useLegacyPkcs12Keystore() {
-        return ConfigurationHolder.getString("ca.use_legacy_pkcs12_keystore") == null
-                ? false
-                : Boolean.valueOf(ConfigurationHolder.getString("keystore.use_legacy_pkcs12"));
-    }
 }

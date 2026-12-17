@@ -15,12 +15,12 @@ package org.cesecore.audit.log;
 import java.util.HashMap;
 import java.util.Map;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
-import org.apache.commons.lang.time.StopWatch;
+import org.apache.commons.lang3.time.StopWatch;
 import org.apache.log4j.Logger;
 import org.cesecore.audit.AuditDevicesConfig;
 import org.cesecore.audit.audit.LogServiceState;
@@ -61,8 +61,9 @@ public class InternalSecurityEventsLoggerSessionBean implements InternalSecurity
             throw new AuditRecordStorageException("Security audit logging is currently disabled.");
         }
         final Map<Class<?>, Object> ejbs = getEjbs();
+        final var loggerIds = AuditDevicesConfig.getAllDeviceIds();
         boolean anyFailures = false;
-        for (final String loggerId : AuditDevicesConfig.getAllDeviceIds()) {
+        for (final String loggerId : loggerIds) {
             try {
                 StopWatch sw = null;
                 if(LOG.isDebugEnabled()){

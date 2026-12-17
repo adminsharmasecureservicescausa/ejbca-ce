@@ -18,9 +18,11 @@ import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.cert.X509Certificate;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.cmp.PKIHeader;
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.GeneralName;
@@ -31,14 +33,15 @@ import org.cesecore.certificates.ca.X509CAInfo;
 import org.cesecore.certificates.ca.catoken.CAToken;
 import org.cesecore.certificates.ca.catoken.CATokenConstants;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.CryptoTokenSessionLocal;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
 import org.ejbca.config.CmpConfiguration;
 import org.ejbca.core.ejb.EjbBridgeSessionLocal;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * Message handler for certificate request confirmation message.
@@ -50,8 +53,6 @@ import org.ejbca.core.ejb.EjbBridgeSessionLocal;
  * 
  * However, EJBCA does not keep track of the transaction and always responds
  * with a ResponseStatus.SUCCESS Certificate Confirmation ACK.
- * 
- * @version $Id$
  */
 public class ConfirmationMessageHandler extends BaseCmpMessageHandler implements ICmpMessageHandler {
 	
@@ -90,13 +91,13 @@ public class ConfirmationMessageHandler extends BaseCmpMessageHandler implements
 			cresp.setSender(cmpRequestMessage.getRecipient());
 			cresp.setRecipient(cmpRequestMessage.getSender());
 			cresp.setTransactionId(cmpRequestMessage.getTransactionId());
-			if (StringUtils.equals(responseProtection, "pbe")) {
+			if (Strings.CS.equals(responseProtection, "pbe")) {
 			    try {
                     setPbeParameters(cresp, cmpRequestMessage, authenticated);
                 } catch (InvalidCmpProtectionException e) {
                     throw new IllegalArgumentException(e);
                 }
-			} else if (StringUtils.equals(responseProtection, "signature")) {
+			} else if (Strings.CS.equals(responseProtection, "signature")) {
 			    signResponse(cresp, cmpRequestMessage);
 			}
             try {
@@ -115,7 +116,7 @@ public class ConfirmationMessageHandler extends BaseCmpMessageHandler implements
 	private void setPbeParameters(final BaseCmpMessage cmpResponseMessage, final BaseCmpMessage cmpRequestMessage, final boolean authenticated) throws InvalidCmpProtectionException {
         final String keyId = CmpMessageHelper.getStringFromOctets(cmpRequestMessage.getHeader().getSenderKID());
         String sharedSecret = cmpConfiguration.getAuthenticationParameter(CmpConfiguration.AUTHMODULE_HMAC, confAlias);
-        if(StringUtils.equals(sharedSecret, "-")) {
+        if(Strings.CS.equals(sharedSecret, "-")) {
             try {
                 final X509CAInfo cainfo = getCAInfo(cmpRequestMessage.getRecipient().getName().toString());
                 sharedSecret = cainfo.getCmpRaAuthSecret();
@@ -123,12 +124,21 @@ public class ConfirmationMessageHandler extends BaseCmpMessageHandler implements
                 LOG.error("Exception during CMP response protection: ", e);
             }
         }
-        // We don't need to check the shared secret in client mode (= the EndEntiy password) because PBE protection is only supported in RA mode
-        CmpPbeVerifyer verifyer = new CmpPbeVerifyer(cmpRequestMessage.getMessage());
-        String owfAlg = verifyer.getOwfOid();
-        String macAlg = verifyer.getMacOid();
-        int iterationCount = verifyer.getIterationCount();
-        cmpResponseMessage.setPbeParameters(keyId, sharedSecret, owfAlg, macAlg, iterationCount);
+        final ASN1ObjectIdentifier protectionAlg = cmpRequestMessage.getMessage().getHeader().getProtectionAlg().getAlgorithm();
+        if (protectionAlg.equals(PKCSObjectIdentifiers.id_PBMAC1)) {
+            CmpPbmac1Verifyer verifyer = new CmpPbmac1Verifyer(cmpRequestMessage.getMessage());
+            final String prfAlg = verifyer.getPrfOid();
+            final String macAlg = verifyer.getMacOid();
+            final int iterationCount = verifyer.getIterationCount();
+            final int dkLen = verifyer.getDkLen();
+            cmpResponseMessage.setPbmac1Parameters(keyId, sharedSecret, prfAlg, macAlg, iterationCount, dkLen);
+        } else {
+            CmpPbeVerifyer verifyer = new CmpPbeVerifyer(cmpRequestMessage.getMessage());
+            String owfAlg = verifyer.getOwfOid();
+            String macAlg = verifyer.getMacOid();
+            int iterationCount = verifyer.getIterationCount();
+            cmpResponseMessage.setPbeParameters(keyId, sharedSecret, owfAlg, macAlg, iterationCount);
+        }
 	}
 	
 	private void signResponse(CmpConfirmResponseMessage cresp, BaseCmpMessage cmpRequestMessage) {
@@ -148,13 +158,18 @@ public class ConfirmationMessageHandler extends BaseCmpMessageHandler implements
             final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(caToken.getCryptoTokenId());
             cresp.setSignKeyInfo(caInfo.getCertificateChain(), cryptoToken.getPrivateKey(
                     caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN)), 
-                    cryptoToken.getSignProviderName());
+                    caToken.getSignatureAlgorithm(), cryptoToken.getSignProviderName());
             final AlgorithmIdentifier protectionAlgorithm = cmpRequestMessage.getHeader().getProtectionAlg();
             if (protectionAlgorithm != null) {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("Confirm request message (update) header has protection alg: " + protectionAlgorithm.getAlgorithm().getId());
                 }
-                cresp.setPreferredDigestAlg(AlgorithmTools.getDigestFromSigAlg(protectionAlgorithm.getAlgorithm().getId()));
+                // We don't need a default digest algorithm, if setPreferredDigestAlg is null, the sender cert's algorithm will be used
+                cresp.setPreferredDigestAlg(AlgorithmTools.getDigestFromSigAlgAndHandleParameters(protectionAlgorithm, null));
+                if (cresp.getMessage() == null) {
+                    // We need to propagate the request information forward to know to use PSS if possible when signing the response
+                    cresp.setMessage(cmpRequestMessage.getMessage());
+                }
             } else if (LOG.isDebugEnabled()) {
                 LOG.debug("CMP Confirm message header has no protection alg, using default alg in response.");
             }
@@ -170,7 +185,7 @@ public class ConfirmationMessageHandler extends BaseCmpMessageHandler implements
         CAInfo caInfo = null;
         final String caDnDefault;
         
-        caInfo = caSession.getCAInfoInternal(CertTools.stringToBCDNString(caDn).hashCode(), null, true);
+        caInfo = caSession.getCAInfoInternal(DnComponents.stringToBCDNString(caDn).hashCode(), null, true);
         
         // Null caInfo, try with the default ca from cmp alias
         if (caInfo == null) {
@@ -180,9 +195,9 @@ public class ConfirmationMessageHandler extends BaseCmpMessageHandler implements
                 LOG.error("No CMP Default CA exists in Alias");
                 throw new CADoesntExistsException("No CMP DefaultCA exists");
             } else {
-                caDnDefault = CertTools.stringToBCDNString(cmpDefaultCA);
+                caDnDefault = DnComponents.stringToBCDNString(cmpDefaultCA);
                 caInfo = caSession.getCAInfoInternal(caDnDefault.hashCode(), null, true);
-                LOG.info("Could not find Recipient CA with DN '" + CertTools.stringToBCDNString(caDn) + "'."
+                LOG.info("Could not find Recipient CA with DN '" + DnComponents.stringToBCDNString(caDn) + "'."
                         + " Trying to use CMP DefaultCA instead with DN '" + caDnDefault + "' (" + caDnDefault.hashCode() + ").");
             }
         }

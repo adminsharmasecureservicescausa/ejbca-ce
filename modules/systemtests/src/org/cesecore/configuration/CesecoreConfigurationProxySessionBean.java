@@ -12,25 +12,21 @@
  *************************************************************************/
 package org.cesecore.configuration;
 
-import javax.ejb.Stateless;
-
-import org.cesecore.certificates.ocsp.cache.OcspConfigurationCache;
 import org.cesecore.config.ConfigurationHolder;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.util.StringTools;
+
+import com.keyfactor.util.string.StringConfigurationCache;
+
+import jakarta.ejb.Stateless;
 
 /**
- * @version $Id$
  * 
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CesecoreConfigurationProxySessionRemote")
+@Stateless
 public class CesecoreConfigurationProxySessionBean implements CesecoreConfigurationProxySessionRemote {
 
     @Override
     public void setConfigurationValue(String key, String value) {
-        ConfigurationHolder.updateConfiguration(key, value);
-        StringTools.CharSet.reset(); // reset reading of forbidden characters of we changed that
-        OcspConfigurationCache.INSTANCE.reloadConfiguration();
+        ConfigurationHolder.updateConfiguration(key, value);      
     }
 
     @Override
@@ -38,4 +34,9 @@ public class CesecoreConfigurationProxySessionBean implements CesecoreConfigurat
         return ConfigurationHolder.getExpandedString(key);
     }
 
+    @Deprecated(since = "9.5.0")
+    @Override
+    public char[] getForbiddenCharacters() {
+        return StringConfigurationCache.INSTANCE.getForbiddenCharacters();
+    }
 }

@@ -37,9 +37,9 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-import javax.servlet.ServletContext;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpSession;
+import jakarta.servlet.ServletContext;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.authentication.AuthenticationFailedException;
@@ -51,13 +51,10 @@ import org.cesecore.authentication.tokens.PublicAccessAuthenticationToken;
 import org.cesecore.authentication.tokens.X509CertificateAuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration;
-import org.cesecore.certificates.util.AlgorithmConstants;
 import org.cesecore.config.AvailableExtendedKeyUsagesConfiguration;
 import org.cesecore.config.OAuthConfiguration;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.roles.Role;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
+import org.cesecore.dto.RoleDataDto;
+import org.cesecore.dto.RoleDataDtoBuilder;
 import org.easymock.EasyMock;
 import org.ejbca.config.CmpConfiguration;
 import org.ejbca.config.GlobalConfiguration;
@@ -70,6 +67,13 @@ import org.ejbca.util.HttpTools;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.certificate.SimpleCertGenerator;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.KeyTools;
+import org.cesecore.authorization.AuthorizationCache;
 
 /**
  *
@@ -90,8 +94,8 @@ public final class EjbcaWebBeanImplUnitTest {
     private static final String[] BEARER_TOKEN_FINGERPRINTS = { "fp111", "fp222" };
     private static final OAuth2Principal TEST_CLAIMS = OAuth2Principal.builder().setIssuer("Issuer").setSubject("Subject").setOid("2.999.123").build();
     private static final String OAUTH_PROVIDER_NAME = "OAuth Provider 123";
-    private static final List<Role> ADMIN_ROLES = new ArrayList<>(Arrays.asList(new Role(null, "Test Role")));
-    
+    private static final List<RoleDataDto> ADMIN_ROLES = new ArrayList<>(Arrays.asList(new RoleDataDtoBuilder().setName("Test Role").build()));
+
     private static X509Certificate[] allAdminCerts;
     
     private static X509Certificate adminCert;
@@ -110,9 +114,9 @@ public final class EjbcaWebBeanImplUnitTest {
     
     private byte[] tlsSession;
     private boolean alreadyInitialized;
-    private boolean alreadyFetchedOauthConfig;
     private String bearerToken;
     private String bearerTokenFingerprint;
+    private String idToken;
     
     
     @BeforeClass
@@ -121,8 +125,17 @@ public final class EjbcaWebBeanImplUnitTest {
         final KeyPair kp = KeyTools.genKeys(AlgorithmConstants.SIGALG_ED25519, AlgorithmConstants.KEYALGORITHM_ED25519);
         allAdminCerts = new X509Certificate[2];
         // Serial numbers are randomized, so these certs are random 
-        allAdminCerts[0] = CertTools.genSelfCert(CERT_DN, 7, null, kp.getPrivate(), kp.getPublic(), AlgorithmConstants.SIGALG_ED25519, false);
-        allAdminCerts[1] = CertTools.genSelfCert(CERT_DN, 7, null, kp.getPrivate(), kp.getPublic(), AlgorithmConstants.SIGALG_ED25519, false);
+        for(int i = 0; i < 2; i++) {
+            allAdminCerts[i] = SimpleCertGenerator.forTESTLeafCert()
+                    .setSubjectDn(CERT_DN)
+                    .setIssuerDn(CERT_DN)
+                    .setValidityDays(7)
+                    .setIssuerPrivKey(kp.getPrivate())
+                    .setEntityPubKey(kp.getPublic())
+                    .setSignatureAlgorithm(AlgorithmConstants.SIGALG_ED25519)
+                    .setLdapOrder(true)
+                    .generateCertificate();
+        }
     }
 
     @Before
@@ -140,9 +153,9 @@ public final class EjbcaWebBeanImplUnitTest {
         mockedAuthToken = null;
         tlsSession = TLS_SESSION_1;
         alreadyInitialized = false;
-        alreadyFetchedOauthConfig = false;
         setClientCertNumber(1);
         setBearerTokenNumber(1);
+        idToken = null;
         dummyOAuthConfig = new OAuthConfiguration();
     }
     
@@ -177,30 +190,40 @@ public final class EjbcaWebBeanImplUnitTest {
         expect(mockedRequest.getServerName()).andReturn(MOCKED_SERVER_NAME);
         expect(mockedRequest.getRemoteAddr()).andReturn(MOCKED_REMOTE_ADDR);
     }
-    
+
+    private void expectAccessTokenCheckAndReturn(final String encodedToken) {
+        expect(mockedRequest.getHeader(HttpTools.AUTHORIZATION_HEADER)).andReturn(null);
+        expect(mockedRequest.getSession(true)).andReturn(mockedSession);
+        expect(mockedSession.getAttribute("ejbca.bearer.token")).andReturn(encodedToken);
+    }
+
+    private void expectIdTokenCheckAndReturn(final String encodedToken) {
+        expect(mockedRequest.getHeader(HttpTools.AUTHORIZATION_HEADER)).andReturn(null);
+        expect(mockedRequest.getSession(true)).andReturn(mockedSession);
+        expect(mockedSession.getAttribute("ejbca.id.token")).andReturn(encodedToken);
+    }
+
     private void expectExtractCertificate() {
-        expect(mockedRequest.getAttribute("javax.servlet.request.X509Certificate")).andReturn(new X509Certificate[] { adminCert });
-        expect(mockedRequest.getAttribute("javax.servlet.request.ssl_session_id")).andReturn(tlsSession);
+        expect(mockedRequest.getAttribute("jakarta.servlet.request.X509Certificate")).andReturn(new X509Certificate[] { adminCert });
+        expect(mockedRequest.getAttribute("jakarta.servlet.request.ssl_session_id")).andReturn(tlsSession);
         expect(mockedRequest.getAttribute("javax.servlet.request.ssl_session")).andReturn(null);
-        expect(mockedRequest.getHeader(HttpTools.AUTHORIZATION_HEADER)).andReturn(null);
-        expect(mockedRequest.getSession(true)).andReturn(mockedSession);
-        expect(mockedSession.getAttribute("ejbca.bearer.token")).andReturn(null);
+        expectAccessTokenCheckAndReturn(null);
+        expectIdTokenCheckAndReturn(null);
     }
-    
+
     private void expectExtractBearerToken() {
-        expect(mockedRequest.getAttribute("javax.servlet.request.X509Certificate")).andReturn(null);
-        expect(mockedRequest.getAttribute("javax.servlet.request.ssl_session_id")).andReturn(tlsSession);
+        expect(mockedRequest.getAttribute("jakarta.servlet.request.X509Certificate")).andReturn(null);
+        expect(mockedRequest.getAttribute("jakarta.servlet.request.ssl_session_id")).andReturn(tlsSession);
         expect(mockedRequest.getAttribute("javax.servlet.request.ssl_session")).andReturn(null);
-        expect(mockedRequest.getHeader(HttpTools.AUTHORIZATION_HEADER)).andReturn(null);
-        expect(mockedRequest.getSession(true)).andReturn(mockedSession);
-        expect(mockedSession.getAttribute("ejbca.bearer.token")).andReturn(bearerToken);
+        expectAccessTokenCheckAndReturn(bearerToken);
+        expectIdTokenCheckAndReturn(idToken);
     }
-    
+
     @SuppressWarnings("unchecked")
     private void expectCertAuthWithoutRole() {
         mockedAuthToken = EasyMock.createStrictMock(X509CertificateAuthenticationToken.class);
         allMockObjects.add(mockedAuthToken);
-        expect(ejbs.getWebAuthenticationProviderSession().authenticateUsingClientCertificate(same(adminCert))).andReturn(mockedAuthToken);
+        expect(ejbs.getWebAuthenticationProviderSession().authenticateUsingClientCertificate(same(adminCert))).andReturn((X509CertificateAuthenticationToken) mockedAuthToken);
         expect(ejbs.getEndEntityManagementSession().checkIfCertificateBelongToUser(adminSerial, ISSUER_DN)).andReturn(true);
         expect(ejbs.getCertificateStoreSession().findCertificateByIssuerAndSerno(ISSUER_DN, adminSerial)).andReturn(adminCert);
         expect(ejbs.getRoleSession().getRolesAuthenticationTokenIsMemberOf(mockedAuthToken)).andReturn(Collections.emptyList());
@@ -229,11 +252,8 @@ public final class EjbcaWebBeanImplUnitTest {
         allMockObjects.add(oauthToken);
         expect(oauthToken.getClaims()).andReturn(TEST_CLAIMS);
         expect(oauthToken.getPublicKeyBase64Fingerprint()).andReturn(bearerTokenFingerprint);
-        if (!alreadyFetchedOauthConfig) {
-            expect(ejbs.getGlobalConfigurationSession().getCachedConfiguration(OAuthConfiguration.OAUTH_CONFIGURATION_ID)).andReturn(dummyOAuthConfig);
-            alreadyFetchedOauthConfig = true;
-        }
-        expect(ejbs.getWebAuthenticationProviderSession().authenticateUsingOAuthBearerToken(same(dummyOAuthConfig), eq(bearerToken))).andReturn(oauthToken);
+        expect(ejbs.getGlobalConfigurationSession().getCachedConfiguration(OAuthConfiguration.OAUTH_CONFIGURATION_ID)).andReturn(dummyOAuthConfig);
+        expect(ejbs.getWebAuthenticationProviderSession().authenticateUsingOAuthBearerToken(same(dummyOAuthConfig), eq(bearerToken), eq(idToken))).andReturn(oauthToken);
         expect(oauthToken.getProviderLabel()).andReturn(OAUTH_PROVIDER_NAME).anyTimes();
         expect(ejbs.getRoleSession().getRolesAuthenticationTokenIsMemberOf(oauthToken)).andReturn(ADMIN_ROLES);
         ejbs.getSecurityEventsLoggerSession().log(same(EjbcaEventTypes.ADMINWEB_ADMINISTRATORLOGGEDIN), same(EventStatus.SUCCESS), same(EjbcaModuleTypes.ADMINWEB), 
@@ -278,12 +298,11 @@ public final class EjbcaWebBeanImplUnitTest {
     
     @Test
     public void noToken() throws Exception {
-        expect(mockedRequest.getAttribute("javax.servlet.request.X509Certificate")).andReturn(null);
-        expect(mockedRequest.getAttribute("javax.servlet.request.ssl_session_id")).andReturn(tlsSession);
+        expect(mockedRequest.getAttribute("jakarta.servlet.request.X509Certificate")).andReturn(null);
+        expect(mockedRequest.getAttribute("jakarta.servlet.request.ssl_session_id")).andReturn(tlsSession);
         expect(mockedRequest.getAttribute("javax.servlet.request.ssl_session")).andReturn(null);
-        expect(mockedRequest.getHeader(HttpTools.AUTHORIZATION_HEADER)).andReturn(null);
-        expect(mockedRequest.getSession(true)).andReturn(mockedSession);
-        expect(mockedSession.getAttribute("ejbca.bearer.token")).andReturn(null);
+        expectAccessTokenCheckAndReturn(null);
+        expectIdTokenCheckAndReturn(null);
         expectRequestGetters();
         expectErrorPageInitiaization(true);
         replayAll();
@@ -319,7 +338,7 @@ public final class EjbcaWebBeanImplUnitTest {
         expectExtractBearerToken();
         expectRequestGetters();
         expect(ejbs.getGlobalConfigurationSession().getCachedConfiguration(OAuthConfiguration.OAUTH_CONFIGURATION_ID)).andReturn(dummyOAuthConfig);
-        expect(ejbs.getWebAuthenticationProviderSession().authenticateUsingOAuthBearerToken(same(dummyOAuthConfig), eq(bearerToken))).andReturn(null);
+        expect(ejbs.getWebAuthenticationProviderSession().authenticateUsingOAuthBearerToken(same(dummyOAuthConfig), eq(bearerToken), isNull())).andReturn(null);
         expectErrorPageInitiaization(true);
         replayAll();
         try {
@@ -338,7 +357,7 @@ public final class EjbcaWebBeanImplUnitTest {
         expectRequestGetters();
         mockedAuthToken = EasyMock.createStrictMock(X509CertificateAuthenticationToken.class);
         allMockObjects.add(mockedAuthToken);
-        expect(ejbs.getWebAuthenticationProviderSession().authenticateUsingClientCertificate(same(adminCert))).andReturn(mockedAuthToken);
+        expect(ejbs.getWebAuthenticationProviderSession().authenticateUsingClientCertificate(same(adminCert))).andReturn((X509CertificateAuthenticationToken) mockedAuthToken);
         expect(ejbs.getEndEntityManagementSession().checkIfCertificateBelongToUser(adminSerial, ISSUER_DN)).andReturn(false);
         expectErrorPageInitiaization(false);
         replayAll();
@@ -399,6 +418,20 @@ public final class EjbcaWebBeanImplUnitTest {
         assertEquals("Admin should have an authentication token", mockedAuthToken, ejbcaWebBean.getAdminObject());
     }
 
+    /**
+     * Like clientCert, but expected authentication to be cached. This method
+     * is used by the {@link #updateNumberChange()} test case.
+     */
+    private void clientCertCached() throws Exception {
+        expectExtractCertificate();
+        expect(ejbs.getAuthorizationSession().isAuthorized(same(mockedAuthToken), eq(TEST_ACCESS_RESOURCE))).andReturn(true);
+        replayAll();
+        ejbcaWebBean.initialize(mockedRequest, TEST_ACCESS_RESOURCE);
+        verifyAll();
+        assertEquals("Wrong admin fingerprint", adminFingerprint, ejbcaWebBean.getCertificateFingerprint());
+        assertEquals("Admin should have an authentication token", mockedAuthToken, ejbcaWebBean.getAdminObject());
+    }
+
     /** Tests successful authentication without client certificate but with OAuth2 token */
     @Test
     public void bearerToken() throws Exception {
@@ -412,15 +445,29 @@ public final class EjbcaWebBeanImplUnitTest {
         assertNull("Certificate fingerprint should be null", ejbcaWebBean.getCertificateFingerprint());
         assertEquals("Admin should have an authentication token", mockedAuthToken, ejbcaWebBean.getAdminObject());
     }
-    
+
+    /** Tests successful authentication without client certificate but with OAuth2 token with an ID token */
+    @Test
+    public void oauthIdToken() throws Exception {
+        idToken = "dummy id token";
+        expectExtractBearerToken();
+        expectRequestGetters();
+        expectSuccessfulBearerTokenAuth();
+        expectSuccessfulAuthInitialization(true);
+        replayAll();
+        ejbcaWebBean.initialize(mockedRequest, TEST_ACCESS_RESOURCE);
+        verifyAll();
+        assertNull("Certificate fingerprint should be null", ejbcaWebBean.getCertificateFingerprint());
+        assertEquals("Admin should have an authentication token", mockedAuthToken, ejbcaWebBean.getAdminObject());
+    }
+
     @Test
     public void certWithoutRoleButAuthorizedBearerToken() throws Exception {
-        expect(mockedRequest.getAttribute("javax.servlet.request.X509Certificate")).andReturn(new X509Certificate[] { adminCert });
-        expect(mockedRequest.getAttribute("javax.servlet.request.ssl_session_id")).andReturn(tlsSession);
+        expect(mockedRequest.getAttribute("jakarta.servlet.request.X509Certificate")).andReturn(new X509Certificate[] { adminCert });
+        expect(mockedRequest.getAttribute("jakarta.servlet.request.ssl_session_id")).andReturn(tlsSession);
         expect(mockedRequest.getAttribute("javax.servlet.request.ssl_session")).andReturn(null);
-        expect(mockedRequest.getHeader(HttpTools.AUTHORIZATION_HEADER)).andReturn(null);
-        expect(mockedRequest.getSession(true)).andReturn(mockedSession);
-        expect(mockedSession.getAttribute("ejbca.bearer.token")).andReturn(bearerToken);
+        expectAccessTokenCheckAndReturn(bearerToken);
+        expectIdTokenCheckAndReturn(null);
         expectRequestGetters();
         // First, EJBCA tries to authenticate with client cert 
         expectCertAuthWithoutRole();
@@ -491,6 +538,29 @@ public final class EjbcaWebBeanImplUnitTest {
         clientCert(); // should perform authentication again
         resetAll();
         tlsSession = TLS_SESSION_3;
+        clientCert(); // should also perform authentication again
+    }
+
+    /**
+     * Simulates an incremented update number in AccessTreeUpdateData, which
+     * can happen in clustered environments, when a role is modified on a
+     * different EJBCA node.
+     */
+    @Test
+    public void updateNumberChange() throws Exception {
+        // Do an initial authentication to populate the authState field.
+        clientCert();
+        int initialUpdateNumber = AuthorizationCache.INSTANCE.getLastUpdateNumber();
+        reset(allMockObjects.toArray()); // can't use resetAll, since that would replace the mocked authenticationToken also
+
+        // Second time, the authentication should be cached until
+        // the update number changes.
+        clientCertCached();
+        resetAll();
+
+        // This time, we bump the update number (note that the AuthorizationCache
+        // is a different cache than the authState field).
+        AuthorizationCache.INSTANCE.clear(initialUpdateNumber + 1);
         clientCert(); // should also perform authentication again
     }
     

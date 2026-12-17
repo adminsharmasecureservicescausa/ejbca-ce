@@ -12,12 +12,11 @@
  *************************************************************************/
 package org.cesecore.certificates.crl;
 
-import javax.ejb.Remote;
+import jakarta.ejb.Remote;
 
 /**
  * Remote interface for CreateCRLSession
  * 
- * @version $Id$
  */
 @Remote
 public interface CrlStoreSessionRemote extends CrlStoreSession {

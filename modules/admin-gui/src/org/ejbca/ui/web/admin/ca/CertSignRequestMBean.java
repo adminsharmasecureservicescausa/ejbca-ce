@@ -15,14 +15,15 @@ package org.ejbca.ui.web.admin.ca;
 import java.io.Serializable;
 import java.util.Map;
 
-import javax.annotation.PostConstruct;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ViewScoped;
-import javax.faces.context.FacesContext;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServletRequest;
+import jakarta.annotation.PostConstruct;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.Part;
 
-import org.apache.myfaces.custom.fileupload.UploadedFile;
+import org.apache.commons.io.IOUtils;
 import org.cesecore.authorization.control.StandardRules;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.ui.web.admin.BaseManagedBean;
@@ -35,16 +36,17 @@ import org.ejbca.ui.web.admin.cainterface.CAInterfaceBean;
  * JSF MBean backing the ca cert sign page.
  *
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class CertSignRequestMBean extends BaseManagedBean implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
-    private CAInterfaceBean caBean;
+    private transient CAInterfaceBean caBean;
     private String selectedCaName;
     private int selectedCaId;
-    private UploadedFile uploadedFile;
+    private int selectedCaType;
+    private transient Part uploadedFile;
     
     public CertSignRequestMBean() {
         super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.CAVIEW.resource());
@@ -54,16 +56,11 @@ public class CertSignRequestMBean extends BaseManagedBean implements Serializabl
     public void init() {
         EditCaUtil.navigateToManageCaPageIfNotPostBack();
         
-        final HttpServletRequest request = (HttpServletRequest) FacesContext.getCurrentInstance().getExternalContext().getRequest();
-        try {
-            caBean = SessionBeans.getCaBean(request);
-        } catch (ServletException e) {
-            throw new IllegalStateException("Could not initiate CAInterfaceBean", e);
-        }
-        
+    
         final Map<String, Object> requestMap = FacesContext.getCurrentInstance().getExternalContext().getRequestMap();
         selectedCaName = (String) requestMap.get("selectedCaName");
         selectedCaId = (Integer) requestMap.get("selectedCaId");
+        selectedCaType = (Integer) requestMap.get("selectedCaType");
 
     }
     
@@ -71,22 +68,23 @@ public class CertSignRequestMBean extends BaseManagedBean implements Serializabl
         return getEjbcaWebBean().getText("CANAME") + " : " + selectedCaName;
     }
 
-    public UploadedFile getUploadedFile() {
+    public Part getUploadedFile() {
         return uploadedFile;
     }
 
-    public void setUploadedFile(final UploadedFile uploadedFile) {
+    public void setUploadedFile(final Part uploadedFile) {
         this.uploadedFile = uploadedFile;
     }
     
-    public String signRequest() {
-        final byte[] fileBuffer = EditCaUtil.getUploadedFileBuffer(uploadedFile);
+    public String signRequest() {     
         try {
-            if (caBean.createAuthCertSignRequest(selectedCaId, fileBuffer)) {
+            final byte[] fileBuffer = IOUtils.toByteArray(uploadedFile.getInputStream(), uploadedFile.getSize());
+            if (getCaBean().createAuthCertSignRequest(selectedCaId, fileBuffer)) {
                 final Map<String, Object> facesContextRequestMap = FacesContext.getCurrentInstance().getExternalContext().getRequestMap();
                 facesContextRequestMap.put("filemode", EditCaUtil.CERTREQGENMODE);
-                facesContextRequestMap.put(SESSION.CA_INTERFACE_BEAN, caBean);
+                facesContextRequestMap.put(SESSION.CA_INTERFACE_BEAN, getCaBean());
                 facesContextRequestMap.put("caname", selectedCaName);
+                facesContextRequestMap.put("caType", selectedCaType);
                 return EditCaUtil.DISPLAY_RESULT_NAV;
             }
             return "";
@@ -94,6 +92,18 @@ public class CertSignRequestMBean extends BaseManagedBean implements Serializabl
             addNonTranslatedErrorMessage(e);
             return "";
         }
+    }
+
+    public CAInterfaceBean getCaBean() {
+        if (caBean == null) {
+            final HttpServletRequest request = (HttpServletRequest) FacesContext.getCurrentInstance().getExternalContext().getRequest();
+            try {
+                caBean = SessionBeans.getCaBean(request);
+            } catch (ServletException e) {
+                throw new IllegalStateException("Could not initiate CAInterfaceBean", e);
+            }
+        }
+        return caBean;
     }
 
 }

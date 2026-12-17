@@ -27,7 +27,7 @@ import java.security.cert.CertificateException;
 import java.util.Date;
 import java.util.Enumeration;
 
-import org.apache.commons.lang.RandomStringUtils;
+import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -38,6 +38,7 @@ import org.cesecore.certificates.ca.CaSessionRemote;
 import org.cesecore.certificates.ca.IllegalNameException;
 import org.cesecore.certificates.ca.catoken.CATokenConstants;
 import org.cesecore.certificates.certificate.CertificateConstants;
+import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.CertificateInfo;
 import org.cesecore.certificates.certificate.CertificateStoreSessionRemote;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
@@ -48,18 +49,12 @@ import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.configuration.GlobalConfigurationSessionRemote;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.EJBTools;
 import org.cesecore.util.EjbRemoteHelper;
-import org.cesecore.util.FileTools;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.ejb.keyrecovery.KeyRecoverySessionRemote;
 import org.ejbca.core.ejb.ra.EndEntityExistsException;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionRemote;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
 import org.ejbca.core.model.ra.CustomFieldException;
@@ -71,6 +66,13 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.FileTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 
 /**
@@ -243,12 +245,12 @@ public class KeyRecoveryImportCommand extends BaseRaCommand {
             boolean randomUser = false;
             if (username == null) {
                 getLogger().info("No username parameter supplied, creating a randomized username based on CN UID, SERIALNUMBER, or 'user', in order of existence.");
-                final String seq = RandomStringUtils.randomAlphanumeric(20);
-                String userPart = CertTools.getPartFromDN(CertTools.getSubjectDN(userCertificate), "CN");
+                final String seq = RandomStringUtils.secure().nextAlphanumeric(20);
+                String userPart = DnComponents.getPartFromDN(CertTools.getSubjectDN(userCertificate), "CN");
                 if (userPart == null) {
-                    userPart = CertTools.getPartFromDN(CertTools.getSubjectDN(userCertificate), "UID");                    
+                    userPart = DnComponents.getPartFromDN(CertTools.getSubjectDN(userCertificate), "UID");                    
                     if (userPart == null) {
-                        userPart = CertTools.getPartFromDN(CertTools.getSubjectDN(userCertificate), "SERIALNUMBER");                    
+                        userPart = DnComponents.getPartFromDN(CertTools.getSubjectDN(userCertificate), "SERIALNUMBER");                    
                         if (userPart == null) {
                             userPart = "user"; 
                         }
@@ -271,10 +273,11 @@ public class KeyRecoveryImportCommand extends BaseRaCommand {
             } else {
                 getLogger().info("Adding new end entity with username: " + username);
                 // Use status GENERATED so that we don't create end entities that can be enrolled
-                final EndEntityInformation userdata = new EndEntityInformation(username, CertTools.getSubjectDN(userCertificate), cainfo.getCAId(), CertTools.getSubjectAlternativeName(userCertificate), 
-                        CertTools.getEMailAddress(userCertificate), EndEntityConstants.STATUS_GENERATED, new EndEntityType(EndEntityTypes.ENDUSER), endentityprofileid, certificateprofileid, null,
-                        null, SecConst.TOKEN_SOFT_P12, null);
-                final String randompwd = RandomStringUtils.randomAlphanumeric(20);
+                final EndEntityInformation userdata = new EndEntityInformation(username, CertTools.getSubjectDN(userCertificate), cainfo.getCAId(), DnComponents.getSubjectAlternativeName(userCertificate), 
+                        DnComponents.getEMailAddress(userCertificate), EndEntityConstants.STATUS_GENERATED, new EndEntityType(EndEntityTypes.ENDUSER), endentityprofileid, certificateprofileid, null,
+                        null, EndEntityConstants.TOKEN_SOFT_P12, null);
+                final String randompwd = RandomStringUtils.secure().nextAlphanumeric(20);
+
                 userdata.setPassword(randompwd);
                 userdata.setKeyRecoverable(true);
                 endEntityManagementSession.addUser(getAuthenticationToken(), userdata, false);                
@@ -314,6 +317,8 @@ public class KeyRecoveryImportCommand extends BaseRaCommand {
             getLogger().error("The configured CA does not exist: " + eepve.getMessage());
         } catch (NoSuchProviderException nspe) {
             getLogger().error("ERROR, BouncyCastle provider does not exist: " + nspe.getMessage());
+        } catch (CertificateCreateException e) {
+            getLogger().error("ERROR, Key Encrypt key of the CA is not set: " + e.getMessage());
         } 
         return CommandResult.FUNCTIONAL_FAILURE;
     }

@@ -39,6 +39,8 @@ public interface AcmeOrder {
     void setFinalize(String finalize);
 
     List<AcmeIdentifier> getIdentifiers();
+    
+    List<String> getIdentifiersAsString();
 
     void setIdentifiers(List<AcmeIdentifier> identifiers);
 
@@ -63,6 +65,16 @@ public interface AcmeOrder {
     void setUsername(String name);
 
     String getUsername();
+    
+    boolean isDeviceAttestation();
+    
+    String getDeviceAttestationSubjectCn();
+    
+    void setDeviceAttestationSubjectCn(String cn);
+    
+    List<String> getAuthorizationUrls();
+    
+    void setAuthorizationUrls(List<String> urls);
 
     float getLatestVersion();
 
@@ -73,4 +85,13 @@ public interface AcmeOrder {
     void setIsActive(boolean isActive);
 
     boolean getIsActive();
+    
+    void setReplaces(String replaces);
+    
+    String getReplaces();
+
+    void setReplaced(boolean replaced);
+
+    boolean getReplaced();
+
 }

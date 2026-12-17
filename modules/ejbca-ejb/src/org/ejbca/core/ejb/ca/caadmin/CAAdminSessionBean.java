@@ -13,7 +13,6 @@
 package org.ejbca.core.ejb.ca.caadmin;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.InvalidKeyException;
@@ -48,22 +47,33 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.Resource;
-import javax.ejb.EJB;
-import javax.ejb.EJBException;
-import javax.ejb.SessionContext;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.xml.bind.DatatypeConverter;
+import com.keyfactor.CesecoreException;
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.CertificateWrapper;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.certificate.SimpleCertGenerator;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyStoreTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.BaseCryptoToken;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import com.keyfactor.util.keys.token.pkcs11.NoSuchSlotException;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.math.IntRange;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.IntegerRange;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.its.ITSCertificate;
 import org.bouncycastle.jce.X509KeyUsage;
@@ -74,8 +84,6 @@ import org.bouncycastle.oer.its.ieee1609dot2.basetypes.Hostname;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.CesecoreException;
-import org.cesecore.ErrorCode;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.enums.EventType;
 import org.cesecore.audit.enums.EventTypes;
@@ -110,6 +118,9 @@ import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.ca.CitsCaInfo;
 import org.cesecore.certificates.ca.CmsCertificatePathMissingException;
 import org.cesecore.certificates.ca.CvcCABase;
+import org.cesecore.certificates.ca.ChimeraCa;
+import org.cesecore.certificates.ca.IllegalNameException;
+import org.cesecore.certificates.ca.IllegalValidityException;
 import org.cesecore.certificates.ca.InvalidAlgorithmException;
 import org.cesecore.certificates.ca.X509CA;
 import org.cesecore.certificates.ca.X509CAInfo;
@@ -120,16 +131,17 @@ import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceNotActiveE
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceRequest;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceRequestException;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceResponse;
-import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceTypes;
 import org.cesecore.certificates.ca.extendedservices.IllegalExtendedCAServiceRequestException;
+import org.cesecore.certificates.ca.kfenroll.ProxyCaInfo;
 import org.cesecore.certificates.ca.ssh.SshCaInfo;
 import org.cesecore.certificates.certificate.CertificateConstants;
+import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.CertificateRevokeException;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.certificates.certificate.CertificateWrapper;
 import org.cesecore.certificates.certificate.IllegalKeyException;
 import org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration;
+import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
 import org.cesecore.certificates.certificate.request.CertificateResponseMessage;
 import org.cesecore.certificates.certificate.request.PKCS10RequestMessage;
 import org.cesecore.certificates.certificate.request.RequestMessage;
@@ -140,49 +152,37 @@ import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.certificates.crl.CrlStoreSessionLocal;
-import org.cesecore.certificates.crl.RevokedCertInfo;
+import org.cesecore.certificates.crl.DeltaCrlException;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.certificates.ocsp.exception.NotSupportedException;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
 import org.cesecore.certificates.util.dn.DNFieldsUtil;
+import org.cesecore.config.GlobalCaConfiguration;
+import org.cesecore.config.InvalidConfigurationException;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.keybind.CertificateImportException;
 import org.cesecore.keybind.InternalKeyBinding;
 import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
 import org.cesecore.keybind.InternalKeyBindingNameInUseException;
 import org.cesecore.keybind.InternalKeyBindingNonceConflictException;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenAuthenticationFailedException;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
 import org.cesecore.keys.token.CryptoTokenNameInUseException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.CryptoTokenSessionLocal;
 import org.cesecore.keys.token.IllegalCryptoTokenException;
 import org.cesecore.keys.token.NullCryptoToken;
-import org.cesecore.keys.token.PKCS11CryptoToken;
 import org.cesecore.keys.token.SoftCryptoToken;
-import org.cesecore.keys.token.p11.exception.NoSuchSlotException;
-import org.cesecore.keys.util.KeyTools;
+import org.cesecore.keys.util.CvcKeyTools;
 import org.cesecore.keys.validation.KeyValidatorSessionLocal;
 import org.cesecore.keys.validation.Validator;
 import org.cesecore.roles.management.RoleSessionLocal;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
 import org.cesecore.util.ECAUtils;
-import org.cesecore.util.EJBTools;
-import org.cesecore.util.StringTools;
 import org.cesecore.util.ValidityDate;
 import org.cesecore.util.ui.DynamicUiProperty;
 import org.ejbca.config.CmpConfiguration;
 import org.ejbca.config.EjbcaConfiguration;
-import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.ejb.approval.ApprovalProfileSessionLocal;
 import org.ejbca.core.ejb.approval.ApprovalSessionLocal;
@@ -191,12 +191,12 @@ import org.ejbca.core.ejb.audit.enums.EjbcaModuleTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaServiceTypes;
 import org.ejbca.core.ejb.ca.publisher.PublisherSessionLocal;
 import org.ejbca.core.ejb.ca.revoke.RevocationSessionLocal;
+import org.ejbca.core.ejb.crl.CrlCreationParams;
 import org.ejbca.core.ejb.crl.PublishingCrlSessionLocal;
 import org.ejbca.core.ejb.ra.EndEntityAccessSessionLocal;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionLocal;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
-import org.ejbca.core.ejb.ra.userdatasource.UserDataSourceSessionLocal;
 import org.ejbca.core.ejb.services.ServiceSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.model.approval.ApprovalDataVO;
@@ -208,23 +208,33 @@ import org.ejbca.core.model.approval.approvalrequests.ActivateCATokenApprovalReq
 import org.ejbca.core.model.approval.profile.ApprovalProfile;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.core.model.ca.caadmin.extendedcaservices.BaseSigningCAServiceInfo;
-import org.ejbca.core.model.ca.caadmin.extendedcaservices.CmsCAServiceInfo;
 import org.ejbca.core.model.ca.caadmin.extendedcaservices.KeyRecoveryCAServiceInfo;
 import org.ejbca.core.model.ca.publisher.BasePublisher;
 import org.ejbca.core.model.ca.publisher.CustomPublisherContainer;
 import org.ejbca.core.model.ra.ExtendedInformationFields;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileNotFoundException;
-import org.ejbca.core.model.ra.userdatasource.BaseUserDataSource;
 import org.ejbca.core.model.services.ServiceConfiguration;
 import org.ejbca.cvc.CardVerifiableCertificate;
 import org.ejbca.util.CAIdTools;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import jakarta.ejb.EJB;
+import jakarta.ejb.EJBException;
+import jakarta.ejb.SessionContext;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.xml.bind.DatatypeConverter;
 
 /**
  * Manages CAs in EJBCA.
  *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CAAdminSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRemote {
 
@@ -275,8 +285,6 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
     private SecurityEventsLoggerSessionLocal auditSession;
     @EJB
     private ServiceSessionLocal serviceSession;
-    @EJB
-    private UserDataSourceSessionLocal userDataSourceSession;
 
     @Resource
     private SessionContext sessionContext;
@@ -287,6 +295,13 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
      * Internal localization of logs and errors
      */
     private static final InternalEjbcaResources intres = InternalEjbcaResources.getInstance();
+
+    /**
+     * Operations that implicitly trigger CRL generation (such as renewal) should not "freeze"
+     * for minutes or hours if there's a backlog of expired certificates to archive.
+     * So don't spend more than 30 seconds on archival.
+     */
+    private static final long MAX_CRL_ARCHIVAL_SECS = 30;
 
     @PostConstruct
     public void postConstruct() {
@@ -341,7 +356,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         caInfo.setStatus(getCaStatus(caInfo));
 
         // Since it's acceptable that SubjectDN (and CAId) changes, in initializing we'll simply kill the old uninitialized CA and then recreate it if anything has changed.
-        int calculatedCAId = CertTools.stringToBCDNString(caInfo.getSubjectDN()).hashCode();
+        int calculatedCAId = DnComponents.stringToBCDNString(caInfo.getSubjectDN()).hashCode();
         int currentCAId = caInfo.getCAId();
         if (calculatedCAId != currentCAId) {
             caSession.removeCA(authenticationToken, currentCAId);
@@ -383,19 +398,6 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 throw new IllegalStateException(e);
             }
         }
-
-        if (caInfo.getSignedBy() != CAInfo.SIGNEDBYEXTERNALCA) {
-            try {
-                renewAndRevokeCmsCertificate(authenticationToken, caInfo.getCAId());
-            } catch (CADoesntExistsException e) {
-                // getCAInfo should have thrown this exception already
-                throw new IllegalStateException(e);
-            } catch (CAOfflineException | CertificateRevokeException e) {
-                // This should not happen.
-                // The user can ignore these errors if he/she does not use CMS
-                log.error("Failed to renew extended service (CMS) certificates for ca '" + caInfo.getName() + "'.", e);
-            }
-        }
     }
 
     @Override
@@ -433,19 +435,6 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             }
         }
 
-        // Update Approval Profiles
-        final Map<Integer, String> approvalProfiles = approvalProfileSession.getApprovalProfileIdToNameMap();
-        for (int appProfId : approvalProfiles.keySet()) {
-            final ApprovalProfile approvalProfile = approvalProfileSession.getApprovalProfile(appProfId);
-            if (approvalProfile.updateCAIds(fromId, toId, toDN)) {
-                String name = approvalProfile.getProfileName();
-                if (log.isDebugEnabled()) {
-                    log.debug("Changing CA Ids in Approval Profile " + name);
-                }
-                approvalProfileSession.changeApprovalProfile(authenticationToken, approvalProfile);
-            }
-        }
-
         // Update End-Entities
         final Collection<EndEntityInformation> endEntities = endEntityAccessSession.findAllUsersByCaIdNoAuth(fromId);
         for (EndEntityInformation endEntityInfo : endEntities) {
@@ -456,19 +445,6 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 endEntityManagementSession.updateCAId(authenticationToken, endEntityInfo.getUsername(), toId);
             } catch (NoSuchEndEntityException e) {
                 log.error("End entity " + endEntityInfo.getUsername() + " could no longer be found", e);
-            }
-        }
-
-        // Update Data Sources
-        final Map<Integer, String> dataSources = userDataSourceSession.getUserDataSourceIdToNameMap(authenticationToken);
-        for (Integer dataSourceId : dataSources.keySet()) {
-            final BaseUserDataSource dataSource = userDataSourceSession.getUserDataSource(authenticationToken, dataSourceId);
-            if (CAIdTools.updateCAIds(dataSource, fromId, toId, toDN)) {
-                String name = dataSources.get(dataSourceId);
-                if (log.isDebugEnabled()) {
-                    log.debug("Changing CA Ids in User Data Source " + name);
-                }
-                userDataSourceSession.changeUserDataSource(authenticationToken, name, dataSource);
             }
         }
 
@@ -508,18 +484,6 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             }
         }
 
-        // Update System Configuration
-        GlobalConfiguration globalConfig = (GlobalConfiguration) globalConfigurationSession
-                .getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
-        if (globalConfig != null) {
-            if (CAIdTools.updateCAIds(globalConfig, fromId, toId, toDN)) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Changing CA Ids in System Configuration");
-                }
-                globalConfigurationSession.saveConfiguration(authenticationToken, globalConfig);
-            }
-        }
-
         // Update CMP Configuration
         // Only "Default CA" contains a reference to the Subject DN. All other fields reference the CAs by CA name.
         CmpConfiguration cmpConfig = (CmpConfiguration) globalConfigurationSession.getCachedConfiguration(CmpConfiguration.CMP_CONFIGURATION_ID);
@@ -540,24 +504,6 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 authenticationToken, toId,
                 intres.getLocalizedMessage("caadmin.updatedcaid", fromId, toId, toDN)
         );
-    }
-
-    @Override
-    public void renewAndRevokeCmsCertificate(final AuthenticationToken admin, int caid)
-            throws AuthorizationDeniedException, CADoesntExistsException, CAOfflineException, CertificateRevokeException {
-        CAInfo cainfo = caSession.getCAInfo(admin, caid);
-        for (final ExtendedCAServiceInfo next : cainfo.getExtendedCAServiceInfos()) {
-            if (next instanceof CmsCAServiceInfo) {
-                List<Certificate> cmscerts = ((CmsCAServiceInfo) next).getCertificatePath();
-                if (cmscerts != null) {
-                    X509Certificate cmscert = (X509Certificate) cmscerts.get(0);
-                    final CertificateDataWrapper cdw = certificateStoreSession.getCertificateData(CertTools.getFingerprintAsString(cmscert));
-                    revocationSession.revokeCertificate(admin, cdw, cainfo.getCRLPublishers(), new Date(),
-                            RevokedCertInfo.REVOCATION_REASON_UNSPECIFIED, cainfo.getSubjectDN());
-                }
-                initExternalCAService(admin, caid, next);
-            }
-        }
     }
 
     private CA createCAObject(CAInfo cainfo, CAToken catoken, CertificateProfile certprofile) throws InvalidAlgorithmException {
@@ -589,7 +535,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         } else if (cainfo.getCAType() == X509CAInfo.CATYPE_CITS) {
             log.info("Creating an CITS CA: " + cainfo.getName());
             CitsCaInfo citsCainfo = (CitsCaInfo) cainfo;
-            
+
             ca = (CA) CAFactory.INSTANCE.getCitsCaImpl(citsCainfo);
             ca.setCAToken(catoken);
             // Set certificate policies in profile object
@@ -628,8 +574,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             log.trace(">createCA: " + cainfo.getName());
         }
         final int caid = cainfo.getCAId();
-        // Check that administrator has superadminstrator rights.
-        if (!authorizationSession.isAuthorizedNoLogging(admin, StandardRules.ROLE_ROOT.resource())) {
+        if (!authorizationSession.isAuthorizedNoLogging(admin, StandardRules.CAADD.resource())) {
             final String detailsMsg = intres.getLocalizedMessage("caadmin.notauthorizedtocreateca", cainfo.getName());
             logAuditEvent(
                     EventTypes.ACCESS_CONTROL, EventStatus.FAILURE,
@@ -672,21 +617,25 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                     "Not possible to create CVC CA when there is a unique (issuerDN, serialNumber) index in the database.");
         }
         // Create CAToken
+        final CA ca;
+        final CryptoToken cryptoToken;
+        CertificateProfile certprofile;
         final CAToken caToken = cainfo.getCAToken();
         int cryptoTokenId = caToken.getCryptoTokenId();
-        final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
+        cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
         // The certificate profile used for the CAs certificate
-        CertificateProfile certprofile = certificateProfileSession.getCertificateProfile(cainfo.getCertificateProfileId());
+        certprofile = certificateProfileSession.getCertificateProfile(cainfo.getCertificateProfileId());
         // Create CA
-        CA ca = createCAObject(cainfo, caToken, certprofile);
+        ca = createCAObject(cainfo, caToken, certprofile);
         if (cainfo.getStatus() != CAConstants.CA_UNINITIALIZED) {
             // See if CA token is OK before storing CA, but skip if no keys can be guaranteed to exist.
             try {
                 cryptoToken.testKeyPair(caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYTEST));
             } catch (InvalidKeyException e1) {
-                throw new RuntimeException("The CA's test key alias points to an invalid key.", e1);
+                throw new IllegalStateException("The CA's test key alias points to an invalid key.", e1);
             }
         }
+
         // Store CA in database, so we can generate keys using the ca token session.
         try {
             caSession.addCA(admin, ca);
@@ -716,13 +665,14 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 caSession.editCA(admin, ca, true);
             } catch (CADoesntExistsException e) {
                 logAuditEvent(
-                        EventTypes.CA_EDITING, EventStatus.FAILURE,
-                        admin, caid,
-                        intres.getLocalizedMessage("caadmin.canotexistsid", caid)
+                    EventTypes.CA_EDITING, EventStatus.FAILURE,
+                    admin, caid,
+                    intres.getLocalizedMessage("caadmin.canotexistsid", caid)
                 );
                 throw new EJBException(e);
             }
         }
+
         if (log.isTraceEnabled()) {
             log.trace("<createCA: " + cainfo.getName());
         }
@@ -763,12 +713,11 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         // Publish CA certificates if CA is initialized
         publishCACertificate(admin, ca.getCertificateChain(), ca.getCRLPublishers(), ca.getSubjectDN());
         if (castatus == CAConstants.CA_ACTIVE) {// activate External CA Services
-            activateAndPublishExternalCAServices(admin, cainfo.getExtendedCAServiceInfos(), ca);
             try {
                 caSession.editCA(admin, ca, false); // store any activates CA services
                 if (ca.getCaImplType().equals(X509CA.CA_TYPE)) {
                     // create initial CRLs
-                    publishingCrlSession.forceCRL(admin, ca.getCAId());
+                    publishingCrlSession.forceCRL(admin, ca.getCAId(), new CrlCreationParams(MAX_CRL_ARCHIVAL_SECS, TimeUnit.SECONDS));
                     publishingCrlSession.forceDeltaCRL(admin, ca.getCAId());
                 }
             } catch (CADoesntExistsException | CAOfflineException e) {
@@ -781,6 +730,8 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                                 .build()
                 );
                 throw new EJBException(e);
+            } catch (DeltaCrlException e) {
+                // already logged. ignore
             }
         } else {
             log.error("CA status not active when creating CA, extended services not created. CA status: " + castatus);
@@ -803,6 +754,17 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         return castatus;
     }
 
+    private boolean isProhibitedMixedChimeraChain(CA signerCa, String aliasAlternativeCertSign) {
+        String signerCaAltAlg = signerCa.getCAToken().getAlternativeSignatureAlgorithm();
+        if (((aliasAlternativeCertSign == null) && (signerCaAltAlg != null) )) {
+            return true;
+        }
+        if ((aliasAlternativeCertSign != null && signerCaAltAlg == null )) {
+            return true;
+        }
+        return false;
+    }
+
     private List<Certificate> createCertificateChain(AuthenticationToken authenticationToken, CA ca, CryptoToken cryptoToken,
                                                      CertificateProfile certprofile) throws CryptoTokenOfflineException {
         final CAInfo cainfo = ca.getCAInfo();
@@ -821,8 +783,16 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                     log.debug("CAAdminSessionBean : " + cainfo.getSubjectDN());
                 }
                 EndEntityInformation cadata = makeEndEntityInformation(cainfo);
-                cacertificate = ca.generateCertificate(cryptoToken, cadata, cryptoToken.getPublicKey(aliasCertSign), -1, null,
-                        cainfo.getEncodedValidity(), certprofile, sequence, cceConfig);
+                final String aliasAlternativeCertSign = caToken.getAliasFromPurpose(CATokenConstants.CAKEYPUPROSE_ALTERNATIVE_CERTSIGN);
+                if (ca instanceof ChimeraCa && aliasAlternativeCertSign != null) {
+                    ChimeraCa chimeraCa = (ChimeraCa) ca;
+                    cacertificate = chimeraCa.generateCertificate(cryptoToken, cadata, cryptoToken.getPublicKey(aliasCertSign),
+                            cryptoToken.getPublicKey(aliasAlternativeCertSign), -1, null, cainfo.getEncodedValidity(), certprofile, sequence,
+                            cceConfig);
+                } else {
+                    cacertificate = ca.generateCertificate(cryptoToken, cadata, cryptoToken.getPublicKey(aliasCertSign), -1, null,
+                            cainfo.getEncodedValidity(), certprofile, sequence, cceConfig);
+                }
                 if (log.isDebugEnabled()) {
                     log.debug("CAAdminSessionBean : " + CertTools.getSubjectDN(cacertificate));
                 }
@@ -861,8 +831,27 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 // Create CA certificate
                 EndEntityInformation cadata = makeEndEntityInformation(cainfo);
                 CryptoToken signCryptoToken = cryptoTokenSession.getCryptoToken(signca.getCAToken().getCryptoTokenId());
-                final Certificate cacertificate = signca.generateCertificate(signCryptoToken, cadata, cryptoToken.getPublicKey(aliasCertSign), -1,
-                        null, cainfo.getEncodedValidity(), certprofile, sequence, cceConfig);
+                final Certificate cacertificate;
+                final String aliasAlternativeCertSign = caToken.getAliasFromPurpose(CATokenConstants.CAKEYPUPROSE_ALTERNATIVE_CERTSIGN);
+                // We make sure that the sub CA is Chimera/Catalyst if root CA is Chimera/Catalyst
+                if (isProhibitedMixedChimeraChain(signca, aliasAlternativeCertSign)) {
+                    final String msg =  "Sub CA '" + cainfo.getName() + "' should be Chimera/Catalyst CA if and only if Root CA is Chimera/Catalyst CA.";
+                    logAuditEvent(
+                            EventTypes.CA_CREATION, EventStatus.FAILURE,
+                            authenticationToken, caid, msg                 
+                            );
+                    throw new InvalidConfigurationException(msg);
+                }
+                if (ca instanceof ChimeraCa && aliasAlternativeCertSign != null) {
+                    ChimeraCa chimeraCa = (ChimeraCa) signca;
+                    cacertificate = chimeraCa.generateCertificate(signCryptoToken, cadata, cryptoToken.getPublicKey(aliasCertSign),
+                            cryptoToken.getPublicKey(aliasAlternativeCertSign), -1, null, cainfo.getEncodedValidity(), certprofile, sequence,
+                            cceConfig);
+                } else {
+                    cacertificate = signca.generateCertificate(signCryptoToken, cadata, cryptoToken.getPublicKey(aliasCertSign), -1,
+                            null, cainfo.getEncodedValidity(), certprofile, sequence, cceConfig);
+                }
+
                 // Build Certificate Chain
                 List<Certificate> rootcachain = signca.getCertificateChain();
                 certificatechain = new ArrayList<>();
@@ -894,6 +883,50 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
     }
 
+    @Override
+    public Certificate createKeyExchangeCertificate(AuthenticationToken authenticationToken, CA ca, final int cpId)
+        throws CryptoTokenOfflineException, InvalidAlgorithmException, CertificateCreateException,
+        CertificateExtensionException, CAOfflineException, IllegalValidityException,
+        SignatureException, IllegalKeyException, OperatorCreationException, IllegalNameException, AuthorizationDeniedException {
+
+        final String caCommonName = "CN=" + DNFieldsUtil.extractCommonName(ca.getSubjectDN());
+
+        CAToken caToken = ca.getCAToken();
+        final String sequence = caToken.getKeySequence();
+        CryptoToken cryptoToken = cryptoTokenManagementSession.getCryptoToken(caToken.getCryptoTokenId());
+        String encryptKeyAlias = caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT);
+        PublicKey publicKey = cryptoToken.getPublicKey(encryptKeyAlias);
+        final AvailableCustomCertificateExtensionsConfiguration cceConfig = (AvailableCustomCertificateExtensionsConfiguration) globalConfigurationSession.getCachedConfiguration(AvailableCustomCertificateExtensionsConfiguration.CONFIGURATION_ID);
+
+        EndEntityInformation eeInfo = new EndEntityInformation();
+        eeInfo.setDN(caCommonName + CAConstants.KEY_EXCHANGE_CERTIFICATE_SDN_ENDING);
+        eeInfo.setCAId(ca.getCAId());
+        final CertificateProfile cp = certificateProfileSession.getCertificateProfile(cpId);
+
+        final Certificate cert = ca.generateCertificate(
+                cryptoToken,
+                eeInfo,
+                null,
+                publicKey,
+                X509KeyUsage.keyEncipherment,
+                null,
+                null,
+                cp,
+                null,
+                sequence,
+                cceConfig
+        );
+
+        certificateStoreSession.storeCertificate(authenticationToken, cert, CertificateConstants.CERT_USERNAME_SYSTEMCA,
+                                                 CertTools.getFingerprintAsString(cert), CertificateConstants.CERT_ACTIVE,
+                                                 CertificateConstants.CERT_TYPE_ENCRYPTION, cpId,
+                                                 EndEntityConstants.NO_END_ENTITY_PROFILE, CertificateConstants.NO_CRL_PARTITION, null,
+                                                 System.currentTimeMillis(), null);
+
+        log.info("Key Exchange Certificate is created for CA:" + ca.getSubjectDN());
+        return cert;
+    }
+
     private EndEntityInformation makeEndEntityInformation(final CAInfo cainfo) {
         String caAltName = null;
         ExtendedInformation extendedinfo = null;
@@ -911,13 +944,12 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
     @Override
     public void editCA(AuthenticationToken admin, CAInfo cainfo) throws AuthorizationDeniedException, CmsCertificatePathMissingException, InternalKeyBindingNonceConflictException, CaMsCompatibilityIrreversibleException {
-        boolean cmsrenewcert = false;
         final int caid = cainfo.getCAId();
 
         // In uninitialized CAs, the Subject DN might change, and then
         // we need to update the CA ID as well.
         if (cainfo.getStatus() == CAConstants.CA_UNINITIALIZED) {
-            int calculatedCAId = CertTools.stringToBCDNString(cainfo.getSubjectDN()).hashCode();
+            int calculatedCAId = DnComponents.stringToBCDNString(cainfo.getSubjectDN()).hashCode();
             int currentCAId = cainfo.getCAId();
             if (calculatedCAId != currentCAId) {
                 caSession.removeCA(admin, currentCAId);
@@ -932,41 +964,9 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             }
         }
 
-        // Check if extended service certificates are about to be renewed.
-        if (cainfo.getStatus() != CAConstants.CA_UNINITIALIZED) {
-            final Collection<ExtendedCAServiceInfo> extendedCAServiceInfos = cainfo.getExtendedCAServiceInfos();
-            if (extendedCAServiceInfos != null) {
-                for (final ExtendedCAServiceInfo extendedCAServiceInfo : extendedCAServiceInfos) {
-                    if (extendedCAServiceInfo instanceof CmsCAServiceInfo) {
-                        final BaseSigningCAServiceInfo signingInfo = (BaseSigningCAServiceInfo) extendedCAServiceInfo;
-                        cmsrenewcert = signingInfo.getRenewFlag()
-                                || (signingInfo.getCertificatePath() == null && signingInfo.getStatus() == ExtendedCAServiceInfo.STATUS_ACTIVE);
-                    }
-                }
-            }
-        }
-
         // Get CA from database
         try {
             caSession.editCA(admin, cainfo);
-            CACommon ca = caSession.getCA(admin, cainfo.getCAId());
-            if (cainfo.getStatus() != CAConstants.CA_UNINITIALIZED) {
-                // No OCSP Certificate exists that can be renewed.
-                if (cmsrenewcert) {
-                    CmsCAServiceInfo info = (CmsCAServiceInfo) ((CA) ca).getExtendedCAServiceInfo(ExtendedCAServiceTypes.TYPE_CMSEXTENDEDSERVICE);
-                    if (info.getCertificatePath() == null) {
-                        String msg = intres.getLocalizedMessage("caadmin.errormissingcmscertpath", cainfo.getName());
-                        log.error(msg);
-                        throw new CmsCertificatePathMissingException(msg);
-                    }
-                    if (info.getStatus() == ExtendedCAServiceInfo.STATUS_ACTIVE) {
-                        final ArrayList<Certificate> cmscertificate = new ArrayList<>();
-                        cmscertificate.add(info.getCertificatePath().get(0));
-                        // Publish the extended service certificate, but only for active services
-                        publishCACertificate(admin, cmscertificate, ca.getCRLPublishers(), ca.getSubjectDN());
-                    }
-                }
-            }
             // Log Action was done by caSession
         } catch (AuthorizationDeniedException e) {
             final String msg = intres.getLocalizedMessage("caadmin.erroreditca", cainfo.getName());
@@ -1151,6 +1151,92 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
     }
 
     @Override
+    public void updateCrossCaCertificateChain(AuthenticationToken authenticationToken, CAInfo caInfo,
+            Collection<?> crossCertificateChain)
+           throws AuthorizationDeniedException, CertPathValidatorException, EjbcaException, CesecoreException {
+
+        if(caInfo.getCAType()!=CAInfo.CATYPE_X509) {
+            log.info("Alternate cross-certificate chain may only be uploaded for X509 CAs.");
+            return;
+        }
+
+        if (!authorizationSession.isAuthorizedNoLogging(authenticationToken, StandardRules.CAEDIT.resource())) {
+            logAuditEvent(
+                    EventTypes.ACCESS_CONTROL, EventStatus.FAILURE,
+                    authenticationToken, caInfo.getCAId(),
+                    intres.getLocalizedMessage("caadmin.notauthorizedtocertresp", caInfo.getCAId())
+            );
+            return;
+        }
+
+        List<Certificate> validatedChain = null;
+        try {
+            validatedChain = CertTools.createCertChain(crossCertificateChain, new Date());
+        } catch (CertPathValidatorException | InvalidAlgorithmParameterException | NoSuchAlgorithmException | NoSuchProviderException
+                | CertificateException e) {
+            log.error("Uploaded cross certificate chain validation failed: ", e);
+            throw new CertPathValidatorException(e);
+        }
+
+        // validate leaf certificate chain matches CA
+        // subjectDn and public key
+        if(!CertTools.getSubjectDN(validatedChain.get(0)).equalsIgnoreCase(caInfo.getSubjectDN())) {
+            String msg = "Uploaded cross certificate chain leaf certificate did not match CA subjectdn.";
+            log.error(msg);
+            throw new CertPathValidatorException(msg);
+        }
+
+        if(!caInfo.getCertificateChain().get(0).getPublicKey().equals(validatedChain.get(0).getPublicKey())) {
+            String msg = "Uploaded cross certificate chain leaf certificate did not match CA public key.";
+            log.error(msg);
+            throw new CertPathValidatorException(msg);
+        }
+
+        // for internal CAs, we publish the certificate chain unless future roll over
+        // these cross certificates are not stored in CaCertificateCache
+        // in case of OCSP or other scenarios verification should still work as the CA public key is same
+        for (int i=validatedChain.size()-1; i>=0; i--) {
+            String fingerprint = CertTools.getFingerprintAsString(validatedChain.get(i));
+            int signerIndex = i == validatedChain.size()-1 ? i : i+1;
+            String cafp =  CertTools.getFingerprintAsString(validatedChain.get(signerIndex));
+            CertificateDataWrapper certificateDataWrapper = certificateStoreSession.getCertificateData(fingerprint);
+            if (certificateDataWrapper == null) {
+                certificateDataWrapper = certificateStoreSession.storeCertificate(authenticationToken,
+                        validatedChain.get(i), CertificateConstants.CERT_USERNAME_SYSTEMCA, cafp,
+                        CertificateConstants.CERT_ACTIVE, CertificateConstants.CERTTYPE_CROSS_CA_CHAIN,
+                        CertificateProfileConstants.NO_CERTIFICATE_PROFILE, EndEntityConstants.NO_END_ENTITY_PROFILE,
+                        CertificateConstants.NO_CRL_PARTITION, null, System.currentTimeMillis(), null);
+            }
+            if (caInfo.getCRLPublishers() != null) {
+                publisherSession.storeCertificate(authenticationToken, caInfo.getCRLPublishers(), certificateDataWrapper, null, caInfo.getSubjectDN(), null);
+            }
+        }
+
+        String rootCaSubjectDn = CertTools.getSubjectDN(validatedChain.get(validatedChain.size()-1));
+        List<String> fingerprints = new ArrayList<>();
+        for(Certificate c: validatedChain) {
+            fingerprints.add(CertTools.getFingerprintAsString(c));
+        }
+        log.debug("Creating new cross chain with root CA:" + rootCaSubjectDn + "; fingerprints: " + fingerprints);
+        Map<String, List<String>> alternateChains = ((X509CAInfo)caInfo).getAlternateCertificateChains();
+        if(alternateChains==null) {
+            alternateChains = new HashMap<>();
+            ((X509CAInfo)caInfo).setAlternateCertificateChains(alternateChains);
+        }
+        alternateChains.put(rootCaSubjectDn, fingerprints);
+
+        // save CA
+        editCA(authenticationToken, caInfo);
+
+        // similar audit log message as externally signed CA
+        logAuditEvent(
+                EventTypes.CA_EDITING, EventStatus.SUCCESS,
+                authenticationToken, caInfo.getCAId(),
+                intres.getLocalizedMessage("caadmin.crosschainimported", caInfo.getCAId())
+        );
+    }
+
+    @Override
     public void receiveResponse(AuthenticationToken authenticationToken, int caid, ResponseMessage responsemessage, Collection<?> cachain,
                                 String nextKeyAlias) throws AuthorizationDeniedException, CertPathValidatorException, EjbcaException, CesecoreException {
         receiveResponse(authenticationToken, caid, responsemessage, cachain, nextKeyAlias, false);
@@ -1188,20 +1274,20 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 }
                 // Check that CA DN is equal to the certificate response.
                 final String cacertSubjectDN = CertTools.getSubjectDN(cacert);
-                if (!cacertSubjectDN.equals(CertTools.stringToBCDNString(ca.getSubjectDN()))) {
+                if (!cacertSubjectDN.equals(DnComponents.stringToBCDNString(ca.getSubjectDN()))) {
                     boolean fail = true;
-                    if (cacert.getType().equals("CVC") && CertTools.getPartFromDN(ca.getSubjectDN(), "OU") != null) {
-                        // If this is a CVC certificate, we have the ability to have more DN components in the CA subject DN than in the actual 
+                    if (cacert.getType().equals("CVC") && DnComponents.getPartFromDN(ca.getSubjectDN(), "OU") != null) {
+                        // If this is a CVC certificate, we have the ability to have more DN components in the CA subject DN than in the actual
                         // CVC CA certificate (which is limited to C and CN)
-                        final String limitedCVCADN = "CN=" + CertTools.getPartFromDN(ca.getSubjectDN(), "CN") + ",C=" + CertTools.getPartFromDN(ca.getSubjectDN(), "C");
+                        final String limitedCVCADN = "CN=" + DnComponents.getPartFromDN(ca.getSubjectDN(), "CN") + ",C=" + DnComponents.getPartFromDN(ca.getSubjectDN(), "C");
                         if (log.isDebugEnabled()) {
-                            log.debug("Comparing CVC subjectDN '" + cacertSubjectDN + "' to limited CVC CA DN '" + limitedCVCADN + "' after stripping away OU component " + CertTools.getPartFromDN(ca.getSubjectDN(), "OU"));
+                            log.debug("Comparing CVC subjectDN '" + cacertSubjectDN + "' to limited CVC CA DN '" + limitedCVCADN + "' after stripping away OU component " + DnComponents.getPartFromDN(ca.getSubjectDN(), "OU"));
                         }
                         if (cacertSubjectDN.equals(limitedCVCADN)) {
                             // We did have a CVC CA where the database CA DN has an additional OU component, a special case, allow this
                             fail = false;
                         }
-                    } 
+                    }
                     if (fail) {
                         String msg = intres.getLocalizedMessage("caadmin.errorcertrespwrongdn", CertTools.getSubjectDN(cacert), ca.getSubjectDN());
                         log.info(msg);
@@ -1274,7 +1360,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 // Before importing the certificate we want to make sure that the public key matches the CAs private key
                 PublicKey caCertPublicKey = cacert.getPublicKey();
                 // If it is a DV certificate signed by a CVCA, enrich the public key for EC parameters from the CVCA's certificate
-                if (StringUtils.equals(cacert.getType(), "CVC")) {
+                if (Strings.CS.equals(cacert.getType(), "CVC")) {
                     if (caCertPublicKey.getAlgorithm().equals("ECDSA")) {
                         CardVerifiableCertificate cvccert = (CardVerifiableCertificate) cacert;
                         try {
@@ -1282,7 +1368,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                                     .isDV()) {
                                 log.debug("Enriching DV public key with EC parameters from CVCA");
                                 Certificate cvcacert = reqchain.iterator().next();
-                                caCertPublicKey = KeyTools.getECPublicKeyWithParams(caCertPublicKey, cvcacert.getPublicKey());
+                                caCertPublicKey = CvcKeyTools.getECPublicKeyWithParams(caCertPublicKey, cvcacert.getPublicKey());
                             } else {
                                 final String msg = "Trying to receive CA certificate response for a DVCA, but the received certificate's authRole field is not for a DV";
                                 log.debug(msg);
@@ -1362,7 +1448,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 }
                 KeyTools.testKey(cryptoToken.getPrivateKey(nextKeyAlias), caCertPublicKey, cryptoToken.getSignProviderName());
             } catch (InvalidKeyException e) { // java exception
-                throw new IllegalKeyException(e); // cesecore exception
+                throw new IllegalKeyException(getDetailedErrorMessageInvalidKey(e.getMessage(), nextKeyAlias));
             }
         } else {
             // Since we don't specified the nextSignKey, we will just try the current or next CA sign key
@@ -1370,6 +1456,10 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 KeyTools.testKey(cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN)), caCertPublicKey,
                         cryptoToken.getSignProviderName());
             } catch (Exception e1) {
+                boolean currentSignKeyInvalid = false;
+                if (e1 instanceof InvalidKeyException) {
+                    currentSignKeyInvalid = true;
+                }
                 if (log.isDebugEnabled()) {
                     log.debug(
                             "The received certificate response does not match the CAs private signing key for purpose CAKEYPURPOSE_CERTSIGN, trying CAKEYPURPOSE_CERTSIGN_NEXT...");
@@ -1387,25 +1477,48 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                     if (log.isDebugEnabled()) {
                         log.debug(
                                 "The received certificate response does not match the CAs private signing key for purpose CAKEYPURPOSE_CERTSIGN_NEXT either, giving up.");
-                        if ((e2 instanceof InvalidKeyException) || (e2 instanceof IllegalArgumentException)) {
+                        if (e2 instanceof InvalidKeyException) {
+                            String keyAliases = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN) + " and " +
+                                                        catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT);
+                            throw new IllegalKeyException(getDetailedErrorMessageInvalidKey(e2.getMessage(), keyAliases));
+                        }
+                        if (e2 instanceof IllegalArgumentException) {
                             log.trace(e2);
                         } else {
                             // If it's not invalid key or missing authentication code, we want to see more of the error
                             log.debug("Error: ", e2);
                         }
                     }
-                    throw new IllegalKeyException(e2);
+                    if (currentSignKeyInvalid) {
+                        throw new IllegalKeyException(getDetailedErrorMessageInvalidKey(e1.getMessage(),
+                                        catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN) ));
+                    } else {
+                        throw new IllegalKeyException(e2);
+                    }
                 }
             }
         }
     }
 
+    private String getDetailedErrorMessageInvalidKey(String message, String keyAlias) {
+        if (message.equalsIgnoreCase(KeyTools.ERROR_MESSAGE_SIGNING_FAILED)) {
+            return keyAlias + " could not be used to create signature. Suitable algorithm may not be detected or "
+                    + "key(s) may not have signing permission.";
+        }
+        if (message.equalsIgnoreCase(KeyTools.ERROR_MESSAGE_VERIFICATION_FAILED)) {
+            return "Verification failed for keys: " + keyAlias + ". "
+                    + "Please select the correct key from the 'Signed CA key' "
+                    + "drop down at 'Step 2 - Import Certificate' in Admin UI "
+                    + "which is used to generate the certificate.";
+        }
+        return message;
+    }
+
     private void activateNextKeyAndCert(AuthenticationToken authenticationToken, int caid, String nextKeyAlias, final CA ca, final Certificate cacert,
-                                        final List<Certificate> chain, PublicKey caCertPublicKey) throws CryptoTokenOfflineException, EjbcaException, InvalidAlgorithmException,
-            CADoesntExistsException, AuthorizationDeniedException, CAOfflineException {
+                                        final List<Certificate> chain, PublicKey caCertPublicKey)
+            throws CryptoTokenOfflineException, EjbcaException, InvalidAlgorithmException, CADoesntExistsException, AuthorizationDeniedException, CAOfflineException {
         final CAToken catoken = ca.getCAToken();
         final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(catoken.getCryptoTokenId());
-        final String currentSignKeyAlias = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CRLSIGN);
         boolean activatedNextSignKey = false;
         if (nextKeyAlias != null) {
             try {
@@ -1417,7 +1530,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 }
                 KeyTools.testKey(cryptoToken.getPrivateKey(nextKeyAlias), caCertPublicKey, cryptoToken.getSignProviderName());
             } catch (InvalidKeyException e) {
-                throw new EjbcaException(ErrorCode.INVALID_KEY, e);
+                throw new EjbcaException(ErrorCode.INVALID_KEY, getDetailedErrorMessageInvalidKey(e.getMessage(), nextKeyAlias));
             }
             catoken.setNextCertSignKey(nextKeyAlias);
             catoken.activateNextSignKey();
@@ -1430,8 +1543,10 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             } catch (Exception e1) {
                 log.debug(
                         "The received certificate response does not match the CAs private signing key for purpose CAKEYPURPOSE_CERTSIGN, trying CAKEYPURPOSE_CERTSIGN_NEXT...");
+                boolean currentSignKeyInvalid = false;
                 if (e1 instanceof InvalidKeyException) {
                     log.trace(e1);
+                    currentSignKeyInvalid = true;
                 } else {
                     // If it's not invalid key, we want to see more of the error
                     log.debug("Error: ", e1);
@@ -1445,13 +1560,24 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 } catch (Exception e2) {
                     log.debug(
                             "The received certificate response does not match the CAs private signing key for purpose CAKEYPURPOSE_CERTSIGN_NEXT either, giving up.");
-                    if ((e2 instanceof InvalidKeyException) || (e2 instanceof IllegalArgumentException)) {
+                    if (e2 instanceof InvalidKeyException) {
+                        String keyAliases = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN) + " and " +
+                                                    catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT);
+                        throw new EjbcaException(ErrorCode.INVALID_KEY, getDetailedErrorMessageInvalidKey(e2.getMessage(), keyAliases));
+                    }
+                    if (e2 instanceof IllegalArgumentException) {
                         log.trace(e2);
                     } else {
                         // If it's not invalid key or missing authentication code, we want to see more of the error
                         log.debug("Error: ", e2);
                     }
-                    throw new EjbcaException(ErrorCode.INVALID_KEY, e2);
+                    if (currentSignKeyInvalid) {
+                        throw new EjbcaException(ErrorCode.INVALID_KEY,
+                                getDetailedErrorMessageInvalidKey(e1.getMessage(),
+                                        catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN) ));
+                    } else {
+                        throw new EjbcaException(ErrorCode.INVALID_KEY, e2);
+                    }
                 }
             }
         }
@@ -1501,19 +1627,23 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         }
         // Set expire time
         ca.setExpireTime(CertTools.getNotAfter(cacert));
-        
+
         // Before editing the CA, check if it is MS compatible and set parameters accordingly
-        if (ca instanceof X509CA && ((X509CA)ca).isMsCaCompatible() && !nextKeyAlias.equals(currentSignKeyAlias)) {
+        if (ca instanceof X509CA && ((X509CA)ca).isMsCaCompatible()) {
             setMsCompatCAParams(ca);
         }
-        
+
         // Save CA
         caSession.editCA(authenticationToken, ca, true);
         // Publish CA Certificate
         publishCACertificate(authenticationToken, chain, ca.getCRLPublishers(), ca.getSubjectDN());
         // Create initial CRL
-        publishingCrlSession.forceCRL(authenticationToken, caid);
-        publishingCrlSession.forceDeltaCRL(authenticationToken, caid);
+        publishingCrlSession.forceCRL(authenticationToken, caid, new CrlCreationParams(MAX_CRL_ARCHIVAL_SECS, TimeUnit.SECONDS));
+        try {
+            publishingCrlSession.forceDeltaCRL(authenticationToken, caid);
+        } catch (DeltaCrlException e) {
+            //already logged ignore
+        }
     }
 
     private void setMsCompatCAParams(final CA ca) {
@@ -1521,20 +1651,20 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         if (!x509Ca.getUsePartitionedCrl() && x509Ca.getCrlPartitions() == 0) {
             // First time enabling MS Compatibility Mode.
             log.debug("Enabling CRL partitions for MS Compatibility Mode");
-            ((X509CA)ca).setUsePartitionedCrl(true);
-            ((X509CA)ca).setCrlPartitions(1);
-            ((X509CA)ca).setSuspendedCrlPartitions(0);
+            x509Ca.setUsePartitionedCrl(true);
+            x509Ca.setCrlPartitions(1);
+            x509Ca.setSuspendedCrlPartitions(0);
             // Set in CAInfo for immediate effect during CA certificate renewal
-            ((X509CAInfo)ca.getCAInfo()).setUsePartitionedCrl(true);
-            ((X509CAInfo)ca.getCAInfo()).setCrlPartitions(1);
-            ((X509CAInfo)ca.getCAInfo()).setSuspendedCrlPartitions(0);
+            ((X509CAInfo)x509Ca.getCAInfo()).setUsePartitionedCrl(true);
+            ((X509CAInfo)x509Ca.getCAInfo()).setCrlPartitions(1);
+            ((X509CAInfo)x509Ca.getCAInfo()).setSuspendedCrlPartitions(0);
         } else {
             // Suspend previous partition and open a new one.
             log.debug("MS Compatible CA re-keyed. Suspending previous CRL partition");
-            ((X509CA)ca).setCrlPartitions(x509Ca.getCrlPartitions() + 1);
-            ((X509CA)ca).setSuspendedCrlPartitions(x509Ca.getSuspendedCrlPartitions() + 1);
-            ((X509CAInfo)ca.getCAInfo()).setCrlPartitions(((X509CAInfo)ca.getCAInfo()).getCrlPartitions() + 1);
-            ((X509CAInfo)ca.getCAInfo()).setSuspendedCrlPartitions(((X509CAInfo)ca.getCAInfo()).getSuspendedCrlPartitions() + 1);
+            x509Ca.setCrlPartitions(x509Ca.getCrlPartitions() + 1);
+            x509Ca.setSuspendedCrlPartitions(x509Ca.getSuspendedCrlPartitions() + 1);
+            ((X509CAInfo)x509Ca.getCAInfo()).setCrlPartitions(((X509CAInfo)ca.getCAInfo()).getCrlPartitions() + 1);
+            ((X509CAInfo)x509Ca.getCAInfo()).setSuspendedCrlPartitions(((X509CAInfo)ca.getCAInfo()).getSuspendedCrlPartitions() + 1);
         }
     }
 
@@ -1729,6 +1859,16 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
     @Override
     public void importCACertificate(AuthenticationToken admin, String caname, Collection<CertificateWrapper> wrappedCerts)
             throws AuthorizationDeniedException, CAExistsException, IllegalCryptoTokenException, CertificateImportException {
+        importExternalCA(admin, caname, wrappedCerts, null);
+    }
+
+    @Override
+    public void importExternalCA(AuthenticationToken admin, String caname,
+            Collection<CertificateWrapper> wrappedCerts, CAInfo cainfo)
+            throws AuthorizationDeniedException, CAExistsException, IllegalCryptoTokenException, CertificateImportException {
+        if (StringUtils.isBlank(caname)) {
+            throw new CertificateImportException("CA name cannot be empty.");
+        }
         List<Certificate> certificates = EJBTools.unwrapCertCollection(wrappedCerts);
         // Re-order if needed and validate chain
         if (certificates.size() != 1) {
@@ -1746,42 +1886,46 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             throw new CertificateImportException("Only CA certificates can be imported using this function.");
         }
         CACommon ca = null;
-        CAInfo cainfo = null;
 
         // Parameters common for both X509 and CVC CAs
-        int certprofileid = CertTools.isSelfSigned(caCertificate) ? CertificateProfileConstants.CERTPROFILE_FIXED_ROOTCA
-                : CertificateProfileConstants.CERTPROFILE_FIXED_SUBCA;
-        String subjectdn = CertTools.getSubjectDN(caCertificate);
-        String validityString = "0d";
-        int signedby = CertTools.isSelfSigned(caCertificate) ? CAInfo.SELFSIGNED : CAInfo.SIGNEDBYEXTERNALCA;
-        log.info("Preparing to import of CA with Subject DN " + subjectdn);
-        if (caCertificate instanceof X509Certificate) {
-            X509Certificate x509CaCertificate = (X509Certificate) caCertificate;
-            String subjectaltname = CertTools.getSubjectAlternativeName(x509CaCertificate);
+        if(cainfo==null) {
+            int certprofileid = CertTools.isSelfSigned(caCertificate) ? CertificateProfileConstants.CERTPROFILE_FIXED_ROOTCA
+                    : CertificateProfileConstants.CERTPROFILE_FIXED_SUBCA;
+            String subjectdn = CertTools.getSubjectDN(caCertificate);
+            String validityString = "0d";
+            int signedby = CertTools.isSelfSigned(caCertificate) ? CAInfo.SELFSIGNED : CAInfo.SIGNEDBYEXTERNALCA;
+            log.info("Preparing to import of CA with Subject DN " + subjectdn);
+            if (caCertificate instanceof X509Certificate) {
+                X509Certificate x509CaCertificate = (X509Certificate) caCertificate;
+                String subjectaltname = DnComponents.getSubjectAlternativeName(x509CaCertificate);
 
-            // Process certificate policies.
-            ArrayList<CertificatePolicy> policies = new ArrayList<>();
-            CertificateProfile certprof = certificateProfileSession.getCertificateProfile(certprofileid);
-            if (certprof.getCertificatePolicies() != null && !certprof.getCertificatePolicies().isEmpty()) {
-                policies.addAll(certprof.getCertificatePolicies());
+                // Process certificate policies.
+                ArrayList<CertificatePolicy> policies = new ArrayList<>();
+                CertificateProfile certprof = certificateProfileSession.getCertificateProfile(certprofileid);
+                if (certprof.getCertificatePolicies() != null && !certprof.getCertificatePolicies().isEmpty()) {
+                    policies.addAll(certprof.getCertificatePolicies());
+                }
+                final X509CAInfo x509cainfo = X509CAInfo.getDefaultX509CAInfo(subjectdn, caname, CAConstants.CA_EXTERNAL, certprofileid, validityString, signedby, null,
+                        null);
+                x509cainfo.setSubjectAltName(subjectaltname);
+                x509cainfo.setPolicies(policies);
+                cainfo = x509cainfo;
+            } else if (Strings.CS.equals(caCertificate.getType(), "CVC")) {
+                cainfo = new CVCCAInfo(subjectdn, caname, CAConstants.CA_EXTERNAL, certprofileid, validityString, signedby, null, null);
+            } else {
+                throw new CertificateImportException("Certificate was of an unknown type: " + caCertificate.getType());
             }
-            final X509CAInfo x509cainfo = X509CAInfo.getDefaultX509CAInfo(subjectdn, caname, CAConstants.CA_EXTERNAL, certprofileid, validityString, signedby, null,
-                    null);
-            x509cainfo.setSubjectAltName(subjectaltname);
-            x509cainfo.setPolicies(policies);
-            cainfo = x509cainfo;
-        } else if (StringUtils.equals(caCertificate.getType(), "CVC")) {
-            cainfo = new CVCCAInfo(subjectdn, caname, CAConstants.CA_EXTERNAL, certprofileid, validityString, signedby, null, null);
-        } else {
-            throw new CertificateImportException("Certificate was of an unknown type: " + caCertificate.getType());
+            cainfo.setExpireTime(CertTools.getNotAfter(caCertificate));
+            cainfo.setDescription("CA created by certificate import.");
         }
-        cainfo.setExpireTime(CertTools.getNotAfter(caCertificate));
-        cainfo.setDescription("CA created by certificate import.");
 
         if (cainfo instanceof X509CAInfo) {
             log.info("Creating a X509 CA (process request)");
             ca = CAFactory.INSTANCE.getX509CAImpl((X509CAInfo) cainfo);
-        } else if (cainfo instanceof CVCCAInfo) {
+        } else if(cainfo instanceof ProxyCaInfo) {
+            log.info("Creating a Proxy CA (process request)");
+            ca = CAFactory.INSTANCE.getProxyCa(cainfo);
+        }  else if (cainfo instanceof CVCCAInfo) {
             // CVC CA is a special type of CA for EAC electronic passports
             log.info("Creating a CVC CA (process request)");
             CVCCAInfo cvccainfo = (CVCCAInfo) cainfo;
@@ -1800,6 +1944,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         caSession.addCA(admin, ca);
         // Persist ("Publish") the CA certificates to the local CertificateData database.
         publishCACertificate(admin, certificates, null, ca.getSubjectDN());
+
     }
 
     @Override
@@ -1948,25 +2093,22 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             String msg = intres.getLocalizedMessage("error.catokenoffline", ca.getName());
             throw new CAOfflineException(msg);
         }
-        ArrayList<ExtendedCAServiceInfo> infos = new ArrayList<>();
-        infos.add(info);
-        activateAndPublishExternalCAServices(admin, infos, ca);
         // Update CA in database
         caSession.editCA(admin, ca, true);
     }
 
     @Override
     public void renewCA(AuthenticationToken authenticationToken, int caid, boolean regenerateKeys, Date customNotBefore,
-                        final boolean createLinkCertificate) throws AuthorizationDeniedException, CryptoTokenOfflineException {
+                        final boolean createLinkCertificate, final int linkCertificateProfileId) throws AuthorizationDeniedException, CryptoTokenOfflineException {
         try {
-            renewCAInternal(authenticationToken, caid, regenerateKeys, customNotBefore, createLinkCertificate, /*newSubjectDN=*/null);
+            renewCAInternal(authenticationToken, caid, regenerateKeys, customNotBefore, createLinkCertificate, linkCertificateProfileId, /*newSubjectDN=*/null);
         } catch (CANameChangeRenewalException e) {
             throw new IllegalStateException(e);
         }
     }
 
     private void renewCAInternal(AuthenticationToken authenticationToken, int caid, boolean regenerateKeys, Date customNotBefore,
-                                 final boolean createLinkCertificate, String newSubjectDn)
+                                 final boolean createLinkCertificate, final int linkCertificateProfileId, String newSubjectDn)
             throws AuthorizationDeniedException, CryptoTokenOfflineException, CANameChangeRenewalException {
         final CACommon ca = caSession.getCAForEdit(authenticationToken, caid);
         final CAToken caToken = ca.getCAToken();
@@ -2006,14 +2148,14 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                         + " and alias=" + nextSignKeyAlias);
             }
         }
-        renewCAInternal(authenticationToken, caid, nextSignKeyAlias, customNotBefore, createLinkCertificate, newSubjectDn);
+        renewCAInternal(authenticationToken, caid, nextSignKeyAlias, customNotBefore, createLinkCertificate, linkCertificateProfileId, newSubjectDn);
     }
 
     @Override
     public void renewCA(final AuthenticationToken authenticationToken, final int caid, final String nextSignKeyAlias, Date customNotBefore,
-                        final boolean createLinkCertificate) throws AuthorizationDeniedException, CryptoTokenOfflineException {
+                        final boolean createLinkCertificate, final int linkCertificateProfileId) throws AuthorizationDeniedException, CryptoTokenOfflineException {
         try {
-            renewCAInternal(authenticationToken, caid, nextSignKeyAlias, customNotBefore, createLinkCertificate, /*newSubjectDN=*/null);
+            renewCAInternal(authenticationToken, caid, nextSignKeyAlias, customNotBefore, createLinkCertificate, linkCertificateProfileId, /*newSubjectDN=*/null);
         } catch (CANameChangeRenewalException e) {
             throw new IllegalStateException(e);
         }
@@ -2021,20 +2163,20 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
     @Override
     public void renewCANewSubjectDn(AuthenticationToken admin, int caid, boolean regenerateKeys, Date customNotBefore,
-                                    final boolean createLinkCertificate, String newSubjectDn)
+                                    final boolean createLinkCertificate, final int linkCertificateProfileId, String newSubjectDn)
             throws AuthorizationDeniedException, CryptoTokenOfflineException, CANameChangeRenewalException {
-        renewCAInternal(admin, caid, regenerateKeys, customNotBefore, createLinkCertificate, newSubjectDn);
+        renewCAInternal(admin, caid, regenerateKeys, customNotBefore, createLinkCertificate, linkCertificateProfileId, newSubjectDn);
     }
 
     @Override
     public void renewCANewSubjectDn(AuthenticationToken admin, int caid, final String nextSignKeyAlias, Date customNotBefore,
-                                    final boolean createLinkCertificate, String newSubjectDn)
+                                    final boolean createLinkCertificate, final int linkCertificateProfileId, String newSubjectDn)
             throws AuthorizationDeniedException, CryptoTokenOfflineException, CANameChangeRenewalException {
-        renewCAInternal(admin, caid, nextSignKeyAlias, customNotBefore, createLinkCertificate, newSubjectDn);
+        renewCAInternal(admin, caid, nextSignKeyAlias, customNotBefore, createLinkCertificate, linkCertificateProfileId, newSubjectDn);
     }
 
     private void renewCAInternal(final AuthenticationToken authenticationToken, int caid, final String nextSignKeyAlias, Date customNotBefore,
-                                 final boolean createLinkCertificate, String newSubjectDN)
+                                 final boolean createLinkCertificate, final int linkCertificateProfileId, String newSubjectDN)
             throws AuthorizationDeniedException, CryptoTokenOfflineException, CANameChangeRenewalException {
         if (log.isTraceEnabled()) {
             log.trace(">CAAdminSession, renewCA(), caid=" + caid);
@@ -2053,15 +2195,14 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         }
         // Get CA info.
         try {
-            // Renewal will never be used by an external instance (which rather imports a renewed certificate) --> Safe to cast. 
+            // Renewal will never be used by an external instance (which rather imports a renewed certificate) --> Safe to cast.
             CA ca = (CA) caSession.getCAForEdit(authenticationToken, caid);
 
             String newCAName = null;
             boolean subjectDNWillBeChanged = newSubjectDN != null && !newSubjectDN.isEmpty();
             if (subjectDNWillBeChanged) {
-                GlobalConfiguration globalConfig = (GlobalConfiguration) globalConfigurationSession
-                        .getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
-                if (!globalConfig.getEnableIcaoCANameChange()) {
+                GlobalCaConfiguration globalCaConfiguration = (GlobalCaConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCaConfiguration.CA_CONFIGURATION_ID);
+                if (!globalCaConfiguration.getEnableIcaoCANameChange()) {
                     final String errorMessage = "The \"Enable ICAO CA Name Change\" feature is disabled by administrator. Aborting CA Name Change renewal!";
                     log.error(errorMessage);
                     throw new IllegalStateException(errorMessage);
@@ -2071,13 +2212,13 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                     log.error(errorMessage);
                     throw new IllegalStateException(errorMessage);
                 }
-                if (CertTools.stringToBCDNString(newSubjectDN).equalsIgnoreCase(ca.getSubjectDN())) {
+                if (DnComponents.stringToBCDNString(newSubjectDN).equalsIgnoreCase(ca.getSubjectDN())) {
                     final String errorMessage = "New Subject DN " + newSubjectDN
                             + " is the same as current. Please choose another name. Aborting CA Name Change renewal.";
                     log.error(errorMessage);
                     throw new CANameChangeRenewalException(errorMessage);
                 }
-                newCAName = CertTools.getPartFromDN(newSubjectDN, "CN");
+                newCAName = DnComponents.getPartFromDN(newSubjectDN, "CN");
                 if (newCAName == null) {
                     final String errorMessage = "New Subject DN " + newSubjectDN
                             + " does not have Common Name or it is invalid. Aborting CA Name Change renewal!";
@@ -2150,7 +2291,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 setMsCompatCAParams(ca);
                 caSession.editCA(authenticationToken, ca, true);
             }
-            
+
             if (ca.getSignedBy() == CAInfo.SELFSIGNED) {
                 if (subjectDNWillBeChanged) {
                     ca.setSubjectDN(newSubjectDN);
@@ -2201,29 +2342,47 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             ca.setStatus(CAConstants.CA_ACTIVE);
             // Set the new certificate chain that we have created above
             ca.setCertificateChain(cachain);
-            // We need to save all this, audit logging that the CA is changed
+
+            // The signature algorithm on a link certificate shall always be from the "old" CA, i.e. the same algorithm as was
+            // used to sign the old CA certificate
+            final String previousSigAlg = CertTools.getCertSignatureAlgorithmNameAsString(oldCaCertificate);
+            if (log.isDebugEnabled()) {
+                log.debug("Signature algorithm for link certificate (if issued) for CA '" + ca.getName() + "' will use the old CA certificate signature algorithm "+previousSigAlg+".");
+            }
+            CertificateProfile linkCertProfile = certprofile.clone();
+            if (linkCertificateProfileId!=CertificateProfileConstants.NO_CERTIFICATE_PROFILE) {
+                linkCertProfile = certificateProfileSession.getCertificateProfile(linkCertificateProfileId);
+            }
+            linkCertProfile.setSignatureAlgorithm(previousSigAlg);
+            // We need to save the CAID, for audit logging that the CA has changed as subjectDN change means a change of CAId
             int caidBeforeNameChange = -1;
             if (subjectDNWillBeChanged) {
-                ((X509CA) ca).createOrRemoveLinkCertificateDuringCANameChange(cryptoToken, createLinkCertificate, certprofile, cceConfig, oldCaCertificate);
                 caidBeforeNameChange = caid;
-                caid = CAData.calculateCAId(newSubjectDN); // recalculate the caid to corresponds to new CA
+                ((X509CA) ca).createOrRemoveLinkCertificateDuringCANameChange(cryptoToken, createLinkCertificate, linkCertProfile, cceConfig,
+                        oldCaCertificate);
+                caid = CAData.calculateCAId(newSubjectDN); // recalculate the CAID to corresponds to new CA
                 ca.setCAId(caid); // it was set to 0 above
                 caSession.addCA(authenticationToken, ca); //add new CA into database
             } else {
-                ca.createOrRemoveLinkCertificate(cryptoToken, createLinkCertificate, certprofile, cceConfig, oldCaCertificate);
+                ca.createOrRemoveLinkCertificate(cryptoToken, createLinkCertificate, linkCertProfile, cceConfig, oldCaCertificate);
                 caSession.editCA(authenticationToken, ca, true);
             }
 
             // Publish the new CA certificate
             publishCACertificate(authenticationToken, cachain, ca.getCRLPublishers(), ca.getSubjectDN());
-            
+
             // Generate a new CRL, but not partitions, which could take very long time.
-            publishingCrlSession.forceCRL(authenticationToken, caid, CertificateConstants.NO_CRL_PARTITION, new Date());
-            publishingCrlSession.forceDeltaCRL(authenticationToken, caid, CertificateConstants.NO_CRL_PARTITION);
-            if (ca instanceof X509CA && ((X509CA)ca).isMsCaCompatible() && ((X509CA)ca).getCrlPartitions() != 0) {
-                for (int crlPartitionIndex = 1; crlPartitionIndex <= ((X509CA)ca).getCrlPartitions(); crlPartitionIndex++) {
-                    publishingCrlSession.forceCRL(authenticationToken, caid, crlPartitionIndex, new Date());
-                    publishingCrlSession.forceDeltaCRL(authenticationToken, caid, crlPartitionIndex);
+            if (ca.getCAType() == CAInfo.CATYPE_X509) {
+                final CrlCreationParams crlParams = new CrlCreationParams(MAX_CRL_ARCHIVAL_SECS, TimeUnit.SECONDS);
+                publishingCrlSession.forceCRL(authenticationToken, caid, CertificateConstants.NO_CRL_PARTITION, crlParams);
+                if (ca.getCAInfo().getDeltaCRLPeriod() > 0) { // Only force delta crl generation if it is enabled in the CA
+                    publishingCrlSession.forceDeltaCRL(authenticationToken, caid, CertificateConstants.NO_CRL_PARTITION);
+                }
+                if (ca instanceof X509CA && ((X509CA) ca).isMsCaCompatible() && ((X509CA) ca).getCrlPartitions() != 0) {
+                    for (int crlPartitionIndex = 1; crlPartitionIndex <= ((X509CA) ca).getCrlPartitions(); crlPartitionIndex++) {
+                        publishingCrlSession.forceCRL(authenticationToken, caid, crlPartitionIndex, crlParams);
+                        publishingCrlSession.forceDeltaCRL(authenticationToken, caid, crlPartitionIndex);
+                    }
                 }
             }
 
@@ -2331,7 +2490,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
             // Change the status of the CA certificate from CERT_ROLLOVERPENDING to CERT_ACTIVE
             certificateStoreSession.setRolloverDoneStatus(authenticationToken, CertTools.getFingerprintAsString(rolloverChain.get(0)));
-            publishingCrlSession.forceCRL(authenticationToken, caid);
+            publishingCrlSession.forceCRL(authenticationToken, caid, new CrlCreationParams(MAX_CRL_ARCHIVAL_SECS, TimeUnit.SECONDS));
             publishingCrlSession.forceDeltaCRL(authenticationToken, caid);
             // Audit log
             logAuditEvent(
@@ -2391,13 +2550,13 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             final List<CertificateDataWrapper> cacerts = certificateStoreSession.getCertificateDatasBySubject(ca.getSubjectDN());
             final Date now = new Date();
             for (final CertificateDataWrapper cdw : cacerts) {
-                revocationSession.revokeCertificateInNewTransaction(admin, cdw, ca.getCRLPublishers(), now, reason, ca.getSubjectDN());
+                revocationSession.revokeCertificateInNewTransaction(admin, cdw, ca.getCRLPublishers(), now, /*invalidityDate*/null, reason, ca.getSubjectDN());
             }
             // Revoke all certificates issued by this CA. If this is a root CA the CA certificates will be included in this batch as well
             // but if this is a subCA these are only the "entity" certificates issued by this CA
             if (ca.getStatus() != CAConstants.CA_EXTERNAL) {
                 certificateStoreSession.revokeAllCertByCA(admin, ca.getSubjectDN(), reason);
-                publishingCrlSession.forceCRL(admin, ca.getCAId());
+                publishingCrlSession.forceCRL(admin, ca.getCAId(), new CrlCreationParams(MAX_CRL_ARCHIVAL_SECS, TimeUnit.SECONDS));
             }
             ca.setRevocationReason(reason);
             ca.setRevocationDate(new Date());
@@ -2423,7 +2582,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
     @Override
     public void importCAFromKeyStore(AuthenticationToken admin, String caname, byte[] p12file, String keystorepass, String privkeypass,
-                                     String privateSignatureKeyAlias, String privateEncryptionKeyAlias) {
+                                     String privateSignatureKeyAlias, String privateEncryptionKeyAlias, final boolean autoActivate) {
         try {
             // check authorization
             if (!authorizationSession.isAuthorizedNoLogging(admin, StandardRules.ROLE_ROOT.resource())) {
@@ -2471,7 +2630,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 p12PublicEncryptionKey = caEncryptionCertificate.getPublicKey();
             }
             importCAFromKeys(admin, caname, keystorepass, signatureCertChain, p12PublicSignatureKey, p12PrivateSignatureKey, p12PrivateEncryptionKey,
-                    p12PublicEncryptionKey);
+                    p12PublicEncryptionKey, autoActivate);
         } catch (Exception e) {
             logAuditEvent(
                     EjbcaEventTypes.CA_IMPORT, EventStatus.FAILURE,
@@ -2500,8 +2659,10 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             final CAToken currentCaToken = ca.getCAToken();
             final int cryptoTokenId = currentCaToken.getCryptoTokenId();
             CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
-            if (!(cryptoToken instanceof SoftCryptoToken)) {
-                throw new Exception("Cannot export anything but a soft token.");
+            if (cryptoToken == null) {
+                throw new NullPointerException("CA '" + ca.getName() + "' references crypto token with ID " + cryptoTokenId + " which doesn't exist");
+            } else if (!cryptoToken.isInstanceOf(SoftCryptoToken.class)) {
+                throw new IllegalStateException("Cannot export anything but a soft token.");
             }
             cryptoTokenManagementSession.deactivate(admin, cryptoTokenId);
             // Create a new CAToken with the same properties but without the reference to the removed CryptoToken
@@ -2538,7 +2699,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
     @Override
     public void restoreCAKeyStore(AuthenticationToken authenticationToken, String caname, byte[] p12file, String keystorepass, String privkeypass,
-                                  String privateSignatureKeyAlias, String privateEncryptionKeyAlias) {
+                                  String privateSignatureKeyAlias, String privateEncryptionKeyAlias, final boolean autoActivate) {
         if (log.isTraceEnabled()) {
             log.trace(">restoreCAKeyStore");
         }
@@ -2614,7 +2775,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             }
             // Import the keys and save to database
             CAToken catoken = importKeysToCAToken(authenticationToken, keystorepass, thisCAToken.getProperties(), p12PrivateSignatureKey,
-                    p12PublicSignatureKey, p12PrivateEncryptionKey, p12PublicEncryptionKey, signatureCertChain, thisCa.getCAId());
+                    p12PublicSignatureKey, p12PrivateEncryptionKey, p12PublicEncryptionKey, signatureCertChain, thisCa.getCAId(), autoActivate);
             thisCa.setCAToken(catoken);
             // Finally save the CA
             caSession.editCA(authenticationToken, thisCa, true);
@@ -2639,7 +2800,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
     @Override
     public void importCAFromKeys(AuthenticationToken authenticationToken, String caname, String keystorepass, Certificate[] signatureCertChain,
-                                 PublicKey p12PublicSignatureKey, PrivateKey p12PrivateSignatureKey, PrivateKey p12PrivateEncryptionKey, PublicKey p12PublicEncryptionKey)
+                                 PublicKey p12PublicSignatureKey, PrivateKey p12PrivateSignatureKey, PrivateKey p12PrivateEncryptionKey, PublicKey p12PublicEncryptionKey, final boolean autoActivate)
             throws CryptoTokenAuthenticationFailedException, CryptoTokenOfflineException, IllegalCryptoTokenException, AuthorizationDeniedException,
             CAExistsException, CAOfflineException {
         // Transform into token
@@ -2647,7 +2808,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         CAToken catoken;
         try {
             catoken = importKeysToCAToken(authenticationToken, keystorepass, null, p12PrivateSignatureKey, p12PublicSignatureKey,
-                    p12PrivateEncryptionKey, p12PublicEncryptionKey, signatureCertChain, caId);
+                    p12PrivateEncryptionKey, p12PublicEncryptionKey, signatureCertChain, caId, autoActivate);
         } catch (OperatorCreationException e) {
             log.error(e.getLocalizedMessage(), e);
             throw new EJBException(e);
@@ -2677,13 +2838,13 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
      * @throws OperatorCreationException bouncycastle Operator Creation Exception
      * @throws AuthorizationDeniedException An exception thrown when admin is not authorized to a resource.
      */
-    private CAToken importKeysToCAToken(AuthenticationToken authenticationToken, String authenticationCode, Properties caTokenProperties,
-                                        PrivateKey privatekey, PublicKey publickey, PrivateKey privateEncryptionKey, PublicKey publicEncryptionKey,
-                                        Certificate[] caSignatureCertChain, int caId)
+    private CAToken importKeysToCAToken(final AuthenticationToken authenticationToken, final String authenticationCode, Properties caTokenProperties,
+            final PrivateKey privatekey, final PublicKey publickey, final PrivateKey privateEncryptionKey, final PublicKey publicEncryptionKey,
+                                        Certificate[] caSignatureCertChain, final int caId, final boolean autoActivate)
             throws CryptoTokenAuthenticationFailedException, IllegalCryptoTokenException, OperatorCreationException, AuthorizationDeniedException {
         // If we don't give an authentication code, perhaps we have autoactivation enabled
         if (StringUtils.isEmpty(authenticationCode)) {
-            String msg = intres.getLocalizedMessage("token.authcodemissing", caId);
+            String msg = "An authentication code must be provided. Generating or activating new keys requires either password as argument or autoActivation enabled. CA with ID " + caId + ".";
             log.info(msg);
             throw new CryptoTokenAuthenticationFailedException(msg);
         }
@@ -2707,24 +2868,34 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
             // import sign keys.
             final Certificate[] certchain = new Certificate[1];
-            certchain[0] = CertTools.genSelfCert("CN=SignatureKeyHolder", 36500, null, privatekey, publickey, signatureAlgorithm, true);
+            certchain[0] = SimpleCertGenerator.forTESTCaCert()
+                    .setSubjectDn("CN=SignatureKeyHolder")
+                    .setIssuerDn("CN=SignatureKeyHolder")
+                    .setValidityDays(36500)
+                    .setIssuerPrivKey(privatekey)
+                    .setEntityPubKey(publickey)
+                    .setSignatureAlgorithm(signatureAlgorithm)
+                    .generateCertificate();
 
             keystore.setKeyEntry(CAToken.SOFTPRIVATESIGNKEYALIAS, privatekey, null, certchain);
 
-            // generate enc keys.
-            // Encryption keys must be RSA still
-            final String encryptionAlgorithm = AlgorithmTools.getEncSigAlgFromSigAlg(signatureAlgorithm);
-            keyAlg = AlgorithmTools.getKeyAlgorithmFromSigAlg(encryptionAlgorithm);
-            final String enckeyspec = "2048";
             final KeyPair enckeys;
             if (publicEncryptionKey == null || privateEncryptionKey == null) {
-                enckeys = KeyTools.genKeys(enckeyspec, keyAlg);
+                //Use the same key spec as for the signing keys if no encryption keys are provided
+                enckeys = KeyTools.genKeys(null, KeyTools.getKeyGenSpec(publickey), keyAlg);
             } else {
                 enckeys = new KeyPair(publicEncryptionKey, privateEncryptionKey);
             }
             // generate dummy certificate
-            certchain[0] = CertTools.genSelfCert("CN=EncryptionKeyHolder", 36500, null, enckeys.getPrivate(), enckeys.getPublic(),
-                    encryptionAlgorithm, true);
+            certchain[0] = SimpleCertGenerator.forTESTCaCert()
+                    .setSubjectDn("CN=EncryptionKeyHolder")
+                    .setIssuerDn("CN=EncryptionKeyHolder")
+                    .setValidityDays(36500)
+                    .setIssuerPrivKey(enckeys.getPrivate())
+                    .setEntityPubKey(enckeys.getPublic())
+                    .setSignatureAlgorithm(AlgorithmTools.getEncSigAlgFromSigAlg(signatureAlgorithm, enckeys.getPublic()))
+                    .generateCertificate();
+
             keystore.setKeyEntry(CAToken.SOFTPRIVATEDECKEYALIAS, enckeys.getPrivate(), null, certchain);
 
             // Set the token properties
@@ -2733,16 +2904,16 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             caTokenProperties.setProperty(CATokenConstants.CAKEYPURPOSE_DEFAULT_STRING, CAToken.SOFTPRIVATEDECKEYALIAS);
 
             // Write the keystore to byte[] that we can feed to crypto token factory
-            final char[] authCode = authenticationCode.toCharArray();
-            final ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            keystore.store(baos, authCode);
-
+            byte[] ksBytes = KeyStoreTools.getAsByteArray(keystore, authenticationCode);
             // Now we have the PKCS12 keystore, from this we can create the CAToken
             final Properties cryptoTokenProperties = new Properties();
+            if (autoActivate) {
+                BaseCryptoToken.setAutoActivatePin(cryptoTokenProperties, new String(authenticationCode), true);
+            }
             int cryptoTokenId;
             try {
                 cryptoTokenId = createCryptoTokenWithUniqueName(authenticationToken, "ImportedCryptoToken" + caId, SoftCryptoToken.class.getName(),
-                        cryptoTokenProperties, baos.toByteArray(), authCode);
+                        cryptoTokenProperties, ksBytes, authenticationCode.toCharArray());
             } catch (NoSuchSlotException e1) {
                 throw new RuntimeException("Attempte to define a slot for a soft crypto token. This should not happen.");
             }
@@ -2758,12 +2929,16 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                     log.error("Can not get sequence from holderRef in CV certificate, using default sequence.");
                 }
             }
-            log.debug("Setting sequence " + sequence);
+            if(log.isDebugEnabled()) {
+                log.debug("Setting sequence " + sequence);
+            }
             catoken.setKeySequence(sequence);
-            log.debug("Setting default sequence format " + StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
+            if(log.isDebugEnabled()) {
+                log.debug("Setting default sequence format " + StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
+            }
             catoken.setKeySequenceFormat(StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
             catoken.setSignatureAlgorithm(signatureAlgorithm);
-            catoken.setEncryptionAlgorithm(encryptionAlgorithm);
+            catoken.setEncryptionAlgorithm(AlgorithmTools.getEncSigAlgFromSigAlg(signatureAlgorithm, enckeys.getPublic()));
             return catoken;
         } catch (KeyStoreException | NoSuchProviderException | CertificateException | InvalidAlgorithmParameterException | NoSuchAlgorithmException | IllegalStateException | CryptoTokenOfflineException | IOException e) {
             throw new IllegalCryptoTokenException(e);
@@ -2772,14 +2947,30 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
     @Override
     public void importCAFromHSM(AuthenticationToken authenticationToken, String caname, Certificate[] signatureCertChain, String catokenpassword,
-                                String catokenclasspath, String catokenproperties) throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException,
+                                String catokenclasspath, String cryptoTokenName, String catokenproperties) throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException,
             IllegalCryptoTokenException, AuthorizationDeniedException, CAExistsException, CAOfflineException, NoSuchSlotException {
         Certificate cacert = signatureCertChain[0];
         int caId = StringTools.strip(CertTools.getSubjectDN(cacert)).hashCode();
         Properties caTokenProperties = CAToken.getPropertiesFromString(catokenproperties);
-        // Create the CryptoToken
-        int cryptoTokenId = createCryptoTokenWithUniqueName(authenticationToken, "ImportedCryptoToken" + caId, PKCS11CryptoToken.class.getName(),
-                caTokenProperties, null, catokenpassword.toCharArray());
+        if ((catokenclasspath != null && cryptoTokenName != null) || (catokenclasspath == null && cryptoTokenName == null)) {
+            throw new IllegalCryptoTokenException("One, and only one, of catokenclasspath or cryptoTokenName must be specified");
+        }
+        final int cryptoTokenId;
+        if (catokenclasspath != null) {
+            // Create the CryptoToken
+            cryptoTokenId = createCryptoTokenWithUniqueName(authenticationToken, "ImportedCryptoToken" + caId, catokenclasspath,
+                    caTokenProperties, null, catokenpassword.toCharArray());
+        } else {
+            // Get the Id of an existing crypto token
+            Integer id = cryptoTokenManagementSession.getIdFromName(cryptoTokenName);
+            if (id == null) {
+                throw new IllegalCryptoTokenException("Crypto token " + cryptoTokenName + " does not exists when trying to import CA " + caname);
+            }
+            cryptoTokenId = id;
+            if (!cryptoTokenManagementSession.isCryptoTokenStatusActive(cryptoTokenId)) {
+                cryptoTokenManagementSession.activate(authenticationToken, cryptoTokenId, catokenpassword.toCharArray());
+            }
+        }
         final CAToken catoken = new CAToken(cryptoTokenId, caTokenProperties);
         // Set a lot of properties on the crypto token
 
@@ -2800,8 +2991,8 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         log.debug("Setting default sequence format " + StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
         catoken.setKeySequenceFormat(StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
         catoken.setSignatureAlgorithm(signatureAlgorithm);
-        // Encryption keys must be RSA still
-        String encryptionAlgorithm = AlgorithmTools.getEncSigAlgFromSigAlg(signatureAlgorithm);
+        String encryptionAlgorithm = AlgorithmTools.getEncSigAlgFromSigAlg(signatureAlgorithm,
+                cryptoTokenSession.getCryptoToken(cryptoTokenId).getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT)));
         catoken.setEncryptionAlgorithm(encryptionAlgorithm);
         // Identify the key algorithms for extended CA services, OCSP, CMS
         String keyAlgorithm = AlgorithmTools.getKeyAlgorithm(cacert.getPublicKey());
@@ -2885,7 +3076,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                         + ": The last certificate in the certificate chain should be self-signed.");
             }
 
-            // Verify that the certificate chain is valid, i.e. that 
+            // Verify that the certificate chain is valid, i.e. that
             // signatureCertChain[i].signedBy(signatureCertificateChain[i+1]) ∀i, 0 <= i < signatureCertChain.length
             for (int i = 0; i < signatureCertChain.length - 1; i++) {
                 if (!verifyIssuer(signatureCertChain[i], signatureCertChain[i + 1])) {
@@ -2923,10 +3114,6 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         List<Integer> crlPublishers = new ArrayList<>();
         if (caSignatureCertificate instanceof X509Certificate) {
             // Create an X509CA
-            // Create and active extended CA Services (CMS).
-            // Create and active CMS CA Service.
-            extendedCAServiceInfos.add(new CmsCAServiceInfo(ExtendedCAServiceInfo.STATUS_INACTIVE,
-                    "CN=CMSCertificate, " + CertTools.getSubjectDN(caSignatureCertificate), "", keySpecification, keyAlgorithm));
             extendedCAServiceInfos.add(new KeyRecoveryCAServiceInfo(ExtendedCAServiceInfo.STATUS_ACTIVE));
 
             cainfo = X509CAInfo.getDefaultX509CAInfo(CertTools.getSubjectDN(caSignatureCertificate), caname, CAConstants.CA_ACTIVE, certprof, encodedValidity,
@@ -2964,17 +3151,17 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         }
         // Publish CA certificates.
         publishCACertificate(admin, ca.getCertificateChain(), ca.getCRLPublishers(), ca.getSubjectDN());
-        // activate External CA Services
-        activateAndPublishExternalCAServices(admin, cainfo.getExtendedCAServiceInfos(), ca);
         // Store CA in database.
         caSession.addCA(admin, ca);
 
         // Create initial CRLs
         try {
-            publishingCrlSession.forceCRL(admin, ca.getCAId());
+            publishingCrlSession.forceCRL(admin, ca.getCAId(), new CrlCreationParams(MAX_CRL_ARCHIVAL_SECS, TimeUnit.SECONDS));
             publishingCrlSession.forceDeltaCRL(admin, ca.getCAId());
         } catch (CADoesntExistsException e) {
             throw new IllegalStateException("Newly created CA with ID: " + ca.getCAId() + " was not found in database.");
+        } catch (DeltaCrlException e) {
+           // already logged. ignore
         }
         return ca;
     }
@@ -2989,7 +3176,9 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             // Make sure we are not trying to export a hard or invalid token
             CAToken thisCAToken = thisCa.getCAToken();
             final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(thisCAToken.getCryptoTokenId());
-            if (!(cryptoToken instanceof SoftCryptoToken)) {
+            if (cryptoToken == null) {
+                throw new NullPointerException("CA '" + thisCa.getName() + "' references crypto token with ID " + thisCAToken.getCryptoTokenId() + " which doesn't exist");
+            } else if (!cryptoToken.isInstanceOf(SoftCryptoToken.class)) {
                 throw new IllegalCryptoTokenException("Cannot export anything but a soft token.");
             }
             // Do not allow export without password protection
@@ -3008,7 +3197,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             }
             // Fetch keys
             final char[] password = keystorepass.toCharArray();
-            ((SoftCryptoToken) cryptoToken).checkPasswordBeforeExport(password);
+            cryptoToken.getConcreteToken(SoftCryptoToken.class).checkPasswordBeforeExport(password);
             cryptoToken.activate(password);
 
             PrivateKey p12PrivateEncryptionKey = cryptoToken.getPrivateKey(thisCAToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
@@ -3036,8 +3225,16 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 Certificate[] certificateChainEncryption = new Certificate[1];
                 // certificateChainSignature[0].getSigAlgName(),
                 // generate dummy certificate for encryption key.
-                certificateChainEncryption[0] = CertTools.genSelfCertForPurpose("CN=EncryptionKeyHolder", 36500, null, p12PrivateEncryptionKey,
-                        p12PublicEncryptionKey, thisCAToken.getEncryptionAlgorithm(), true, X509KeyUsage.keyEncipherment, true);
+                certificateChainEncryption[0] = SimpleCertGenerator.forTESTCaCert()
+                        .setSubjectDn("CN=EncryptionKeyHolder")
+                        .setIssuerDn("CN=EncryptionKeyHolder")
+                        .setValidityDays(36500)
+                        .setIssuerPrivKey(p12PrivateEncryptionKey)
+                        .setEntityPubKey(p12PublicEncryptionKey)
+                        .setSignatureAlgorithm(thisCAToken.getEncryptionAlgorithm())
+                        .setKeyUsage(X509KeyUsage.keyEncipherment)
+                        .setLdapOrder(true)
+                        .generateCertificate();
                 log.debug("Exporting with sigAlgorithm " + AlgorithmTools.getSignatureAlgorithm(certificateChainSignature[0]) + "encAlgorithm="
                         + thisCAToken.getEncryptionAlgorithm());
                 if (keystore.isKeyEntry(privateSignatureKeyAlias)) {
@@ -3050,15 +3247,13 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 keystore.setKeyEntry(privateSignatureKeyAlias, p12PrivateCertSignKey, privkeypass.toCharArray(), certificateChainSignature);
                 keystore.setKeyEntry(privateEncryptionKeyAlias, p12PrivateEncryptionKey, privkeypass.toCharArray(), certificateChainEncryption);
                 // Return KeyStore as byte array and clean up
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                keystore.store(baos, keystorepass.toCharArray());
+                ret = KeyStoreTools.getAsByteArray(keystore, keystorepass);
                 if (keystore.isKeyEntry(privateSignatureKeyAlias)) {
                     keystore.deleteEntry(privateSignatureKeyAlias);
                 }
                 if (keystore.isKeyEntry(privateEncryptionKeyAlias)) {
                     keystore.deleteEntry(privateEncryptionKeyAlias);
                 }
-                ret = baos.toByteArray();
             }
             logAuditEvent(
                     EjbcaEventTypes.CA_EXPORTTOKEN, EventStatus.SUCCESS,
@@ -3238,8 +3433,8 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             }
         }
         final CertificateProfile certprofile = certificateProfileSession.getCertificateProfile(cainfo.getCertificateProfileId());
-        // A CA certificate is published where the CRL is published and if there is a publisher noted in the certificate profile 
-        // (which there is probably not) 
+        // A CA certificate is published where the CRL is published and if there is a publisher noted in the certificate profile
+        // (which there is probably not)
         publishers.addAll(certprofile.getPublisherList());
         publishCACertificate(admin, cainfo.getCertificateChain(), publishers, cainfo.getSubjectDN());
         publishCrl(admin, cainfo, publishers);
@@ -3307,7 +3502,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
 
             String name = "SYSTEMCERT";
             if (type != CertificateConstants.CERTTYPE_ENDENTITY) {
-                name = "SYSTEMCA";
+                name = CertificateConstants.CERT_USERNAME_SYSTEMCA;
             }
             // Store CA certificate in the database if it does not exist
             CertificateDataWrapper certificateDataWrapper = certificateStoreSession.getCertificateData(fingerprint);
@@ -3361,9 +3556,9 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         final String caDataDn = caInfo.getSubjectDN();
         final boolean doPublishDeltaCRL = caInfo.getDeltaCRLPeriod() > 0;
         publishCrlPartition(admin, caCertFingerprint, caCertDn, CertificateConstants.NO_CRL_PARTITION, publisherIds, caDataDn, doPublishDeltaCRL);
-        final IntRange crlPartitions = caInfo.getAllCrlPartitionIndexes();
+        final IntegerRange crlPartitions = caInfo.getAllCrlPartitionIndexes();
         if (crlPartitions != null) {
-            for (int crlPartitionIndex = crlPartitions.getMinimumInteger(); crlPartitionIndex <= crlPartitions.getMaximumInteger(); crlPartitionIndex++) {
+            for (int crlPartitionIndex = crlPartitions.getMinimum(); crlPartitionIndex <= crlPartitions.getMaximum(); crlPartitionIndex++) {
                 publishCrlPartition(admin, caCertFingerprint, caCertDn, crlPartitionIndex, publisherIds, caDataDn, doPublishDeltaCRL);
             }
         }
@@ -3483,14 +3678,38 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public String healthCheck() {
-        final StringBuilder sb = new StringBuilder();
+        return healthCheckInternal(caSession.getAllCaIds());
+    }
+
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    @Override
+    public String healthCheck(Collection<String> caNames) {
+        HashSet<String> caNamesSet = new HashSet<>();
+        for (String caName : caNames) {
+            caNamesSet.add(caName);
+        }
+
+        //@formatter:off
+        List<Integer> caIds = caSession.getCAIdToNameMap()
+                .entrySet().stream()
+                .filter(entry -> caNamesSet.contains(entry.getValue()))
+                .map(entry -> entry.getKey())
+                .collect(Collectors.toList());
+        //@formatter:on
+
+        return healthCheckInternal(caIds);
+    }
+
+    private String healthCheckInternal(List<Integer> caIds) {
         final boolean caTokenSignTest = EjbcaConfiguration.getHealthCheckCaTokenSignTest();
         if (log.isDebugEnabled()) {
             log.debug("CaTokenSignTest: " + caTokenSignTest);
         }
+
+        final StringBuilder sb = new StringBuilder();
         final HashMap<Integer, CryptoToken> cryptoTokenMap = new HashMap<>();
         final Set<Integer> testedKeys = new HashSet<>();
-        for (final Integer caid : caSession.getAllCaIds()) {
+        for (Integer caid : caIds) {
             final CAInfo cainfo = caSession.getCAInfoInternal(caid);
             if (cainfo.getStatus() == CAConstants.CA_ACTIVE && cainfo.getIncludeInHealthCheck()) {
                 // Verify that the CA's mapped keys exist and optionally that the test-key is usable
@@ -3520,6 +3739,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             }
         }
         return sb.toString();
+
     }
 
     @Override
@@ -3560,13 +3780,13 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         try {
             final PublicKey issuerKey = issuer.getPublicKey();
             // Make an algorithm check first so we don't try to verify an RSA signature with an ECDSA key
-            final String certSigAlg = AlgorithmTools.getCertSignatureAlgorithmNameAsString(subject);
+            final String certSigAlg = CertTools.getCertSignatureAlgorithmNameAsString(subject);
             final List<String> keySigAlgs = AlgorithmTools.getSignatureAlgorithms(issuerKey);
             // SHA1WithECDSA returns as ECDSA for certSigAlg (has been always, don't know why), while keySigAlgs will contain SHA1WithECDSA
             // therefore we need to make a more complex match, checking if keySigAlgs contains the part,
             // ignoring case so that SHA256WITHRSA matches SHA256WithRSA, and ECDSA matches SHA1WithECDSA (or SHA256WithECDSA)
-            // But SHA1WithECDSA, or ECDSA does not match SHA1WithRSA, or Ed448, or SHA256WithDSA, or... 
-            boolean containsAlg = keySigAlgs.stream().anyMatch(x -> StringUtils.containsIgnoreCase(x, certSigAlg));
+            // But SHA1WithECDSA, or ECDSA does not match SHA1WithRSA, or Ed448, or...
+            boolean containsAlg = keySigAlgs.stream().anyMatch(x -> Strings.CI.contains(x, certSigAlg));
             if (certSigAlg == null || !containsAlg) {
                 if (log.isDebugEnabled()) {
                     log.info("Not trying to verify certificate signed with algorithm " + certSigAlg + " because key is only suitable for " + keySigAlgs);
@@ -3628,45 +3848,6 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                     SecurityEventProperties.builder().withMsg(intres.getLocalizedMessage("signsession.canotyetvalid", signca.getSubjectDN())).build()
             );
             throw new EJBException(cve);
-        }
-    }
-
-    /**
-     * Helper method that activates CA services and publisher their certificates, if the services are marked as active
-     *
-     * @throws AuthorizationDeniedException An exception thrown when admin is not authorized to a resource.
-     */
-    private void activateAndPublishExternalCAServices(AuthenticationToken admin, Collection<ExtendedCAServiceInfo> extendedCAServiceInfos, CA ca)
-            throws AuthorizationDeniedException {
-        final AvailableCustomCertificateExtensionsConfiguration cceConfig = (AvailableCustomCertificateExtensionsConfiguration) globalConfigurationSession
-                .getCachedConfiguration(AvailableCustomCertificateExtensionsConfiguration.CONFIGURATION_ID);
-        // activate External CA Services
-        for (final ExtendedCAServiceInfo info : extendedCAServiceInfos) {
-            ArrayList<Certificate> certificates = new ArrayList<>();
-            if (info instanceof CmsCAServiceInfo) {
-                try {
-                    final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(ca.getCAToken().getCryptoTokenId());
-                    ca.initExtendedService(cryptoToken, ExtendedCAServiceTypes.TYPE_CMSEXTENDEDSERVICE, ca, cceConfig);
-                    final List<Certificate> certPath = ((CmsCAServiceInfo) ca
-                            .getExtendedCAServiceInfo(ExtendedCAServiceTypes.TYPE_CMSEXTENDEDSERVICE)).getCertificatePath();
-                    if (certPath != null) {
-                        certificates.add(certPath.get(0));
-                    }
-                } catch (Exception fe) {
-                    String msg = intres.getLocalizedMessage("caadmin.errorcreatecaservice", "CMSCAService");
-                    log.error(msg, fe);
-                    throw new EJBException(fe);
-                }
-            }
-            // Always store the certificate. Only publish the extended service
-            // certificate for active services.
-            Collection<Integer> publishers = null;
-            if (info.getStatus() == ExtendedCAServiceInfo.STATUS_ACTIVE) {
-                publishers = ca.getCRLPublishers();
-            }
-            if ((!certificates.isEmpty())) {
-                publishCACertificate(admin, certificates, publishers, ca.getSubjectDN());
-            }
         }
     }
 
@@ -3775,7 +3956,8 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 securityEventProperties.toMap()
         );
     }
-    
+
+    @Override
     public byte[] makeRequest(AuthenticationToken administrator, int caid, byte[] caChainBytes, String nextSignKeyAlias) throws CADoesntExistsException, AuthorizationDeniedException, CryptoTokenOfflineException {
         List<Certificate> certChain = null;
         if (caChainBytes != null) {
@@ -3802,9 +3984,10 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             throw new IllegalStateException("Unexpected outcome.", e);
         }
     }
-    
-    public byte[] makeCitsRequest(AuthenticationToken authenticationToken, int caid, byte[] caChainBytes, 
-            String signKeyAlias, String verificationKeyAlias, String encryptKeyAlias) 
+
+    @Override
+    public byte[] makeCitsRequest(AuthenticationToken authenticationToken, int caid, byte[] caChainBytes,
+            String signKeyAlias, String verificationKeyAlias, String encryptKeyAlias)
             throws CADoesntExistsException, AuthorizationDeniedException, CryptoTokenOfflineException {
         // TODO: currently ignoring cert chain
         if (log.isTraceEnabled()) {
@@ -3820,13 +4003,13 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             );
             throw new AuthorizationDeniedException(detailsMsg);
         }
-        
+
         if(StringUtils.isEmpty(signKeyAlias)) {
             //TODO: support via resource files
             log.debug("ECA CSR can not have empty signKeyAlias.");
             throw new EJBException("ECA CSR can not have empty signKeyAlias.");
         }
-        
+
         try {
             final ECA ca = (ECA) caSession.getCAForEdit(authenticationToken, caid);
 
@@ -3839,7 +4022,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             } catch (Exception e) {
                 throw new EJBException("ECA crypto token test failed.");
             }
-            
+
             // compulsory re-keying: page 21 in 102 941, 3 paragraph below note 1 -> ETSI
             // also canRequestRollover in certificate is absent always as per 103 097 in section 6
             // so change during IEEE
@@ -3847,7 +4030,7 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                 boolean generateNewKeys = caToken.generateNextKeysEcaToken();
                 verificationKeyAlias = caToken.getProperties().getProperty(CATokenConstants.CAKEYPURPOSE_CERTSIGN_STRING_NEXT);
                 encryptKeyAlias = caToken.getProperties().getProperty(CATokenConstants.CAKEYPURPOSE_DEFAULT_STRING_NEXT);
-                
+
                 if(generateNewKeys && ca.getItsCACertificate()!=null) {
                     try {
                         cryptoTokenManagementSession.createKeyPairWithSameKeySpec(authenticationToken, cryptoTokenId, signKeyAlias,
@@ -3872,17 +4055,18 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                     } catch (AuthorizationDeniedException | CryptoTokenOfflineException e2) {
                         throw e2;
                     } catch (Exception e2) {
+                        log.info("error on key create", e2);
                         throw new RuntimeException(e2);
                     }
-                } 
+                }
             }
-            
+
             ca.setCAToken(caToken);
             final CryptoToken cryptoToken = cryptoTokenManagementSession.getCryptoToken(cryptoTokenId);
-            
+
             final CertificateProfile certificateProfile = certificateProfileSession.getCertificateProfile(ca.getCertificateProfileId());
             returnval = ca.createRequest(cryptoToken, signKeyAlias, verificationKeyAlias, encryptKeyAlias, certificateProfile);
-            
+
             caSession.editCA(authenticationToken, ca, true);
             // Log information about the event
             logAuditEvent(
@@ -3910,17 +4094,18 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             log.trace("<makeCitsRequest: " + caid);
         }
         return returnval;
-        
+
     }
-    
-    public void receiveCitsResponse(AuthenticationToken authenticationToken, int caid, 
+
+    @Override
+    public void receiveCitsResponse(AuthenticationToken authenticationToken, int caid,
                         byte[] signedCertificate) throws CADoesntExistsException, EjbcaException {
         // TODO: later support certificate chain
-        
+
         if (log.isTraceEnabled()) {
             log.trace(">receiveCitsResponse: " + caid);
         }
-        
+
         if (!authorizationSession.isAuthorizedNoLogging(authenticationToken, StandardRules.CARENEW.resource())) {
             logAuditEvent(
                     EventTypes.ACCESS_CONTROL, EventStatus.FAILURE,
@@ -3928,16 +4113,16 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                     intres.getLocalizedMessage("caadmin.notauthorizedtocertresp", caid)
             );
         }
-        
+
         // validate signedCertificate is properly formatted
         ITSCertificate certificate =  ECAUtils.parseItsCertificate(signedCertificate);
-        
+
         try {
             ECA ca = (ECA) caSession.getCAForEdit(authenticationToken, caid);
             if (ca == null) {
                 throw new CADoesntExistsException("CA with ID " + caid + " does not exist.");
             }
-            
+
             CertificateId receievedCertificateId = certificate.toASN1Structure().getToBeSigned().getId();
             if(receievedCertificateId.getChoice()!=CertificateId.name) {
                 throw new EjbcaException("CertificateId should be NAME instance.");
@@ -3948,23 +4133,26 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
                     throw new EjbcaException("CertificateId did not match.");
                 }
             }
-            
+
             final CAToken catoken = ca.getCAToken();
             final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(catoken.getCryptoTokenId());
             PublicKey caCertPublicVerificationKey = ECAUtils.getVerificationKeyFromCertificate(certificate);
             PublicKey caCertPublicEncryptionKey = ECAUtils.getEncryptionKeyFromCertificate(certificate);
-            
+
             String nextVerificationKeyAlias = catoken.getNextEcaSignKeyAlias();
             log.debug("nextVerificationKeyAlias: " + nextVerificationKeyAlias);
-            KeyTools.testKey(cryptoToken.getPrivateKey(nextVerificationKeyAlias), 
+            KeyTools.testKey(cryptoToken.getPrivateKey(nextVerificationKeyAlias),
                     caCertPublicVerificationKey, cryptoToken.getSignProviderName());
-            
-            String nextDefaultKeyAlias = catoken.getNextEcaDefaultKeyAlias();
-            log.debug("nextDefaultKeyAlias: " + nextDefaultKeyAlias);
-            KeyTools.testKey(cryptoToken.getPrivateKey(nextDefaultKeyAlias), 
-                    caCertPublicEncryptionKey, cryptoToken.getSignProviderName());
+
+            if(cryptoToken.getSignProviderName()=="BC") {
+                String nextDefaultKeyAlias = catoken.getNextEcaDefaultKeyAlias();
+                log.debug("nextDefaultKeyAlias: " + nextDefaultKeyAlias);
+                KeyTools.testKey(cryptoToken.getPrivateKey(nextDefaultKeyAlias),
+                        caCertPublicEncryptionKey, cryptoToken.getSignProviderName());
+            }
+            // for PKCS11 key signing permission may not be given
             catoken.activateNextKeysEcaToken();
-            
+
             // Activated the next signing key(s) so generate audit log
             logAuditEvent(
                     EventTypes.CA_KEYACTIVATE, EventStatus.SUCCESS,
@@ -3977,50 +4165,55 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             );
             ca.setCAToken(catoken);
             ca.setItsCaCertificate(certificate);
-    
+
             // Set status to active, so we can sign certificates for the external services below.
             ca.setStatus(CAConstants.CA_ACTIVE);
-    
+
             // TODO: also add expiry time to CA GUI
             ca.setExpireTime(ECAUtils.getExpiryDate(certificate));
-            
+
             // TODO: update geographic region, app/issue permission and SSP family
-            
+
             // create hashedId8 and update subjectDn/certificate id
             // not overwriting id
             ca.setCertificateHash(Hex.toHexString(ECAUtils.generateHash(certificate)));
-       
+
             // Save CA
             caSession.editCA(authenticationToken, ca, true);
-    
+
             logAuditEvent(
                     EventTypes.CA_EDITING, EventStatus.SUCCESS,
                     authenticationToken, caid,
                     intres.getLocalizedMessage("caadmin.certrespreceived", caid)
             );
-            
+
         } catch (AuthorizationDeniedException|CryptoTokenOfflineException|
                 InvalidAlgorithmException|InvalidKeyException e) {
             throw new EJBException(e);
-        } 
-        
+        }
+
     }
-    
+
     @Override
     public void importItsCACertificate(AuthenticationToken admin, String caname, byte[] certificate)
             throws AuthorizationDeniedException, CAExistsException, CertificateImportException, IllegalCryptoTokenException {
 
         ITSCertificate caCertificate = ECAUtils.parseItsCertificate(certificate);
         String errorMessage = null;
+        if (StringUtils.isBlank(caname)) {
+            errorMessage = "CA name cannot be empty.";
+            log.info(errorMessage);
+            throw new CertificateImportException(errorMessage);
+        }
         //TODO: validate with certificates from ECTL
-        
+
         // using child implementations to avoid casts later on
         // other values are populated to default
-        CitsCaInfo cainfo = CitsCaInfo.getDefaultCitsCaInfo(caname, 
-                "ITS CA created by certificate import.", "0d", null, 
-                CertificateProfileConstants.CERTPROFILE_FIXED_ITS, 
+        CitsCaInfo cainfo = CitsCaInfo.getDefaultCitsCaInfo(caname,
+                "ITS CA created by certificate import.", "0d", null,
+                CertificateProfileConstants.CERTPROFILE_FIXED_ITS,
                 CertificateProfileConstants.CERTPROFILE_FIXED_ITS, null);
-        
+
         cainfo.setSubjectDN(CitsCaInfo.CITS_SUBJECTDN_PREFIX); // otherwise search will fail
         CertificateId caCertificateId = caCertificate.toASN1Structure().getToBeSigned().getId();
         if(caCertificateId==null) {
@@ -4038,21 +4231,21 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
             log.info(errorMessage);
             throw new CertificateImportException(errorMessage);
         }
-        
+
         cainfo.setSignedBy(CAInfo.SIGNEDBYEXTERNALCA);
         cainfo.setCAId(cainfo.getSubjectDN().hashCode());
         cainfo.setStatus(CAConstants.CA_EXTERNAL);
         log.info("Preparing to import of CA with Subject DN " + cainfo.getSubjectDN());
         // ignoring certificate policies.
         cainfo.setName(caname);
-        
+
         GeographicRegion region = caCertificate.toASN1Structure().getToBeSigned().getRegion();
-        if(region!=null) { // else global/europe - 65535? 
+        if(region!=null) { // else global/europe - 65535?
             ItsGeographicRegion georegion = new ItsGeographicRegion();
             georegion.setGeographicElement(ItsGeographicRegion.fromGeographicRegion(region));
             cainfo.setRegion(georegion);
         }
-                
+
         // TODO: app/issue permissions, later release
         ECA eca = (ECA) CAFactory.INSTANCE.getCitsCaImpl(cainfo);
         CAToken token = new CAToken(eca.getCAId(), new NullCryptoToken().getProperties());
@@ -4067,6 +4260,8 @@ public class CAAdminSessionBean implements CAAdminSessionLocal, CAAdminSessionRe
         // Add CA
         caSession.addCA(admin, eca);
         //TODO: Persist ("Publish") the CA certificates to the local CertificateData database.
-        
+
     }
+
+
 }

@@ -12,6 +12,9 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.io.response;
 
+
+import io.swagger.v3.oas.annotations.media.Schema;
+
 /**
  * A class representing information about a crypto token. Is used for REST services' responses.
  *
@@ -19,6 +22,7 @@ package org.ejbca.ui.web.rest.api.io.response;
  */
 public class CryptoTokenRestResponse {
 
+    @Schema(description = "Response message", example = "The crypto token was deactivated successfully.")
     private String message;
 
     private CryptoTokenRestResponse(String message) {

@@ -1,35 +1,3 @@
-CREATE TABLE AccessRulesData (
-    pK INTEGER NOT NULL,
-    accessRule VARCHAR(255) NOT NULL,
-    isRecursive BIT NOT NULL,
-    rowProtection TEXT,
-    rowVersion INTEGER NOT NULL,
-    rule_ INTEGER NOT NULL,
-    AdminGroupData_accessRules INTEGER,
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminEntityData (
-    pK INTEGER NOT NULL,
-    cAId INTEGER NOT NULL,
-    matchType INTEGER NOT NULL,
-    matchValue VARCHAR(255),
-    matchWith INTEGER NOT NULL,
-    rowProtection TEXT,
-    rowVersion INTEGER NOT NULL,
-    tokenType VARCHAR(255),
-    AdminGroupData_adminEntities INTEGER,
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminGroupData (
-    pK INTEGER NOT NULL,
-    adminGroupName VARCHAR(255) NOT NULL,
-    rowProtection TEXT,
-    rowVersion INTEGER NOT NULL,
-    PRIMARY KEY (pK)
-);
-
 CREATE TABLE AdminPreferencesData (
     id VARCHAR(255) NOT NULL,
     data IMAGE NOT NULL,
@@ -47,7 +15,7 @@ CREATE TABLE ApprovalData (
     endEntityProfileId INTEGER NOT NULL,
     expireDate DECIMAL(20,0) NOT NULL,
     remainingApprovals INTEGER NOT NULL,
-    subjectDn VARCHAR(255),
+    subjectDn VARCHAR(400),
     email VARCHAR(255),
     reqAdminCertIssuerDn VARCHAR(255),
     reqAdminCertSn VARCHAR(255),
@@ -145,13 +113,14 @@ CREATE TABLE CertificateData (
     expireDate DECIMAL(20,0) NOT NULL,
     issuerDN VARCHAR(255) NOT NULL,
     notBefore DECIMAL(20,0),
+    invalidityDate DECIMAL(20,0),
     revocationDate DECIMAL(20,0) NOT NULL,
     revocationReason INTEGER NOT NULL,
     rowProtection TEXT,
     rowVersion INTEGER NOT NULL,
     serialNumber VARCHAR(255) NOT NULL,
     status INTEGER NOT NULL,
-    subjectAltName VARCHAR(2000),
+    subjectAltName VARCHAR(8000),
     subjectDN VARCHAR(400) NOT NULL,
     subjectKeyId VARCHAR(255),
     accountBindingId VARCHAR(255),
@@ -338,7 +307,7 @@ CREATE TABLE UserData (
     rowProtection TEXT,
     rowVersion INTEGER NOT NULL,
     status INTEGER NOT NULL,
-    subjectAltName VARCHAR(2000),
+    subjectAltName VARCHAR(8000),
     subjectDN VARCHAR(400),
     subjectEmail VARCHAR(255),
     timeCreated DECIMAL(20,0) NOT NULL,
@@ -347,20 +316,6 @@ CREATE TABLE UserData (
     type INTEGER NOT NULL,
     PRIMARY KEY (username)
 );
-
-CREATE TABLE UserDataSourceData (
-    id INTEGER NOT NULL,
-    data TEXT,
-    name VARCHAR(255) NOT NULL,
-    rowProtection TEXT,
-    rowVersion INTEGER NOT NULL,
-    updateCounter INTEGER NOT NULL,
-    PRIMARY KEY (id)
-);
-
-alter table AccessRulesData add constraint FKABB4C1DFDBBC970 foreign key (AdminGroupData_accessRules) references AdminGroupData;
-
-alter table AdminEntityData add constraint FKD9A99EBCB3A110AD foreign key (AdminGroupData_adminEntities) references AdminGroupData;
 
 CREATE TABLE NoConflictCertificateData (
     id VARCHAR(255) NOT NULL,
@@ -373,13 +328,14 @@ CREATE TABLE NoConflictCertificateData (
     expireDate DECIMAL(20,0) NOT NULL,
     issuerDN VARCHAR(255) NOT NULL,
     notBefore DECIMAL(20,0),
+    invalidityDate DECIMAL(20,0),
     revocationDate DECIMAL(20,0) NOT NULL,
     revocationReason INTEGER NOT NULL,
     rowProtection TEXT,
     rowVersion INTEGER NOT NULL,
     serialNumber VARCHAR(255) NOT NULL,
     status INTEGER NOT NULL,
-    subjectAltName VARCHAR(2000),
+    subjectAltName VARCHAR(8000),
     subjectDN VARCHAR(400) NOT NULL,
     subjectKeyId VARCHAR(255),
     accountBindingId VARCHAR(255),
@@ -431,6 +387,10 @@ CREATE TABLE AcmeChallengeData (
 
 CREATE TABLE AcmeAuthorizationData (
     authorizationId VARCHAR(255) NOT NULL,
+    identifier VARCHAR(255),
+    identifierType VARCHAR(20),
+    expires DECIMAL(20,0),
+    status VARCHAR(20),
     orderId VARCHAR(255),
     accountId VARCHAR(255) NOT NULL,
     rawData TEXT,
@@ -440,7 +400,7 @@ CREATE TABLE AcmeAuthorizationData (
 );
 
 CREATE TABLE SctData (
-	pk VARCHAR(255) NOT NULL,
+    pk VARCHAR(255) NOT NULL,
     logId INTEGER NOT NULL,
     fingerprint VARCHAR(255) NOT NULL,
     certificateExpirationDate DECIMAL(20,0) NOT NULL,

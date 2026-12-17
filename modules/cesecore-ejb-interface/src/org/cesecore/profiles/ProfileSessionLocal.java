@@ -16,7 +16,7 @@ package org.cesecore.profiles;
 import java.util.Collection;
 import java.util.List;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 /**
  * Local interface for ProfileSession
@@ -87,5 +87,12 @@ public interface ProfileSessionLocal {
      * @return the found entity instances or an empty list. 
      */
     List<ProfileData> findByNameAndType(final String name, final String type);
+
+    /**
+     * 
+     * @param profileType a profile type
+     * @return the number of profiles of a certain type
+     */
+    long getNumberOfProfileByType(String profileType);
 
 }

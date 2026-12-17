@@ -12,13 +12,13 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.io.request;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
-import io.swagger.annotations.ApiModel;
-import io.swagger.annotations.ApiModelProperty;
-import org.cesecore.certificates.endentity.EndEntityConstants;
+import java.util.EnumSet;
+
 import org.ejbca.ui.web.rest.api.validator.ValidSearchEndEntityCriteriaRestRequest;
 
-import java.util.EnumSet;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
+import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
  * JSON input for end entity search containing a single search criteria.
@@ -27,8 +27,10 @@ import java.util.EnumSet;
  *
  * @see org.ejbca.ui.web.rest.api.validator.ValidSearchEndEntityCriteriaRestRequest
  */
-@ApiModel(description = "Use one of allowed values as property(see enum values below).\n" +
-		"QUERY - multiplicity [0, 1] - is used to search by SubjectDn, SubjectAn, Username; \n" +
+@Schema(description = "Use one of allowed values as property(see enum values below).\n" +
+		"QUERY - multiplicity [0, 1] - is used to search by partial or equal(case insensitive) SubjectDn, SubjectAn, Username; \n " +
+        "USERNAME or SUBJECT_DN - may be used to search with end entity name or subject dn which is faster than QUERY as SubjectAn column is quite large. " +
+        "Also by using EQUAL_CASE_SENSITIVE as operation case sensitive but faster search can be done. \n" +
         "Available STATUS - multiplicity [0, 9] - values are: NEW, FAILED, " +
         "INITIALIZED, INPROCESS, GENERATED, REVOKED, " +
         "HISTORICAL, KEYRECOVERY, WAITINGFORADDAPPROVAL;\n" +
@@ -38,18 +40,18 @@ import java.util.EnumSet;
 @ValidSearchEndEntityCriteriaRestRequest
 public class SearchEndEntityCriteriaRestRequest {
 
-    @ApiModelProperty(value = "A search property",
-            allowableValues = "QUERY, END_ENTITY_PROFILE, CERTIFICATE_PROFILE, CA, STATUS, MODIFIED_BEFORE, MODIFIED_AFTER"
+    @Schema(description = "A search property",
+            allowableValues = {"QUERY", "END_ENTITY_PROFILE", "CERTIFICATE_PROFILE", "CA", "STATUS", "MODIFIED_BEFORE", "MODIFIED_AFTER"}
     )
     private String property;
 
-    @ApiModelProperty(value = "A search value. This could be string value, an appropriate string name of End Entity Profile or Certificate Profile or CA",
-            example = "'username', 'MyEndEntityProfile'")
+    @Schema(description = "A search value. This could be string value, an appropriate string name of End Entity Profile or Certificate Profile or CA",
+            example = "exampleUsername")
     private String value;
 
-    @ApiModelProperty(value = "An operation for property on inserted value. 'EQUALS' for string, 'LIKE' for string value ('QUERY')",
-            allowableValues = "EQUAL, LIKE",
-            dataType = "java.lang.String")
+    @Schema(description = "An operation for property on inserted value. 'EQUALS' for string, 'LIKE' for string value ('QUERY')",
+            allowableValues = {"EQUAL", "LIKE", "EQUAL_CASE_SENSITIVE"},
+            type = "string")
     private String operation;
 
     // Internal usage of identifier for EndEntityProfile, CertificateProfile or CAId
@@ -96,6 +98,8 @@ public class SearchEndEntityCriteriaRestRequest {
      */
     public enum CriteriaProperty {
     	QUERY,
+    	USERNAME,
+    	SUBJECT_DN,
         END_ENTITY_PROFILE,
         CERTIFICATE_PROFILE,
         CA,
@@ -118,7 +122,7 @@ public class SearchEndEntityCriteriaRestRequest {
             }
             return null;
         }
-        
+
         /**
          * The subset of criteria properties that expect String input for SearchEndEntityCriteriaRestRequest.value.
          *
@@ -135,7 +139,8 @@ public class SearchEndEntityCriteriaRestRequest {
      */
     public enum CriteriaOperation {
         EQUAL,
-        LIKE;
+        LIKE,
+        EQUAL_CASE_SENSITIVE;
 
         /**
          * Resolves the CriteriaOperation using its name or returns null.
@@ -158,44 +163,7 @@ public class SearchEndEntityCriteriaRestRequest {
     /**
      * The set of end entity status values that are expected for SearchEndEntityCriteriaRestRequest.value attribute in case SearchEndEntityCriteriaRestRequest.property = 'STATUS'.
      */
-    public enum EndEntityStatus {
-    	NEW(EndEntityConstants.STATUS_NEW),
-    	FAILED(EndEntityConstants.STATUS_FAILED),
-    	INITIALIZED(EndEntityConstants.STATUS_INITIALIZED),
-    	INPROCESS(EndEntityConstants.STATUS_INPROCESS),
-    	GENERATED(EndEntityConstants.STATUS_GENERATED),
-    	REVOKED(EndEntityConstants.STATUS_REVOKED),
-    	HISTORICAL(EndEntityConstants.STATUS_HISTORICAL),
-    	KEYRECOVERY(EndEntityConstants.STATUS_KEYRECOVERY),
-    	WAITINGFORADDAPPROVAL(EndEntityConstants.STATUS_WAITINGFORADDAPPROVAL);
 
-        private final int statusValue;
-
-        EndEntityStatus(final int statusValue) {
-            this.statusValue = statusValue;
-        }
-
-        public int getStatusValue() {
-            return statusValue;
-        }
-
-        /**
-         * Resolves the EndEntityStatus using its name or returns null.
-         *
-         * @param name status name.
-         *
-         * @return EndEntityStatus using its name or null.
-         */
-        public static EndEntityStatus resolveEndEntityStatusByName(final String name) {
-            for (EndEntityStatus endEntityStatus : values()) {
-                if (endEntityStatus.name().equalsIgnoreCase(name)) {
-                    return endEntityStatus;
-                }
-            }
-            return null;
-        }
-
-    }
 
     /**
      * Return a builder instance for this class.

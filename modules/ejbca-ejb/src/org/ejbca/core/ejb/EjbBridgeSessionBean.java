@@ -13,10 +13,10 @@
 
 package org.ejbca.core.ejb;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 import org.cesecore.audit.audit.SecurityEventsAuditorSessionLocal;
 import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
@@ -62,14 +62,14 @@ import org.ejbca.core.ejb.ra.EndEntityAccessSessionLocal;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.AdminPreferenceSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
-import org.ejbca.core.ejb.ra.userdatasource.UserDataSourceSessionLocal;
 import org.ejbca.core.ejb.rest.EjbcaRestHelperSessionLocal;
 import org.ejbca.core.ejb.services.ServiceSessionLocal;
 import org.ejbca.core.ejb.upgrade.UpgradeSessionLocal;
-import org.ejbca.core.ejb.ws.EjbcaWSHelperSessionLocal;
 import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.ejbca.core.model.era.RaMasterApiSessionLocal;
 import org.ejbca.core.protocol.cmp.CmpMessageDispatcherSessionLocal;
+import org.ejbca.core.protocol.scep.ScepKeyRenewalSessionLocal;
+import org.ejbca.core.protocol.scep.ScepRaCertificateIssuerSessionLocal;
 
 /**
  * Due to the lack of standardization in JEE5 there is no way to lookup local interfaces.
@@ -107,7 +107,6 @@ public class EjbBridgeSessionBean implements EjbBridgeSessionLocal {
 	@EJB CryptoTokenSessionLocal cryptoTokenSession;
 	@EJB EjbcaAuditorSessionLocal ejbcaAuditorSession;
 	@EJB EjbcaRestHelperSessionLocal ejbcaRestHelperSession;
-	@EJB EjbcaWSHelperSessionLocal ejbcaWSHelperSession;
 	@EJB EndEntityAccessSessionLocal endEntityAccessSession;
 	@EJB EndEntityAuthenticationSessionLocal endEntityAuthenticationSession;
     @EJB EndEntityManagementSessionLocal endEntityManagementSession;
@@ -133,14 +132,12 @@ public class EjbBridgeSessionBean implements EjbBridgeSessionLocal {
 	@EJB ServiceSessionLocal serviceSession;
 	@EJB SignSessionLocal signSession;
 	@EJB UpgradeSessionLocal upgradeSession;
-	@EJB UserDataSourceSessionLocal userDataSourceSession;
 	@EJB WebAuthenticationProviderSessionLocal webAuthenticationProviderSession;
-	@EJB
-	SctDataSessionLocal sctDataSession;
-	@EJB
-	OcspDataSessionLocal ocspDataSession;
-	@EJB
-	OcspResponseCleanupSessionLocal ocspResponseCleanupSession;
+	@EJB SctDataSessionLocal sctDataSession;
+	@EJB OcspDataSessionLocal ocspDataSession;
+	@EJB OcspResponseCleanupSessionLocal ocspResponseCleanupSession;
+	@EJB ScepKeyRenewalSessionLocal scepKeyRenewalSession;
+	@EJB ScepRaCertificateIssuerSessionLocal scepRaCertificateIssuerSession;
 
     @Override public AdminPreferenceSessionLocal getAdminPreferenceSession() { return adminPreferenceSession; }
 	@Override public ApprovalExecutionSessionLocal getApprovalExecutionSession() { return approvalExecutionSession; }
@@ -163,7 +160,6 @@ public class EjbBridgeSessionBean implements EjbBridgeSessionLocal {
 	@Override public CryptoTokenSessionLocal getCryptoTokenSession() { return cryptoTokenSession; }
 	@Override public EjbcaAuditorSessionLocal getEjbcaAuditorSession() { return ejbcaAuditorSession; }
 	@Override public EjbcaRestHelperSessionLocal getEjbcaRestHelperSession() { return ejbcaRestHelperSession; }
-	@Override public EjbcaWSHelperSessionLocal getEjbcaWSHelperSession() { return ejbcaWSHelperSession; }
     @Override public EndEntityAccessSessionLocal getEndEntityAccessSession() { return endEntityAccessSession; }
     @Override public EndEntityAuthenticationSessionLocal getEndEntityAuthenticationSession() { return endEntityAuthenticationSession; }
 	@Override public EndEntityManagementSessionLocal getEndEntityManagementSession() { return endEntityManagementSession; }
@@ -189,16 +185,10 @@ public class EjbBridgeSessionBean implements EjbBridgeSessionLocal {
     @Override public ServiceSessionLocal getServiceSession() { return serviceSession; }
     @Override public SignSessionLocal getSignSession() { return signSession; }
     @Override public UpgradeSessionLocal getUpgradeSession() { return upgradeSession; }
-    @Override public UserDataSourceSessionLocal getUserDataSourceSession() { return userDataSourceSession; }
     @Override public WebAuthenticationProviderSessionLocal getWebAuthenticationProviderSession() { return webAuthenticationProviderSession; }
     @Override public OcspResponseCleanupSessionLocal getOcspResponseCleanupSession() { return ocspResponseCleanupSession; }
-
-	@Override
-	public SctDataSessionLocal getSctDataSession() {
-		return sctDataSession;
-	}
-    @Override
-    public OcspDataSessionLocal getOcspDataSession() {
-        return ocspDataSession;
-    }
+    @Override public SctDataSessionLocal getSctDataSession() { return sctDataSession; }
+    @Override public OcspDataSessionLocal getOcspDataSession() { return ocspDataSession; }
+    @Override public ScepKeyRenewalSessionLocal getScepKeyRenewalSession() { return scepKeyRenewalSession; }
+    @Override public ScepRaCertificateIssuerSessionLocal getScepRaCertificateIssuerSession() { return scepRaCertificateIssuerSession; }
 }

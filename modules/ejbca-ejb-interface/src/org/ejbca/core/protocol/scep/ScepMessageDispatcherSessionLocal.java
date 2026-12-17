@@ -14,10 +14,9 @@
 package org.ejbca.core.protocol.scep;
 
 import java.security.SignatureException;
-import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -34,13 +33,14 @@ import org.cesecore.certificates.certificate.IllegalKeyException;
 import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
 import org.cesecore.certificates.certificate.exception.CustomCertificateSerialNumberException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
 import org.ejbca.core.model.ca.AuthLoginException;
 import org.ejbca.core.model.ca.AuthStatusException;
 import org.ejbca.core.model.era.ScepResponseInfo;
 import org.ejbca.core.protocol.NoSuchAliasException;
 import org.ejbca.ui.web.protocol.CertificateRenewalException;
+
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 @Local
 public interface ScepMessageDispatcherSessionLocal extends ScepMessageDispatcherSession {
@@ -54,7 +54,6 @@ public interface ScepMessageDispatcherSessionLocal extends ScepMessageDispatcher
      * @param scepConfigurationAlias name of alias containing SCEP configuration
      * @return byte array containing dispatch response. Content depends on operation
      * @throws NoSuchAliasException 
-     * @throws CertificateEncodingException 
      * @throws AuthorizationDeniedException 
      * @throws CADoesntExistsException 
      * @throws CertificateRenewalException 
@@ -78,7 +77,7 @@ public interface ScepMessageDispatcherSessionLocal extends ScepMessageDispatcher
      * @throws NoSuchEndEntityException 
      */
     byte[] dispatchRequest(AuthenticationToken authenticationToken, String operation, String message, String scepConfigurationAlias) throws NoSuchAliasException, 
-        CertificateEncodingException, CADoesntExistsException, AuthorizationDeniedException, NoSuchEndEntityException, CustomCertificateSerialNumberException, 
+        CADoesntExistsException, AuthorizationDeniedException, NoSuchEndEntityException, CustomCertificateSerialNumberException, 
         CryptoTokenOfflineException, IllegalKeyException, SignRequestException, SignRequestSignatureException, AuthStatusException, AuthLoginException, IllegalNameException, 
         CertificateCreateException, CertificateRevokeException, CertificateSerialNumberException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException, 
         SignatureException, CertificateException, CertificateExtensionException, CertificateRenewalException;
@@ -126,7 +125,6 @@ public interface ScepMessageDispatcherSessionLocal extends ScepMessageDispatcher
      * @param scepConfigurationAlias name of alias containing SCEP configuration
      * @return byte array containing dispatch response. Content depends on operation
      * @throws NoSuchAliasException 
-     * @throws CertificateEncodingException 
      * @throws AuthorizationDeniedException 
      * @throws CADoesntExistsException 
      * @throws CertificateRenewalException 
@@ -150,7 +148,7 @@ public interface ScepMessageDispatcherSessionLocal extends ScepMessageDispatcher
      * @throws NoSuchEndEntityException 
      */
     ScepResponseInfo dispatchRequestIntune(AuthenticationToken authenticationToken, String operation, String message, String scepConfigurationAlias) throws NoSuchAliasException, 
-        CertificateEncodingException, CADoesntExistsException, AuthorizationDeniedException, NoSuchEndEntityException, CustomCertificateSerialNumberException, 
+        CADoesntExistsException, AuthorizationDeniedException, NoSuchEndEntityException, CustomCertificateSerialNumberException, 
         CryptoTokenOfflineException, IllegalKeyException, SignRequestException, SignRequestSignatureException, AuthStatusException, AuthLoginException, IllegalNameException, 
         CertificateCreateException, CertificateRevokeException, CertificateSerialNumberException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException, 
         SignatureException, CertificateException, CertificateExtensionException, CertificateRenewalException;

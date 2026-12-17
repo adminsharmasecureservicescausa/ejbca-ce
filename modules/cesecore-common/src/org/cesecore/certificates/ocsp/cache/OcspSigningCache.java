@@ -13,7 +13,6 @@
 package org.cesecore.certificates.ocsp.cache;
 
 import java.math.BigInteger;
-import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -22,30 +21,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 
-import org.apache.commons.lang.ArrayUtils;
-import org.apache.commons.lang.StringUtils;
+import com.keyfactor.util.CertTools;
+
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
-import org.bouncycastle.asn1.oiw.OIWObjectIdentifiers;
-import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.cert.ocsp.CertificateID;
-import org.bouncycastle.cert.ocsp.OCSPException;
-import org.bouncycastle.cert.ocsp.jcajce.JcaCertificateID;
-import org.bouncycastle.operator.OperatorCreationException;
-import org.bouncycastle.operator.bc.BcDigestCalculatorProvider;
-import org.cesecore.certificates.ocsp.exception.OcspFailureException;
-import org.cesecore.util.CertTools;
+import org.bouncycastle.util.encoders.Hex;
+import org.cesecore.config.GlobalOcspConfiguration;
+import org.cesecore.util.LogRedactionUtils;
 
 /**
  * Hold information needed to create OCSP responses without database lookups.
- * 
- * @version $Id$
  */
 public enum OcspSigningCache {
     INSTANCE;
-    
+
     private Map<Integer, OcspSigningCacheEntry> cache = new HashMap<>();
     private Map<Integer, OcspSigningCacheEntry> staging = new HashMap<>();
+    private List<String> ignoredKeyBindingReasons = new ArrayList<>();
+    private List<String> ignoredKeyBindingReasonsStaging = new ArrayList<>();
     private OcspSigningCacheEntry defaultResponderCacheEntry = null;
     private final ReentrantLock lock = new ReentrantLock(false);
     private final static Logger log = Logger.getLogger(OcspSigningCache.class);
@@ -57,7 +52,7 @@ public enum OcspSigningCache {
     }
 
     /**
-     * 
+     *
      * @return the entry corresponding to the default responder, or null if it wasn't found.
      */
     public OcspSigningCacheEntry getDefaultEntry() {
@@ -72,24 +67,34 @@ public enum OcspSigningCache {
     public void stagingStart() {
         lock.lock();
         staging = new HashMap<>();
+        ignoredKeyBindingReasonsStaging = new ArrayList<>();
     }
 
     public void stagingAdd(OcspSigningCacheEntry ocspSigningCacheEntry) {
         for (CertificateID certID : ocspSigningCacheEntry.getCertificateID()) {
-            staging.put(getCacheIdFromCertificateID(certID), ocspSigningCacheEntry);            
+            staging.put(getCacheIdFromCertificateID(certID), ocspSigningCacheEntry);
         }
         for (CertificateID certID : ocspSigningCacheEntry.getSignedBehalfOfCaIds()) {
             // override cache only if no OCSP key binding present or the entry is a placeholder
             int cacheId = getCacheIdFromCertificateID(certID);
-            if(!staging.containsKey(cacheId) || staging.get(cacheId).isPlaceholder() 
+            if(!staging.containsKey(cacheId) || staging.get(cacheId).isPlaceholder()
                             || staging.get(cacheId).getOcspKeyBinding()==null ) {
                 staging.put(cacheId, ocspSigningCacheEntry);
-            }      
+            }
         }
     }
+    
+    public void stagingAddIgnoreReason(String reason) {
+        ignoredKeyBindingReasonsStaging.add(reason);
+    }
+    
+    public List<String> getIgnoredKeyBindingReasons() {
+        return ignoredKeyBindingReasons;
+    }
 
-    public void stagingCommit(final String defaultResponderSubjectDn) {
+    public void stagingCommit(final GlobalOcspConfiguration globalOcspConfiguration) {
         OcspSigningCacheEntry stagedDefaultResponder = null;
+        final String defaultResponderSubjectDn = globalOcspConfiguration.getOcspDefaultResponderReference();
         for (final OcspSigningCacheEntry entry : staging.values()) {
             if (entry.getOcspSigningCertificate() != null) {
                 final X509Certificate signingCertificate = entry.getOcspSigningCertificate();
@@ -116,10 +121,11 @@ public enum OcspSigningCache {
                     entry = new OcspSigningCacheEntry(entry.getIssuerCaCertificate(), entry.getIssuerCaCertificateStatus(),
                             stagedDefaultResponder.getCaCertificateChain(), stagedDefaultResponder.getOcspSigningCertificate(),
                             stagedDefaultResponder.getPrivateKey(), stagedDefaultResponder.getSignatureProviderName(),
-                            stagedDefaultResponder.getOcspKeyBinding(), stagedDefaultResponder.getResponderIdType());
+                            stagedDefaultResponder.getOcspKeyBinding(), stagedDefaultResponder.getResponderIdType(), globalOcspConfiguration);
+                    entry.setCrlSigningAlgorithm(stagedDefaultResponder.getCrlSigningAlgorithm());
                     modifiedEntries.put(key, entry);
                 } else {
-                    //If no default responder is defined, remove placeholder. 
+                    //If no default responder is defined, remove placeholder.
                     removedEntries.add(key);
                 }
             }
@@ -130,12 +136,13 @@ public enum OcspSigningCache {
         }
         logDefaultResponderChanges(defaultResponderCacheEntry, stagedDefaultResponder, defaultResponderSubjectDn);
         cache = staging;
+        ignoredKeyBindingReasons = ignoredKeyBindingReasonsStaging;
         defaultResponderCacheEntry = stagedDefaultResponder;
         if (log.isDebugEnabled()) {
             log.debug("Committing the following to OCSP cache:");
             for (final Integer key : staging.keySet()) {
                 final OcspSigningCacheEntry entry = staging.get(key);
-                log.debug(" KeyBindingId: " + key + ", SubjectDN '" + CertTools.getSubjectDN(entry.getFullCertificateChain().get(0))
+                log.debug(" KeyBindingId: " + key + ", SubjectDN '" + LogRedactionUtils.getSubjectDnLogSafe(entry.getFullCertificateChain().get(0))
                         + "', IssuerDN '" + CertTools.getIssuerDN(entry.getFullCertificateChain().get(0)) + "', SerialNumber "
                         + entry.getFullCertificateChain().get(0).getSerialNumber().toString() + "/"
                         + entry.getFullCertificateChain().get(0).getSerialNumber().toString(16));
@@ -200,7 +207,7 @@ public enum OcspSigningCache {
 
     /**
      * This method will add a single cache entry to the cache. It should only be used to solve temporary cache inconsistencies.
-     * 
+     *
      * @param ocspSigningCacheEntry the entry to add
      */
     public void addSingleEntry(OcspSigningCacheEntry ocspSigningCacheEntry) {
@@ -212,6 +219,14 @@ public enum OcspSigningCache {
                 //Make sure that another thread didn't add the same entry while this one was waiting.
                 if (!cache.containsKey(cacheId)) {
                     cache.put(cacheId, ocspSigningCacheEntry);
+                }
+                for (CertificateID certIDOnBehalf : ocspSigningCacheEntry.getSignedBehalfOfCaIds()) {
+                    // override cache only if no OCSP key binding present or the entry is a placeholder
+                    int cacheIdOnBehalf = getCacheIdFromCertificateID(certIDOnBehalf);
+                    if(!cache.containsKey(cacheIdOnBehalf) || cache.get(cacheIdOnBehalf).isPlaceholder()
+                                    || cache.get(cacheIdOnBehalf).getOcspKeyBinding()==null ) {
+                        cache.put(cacheIdOnBehalf, ocspSigningCacheEntry);
+                    }
                 }
             } finally {
                 lock.unlock();
@@ -233,24 +248,10 @@ public enum OcspSigningCache {
         final BigInteger issuerKeyHash = bigIntFromBytes(certID.getIssuerKeyHash());
         int result = issuerNameHash.hashCode() ^ issuerKeyHash.hashCode();
         if (log.isDebugEnabled()) {
-            log.debug("Using getIssuerNameHash " + issuerNameHash.toString(16) + " and getIssuerKeyHash "
-                    + issuerKeyHash.toString(16) + " to produce id " + result);
+            log.debug("Using getIssuerNameHash " + Hex.toHexString(certID.getIssuerNameHash()) + " and getIssuerKeyHash "
+                    + Hex.toHexString(certID.getIssuerKeyHash()) + " to produce cache ID " + result);
         }
         return result;
     }
 
-    /** @return the CertificateID's based on the provided certificate */
-    public static List<CertificateID> getCertificateIDFromCertificate(final X509Certificate certificate) {
-        try {
-            if (log.isTraceEnabled()) {
-                log.trace("Building CertificateId's from certificate with subjectDN '" + CertTools.getSubjectDN(certificate) + "'.");
-            }
-            List<CertificateID> ret = new ArrayList<>();
-            ret.add(new JcaCertificateID(new BcDigestCalculatorProvider().get(new AlgorithmIdentifier(OIWObjectIdentifiers.idSHA1)), certificate, certificate.getSerialNumber()));
-            ret.add(new JcaCertificateID(new BcDigestCalculatorProvider().get(new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256)), certificate, certificate.getSerialNumber()));
-            return ret;
-        } catch (OCSPException | CertificateEncodingException | OperatorCreationException e) {
-            throw new OcspFailureException(e);
-        }
-    }
 }

@@ -22,10 +22,12 @@ import java.security.SignatureException;
 
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1InputStream;
+import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.crmf.CertReqMsg;
 import org.bouncycastle.asn1.crmf.POPOSigningKey;
 import org.bouncycastle.cert.crmf.CRMFException;
+import org.bouncycastle.cert.crmf.CertificateRequestMessage;
 import org.bouncycastle.cert.crmf.PKMACBuilder;
 import org.bouncycastle.cert.crmf.jcajce.JcaCertificateRequestMessage;
 import org.bouncycastle.cert.crmf.jcajce.JcePKMACValuesCalculator;
@@ -36,16 +38,18 @@ import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.util.encoders.DecoderException;
 import org.cesecore.certificates.ca.SignRequestSignatureException;
 import org.cesecore.certificates.certificate.CertificateConstants;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.FileTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.cvc.CVCAuthenticatedRequest;
 import org.ejbca.cvc.CVCObject;
 import org.ejbca.cvc.CVCertificate;
 import org.ejbca.cvc.CertificateParser;
 import org.ejbca.cvc.exception.ConstructionException;
 import org.ejbca.cvc.exception.ParseException;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.FileTools;
+import com.keyfactor.util.keys.KeyTools;
 
 /**
  * Utility class to gather a few functions
@@ -165,54 +169,79 @@ public abstract class RequestMessageUtils {
             SignatureException, ParseException, ConstructionException, NoSuchFieldException {
 	    RequestMessage ret = null;
         if (reqType == CertificateConstants.CERT_REQ_TYPE_PKCS10) {
-            final PKCS10RequestMessage pkcs10RequestMessage = RequestMessageUtils.genPKCS10RequestMessage(req.getBytes());
-            pkcs10RequestMessage.setUsername(username);
-            pkcs10RequestMessage.setPassword(password);
-            ret = pkcs10RequestMessage;
+            try {
+                final PKCS10RequestMessage pkcs10RequestMessage = RequestMessageUtils.genPKCS10RequestMessage(req.getBytes());
+                pkcs10RequestMessage.setUsername(username);
+                pkcs10RequestMessage.setPassword(password);
+                ret = pkcs10RequestMessage;
+            } catch (IOException e ){
+                log.info("Failed to parse PKCS10 message: " + e.getMessage());
+                throw new IOException("Failed to parse PKCS10 message: " + e.getMessage());
+            }
+        } else if (reqType == CertificateConstants.CERT_REQ_TYPE_MS_KEY_ARCHIVAL) {
+            byte[] buffer = Base64.decode(req.getBytes());
+            if (buffer == null) {
+                return null;
+            }
+            final MsKeyArchivalRequestMessage msKeyArchivalRequestMessage = new MsKeyArchivalRequestMessage(buffer);
+            if (!msKeyArchivalRequestMessage.verify()) {
+                throw new SignRequestSignatureException("Verification failed for MS key archival request");
+            }
+            msKeyArchivalRequestMessage.setUsername(username);
+            msKeyArchivalRequestMessage.setPassword(password);
+            ret = msKeyArchivalRequestMessage;
         } else if (reqType == CertificateConstants.CERT_REQ_TYPE_SPKAC) {
             byte[] reqBytes = req.getBytes();
             if (reqBytes != null) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Received NS request: "+new String(reqBytes));
-                }
-                byte[] buffer = Base64.decode(reqBytes);
-                if (buffer == null) {
-                    return null;
-                }
-                final ASN1Sequence spkacSeq;
-                try (ASN1InputStream in = new ASN1InputStream(new ByteArrayInputStream(buffer))) {
-                    spkacSeq = ASN1Sequence.getInstance(in.readObject());
-                }
-                NetscapeCertRequest nscr = new NetscapeCertRequest(spkacSeq);
-                // Verify POPO, we don't care about the challenge, it's not important.
-                nscr.setChallenge("challenge");
-                if (!nscr.verify("challenge")) {
-                    if (log.isDebugEnabled()) {
-                        log.debug("SPKAC POPO verification Failed");
+                try {
+                    if (log.isDebugEnabled() && !LogRedactionUtils.redactPii()) {
+                        log.debug("Received NS request: " + new String(reqBytes));
                     }
-                    throw new SignRequestSignatureException("Invalid signature in NetscapeCertRequest, popo-verification failed.");
+                    byte[] buffer = Base64.decode(reqBytes);
+                    if (buffer == null) {
+                        return null;
+                    }
+                    final ASN1Sequence spkacSeq;
+                    try (ASN1InputStream in = new ASN1InputStream(new ByteArrayInputStream(buffer))) {
+                        spkacSeq = ASN1Sequence.getInstance(in.readObject());
+                    }
+                    NetscapeCertRequest nscr = new NetscapeCertRequest(spkacSeq);
+                    // Verify POPO, we don't care about the challenge, it's not important.
+                    nscr.setChallenge("challenge");
+                    if (!nscr.verify("challenge")) {
+                        if (log.isDebugEnabled()) {
+                            log.debug("SPKAC POPO verification Failed");
+                        }
+                        throw new SignRequestSignatureException("Invalid signature in NetscapeCertRequest, popo-verification failed.");
+                    }
+                    if (log.isDebugEnabled()) {
+                        log.debug("POPO verification successful");
+                    }
+                    PublicKey pubKey = nscr.getPublicKey();
+                    ret = new SimpleRequestMessage(pubKey, username, password);
+                } catch (DecoderException de) {
+                    log.info("Base64 decode fails for SPKAC, message not base64 encoded: " + de.getMessage());
+                    throw new IOException("Base64 decode fails for SPKAC, message not base64 encoded");
+                } catch (RuntimeException e ){
+                    log.info("Fails to parse SPKAC message: " + e.getMessage());
+                    throw new IOException("Fails to parse SPKAC message");
                 }
-                if (log.isDebugEnabled()) {
-                    log.debug("POPO verification successful");
-                }
-                PublicKey pubKey = nscr.getPublicKey();
-                ret = new SimpleRequestMessage(pubKey, username, password);
             }
         } else if (reqType == CertificateConstants.CERT_REQ_TYPE_CRMF) {
-            final byte[] certificateRequestMessages = Base64.decode(req.getBytes());
-            final CertReqMsg certReqMsg = CertReqMsg.getInstance(((ASN1Sequence)ASN1Sequence.fromByteArray(certificateRequestMessages)).getObjectAt(0));
-            final JcaCertificateRequestMessage jcrm = new JcaCertificateRequestMessage(certReqMsg);
             try {
+            final byte[] certificateRequestMessages = Base64.decode(req.getBytes());
+            final CertReqMsg certReqMsg = CertReqMsg.getInstance(((ASN1Sequence) ASN1Primitive.fromByteArray(certificateRequestMessages)).getObjectAt(0));
+            final JcaCertificateRequestMessage jcrm = new JcaCertificateRequestMessage(certReqMsg);
                 final PublicKey publicKey = jcrm.getPublicKey();
                 if (jcrm.hasProofOfPossession()) {
                     switch (jcrm.getProofOfPossessionType()) {
-                    case JcaCertificateRequestMessage.popRaVerified: {
+                    case CertificateRequestMessage.popRaVerified: {
                         // The requestor claims that it is verified by an RA
                         break;
                     }
-                    case JcaCertificateRequestMessage.popSigningKey: {
+                    case CertificateRequestMessage.popSigningKey: {
                         // RFC 4211 Section 4.1
-                        final POPOSigningKey popoSigningKey = POPOSigningKey.getInstance(jcrm.toASN1Structure().getPopo().getObject());
+                        final POPOSigningKey popoSigningKey = POPOSigningKey.getInstance(jcrm.toASN1Structure().getPop().getObject());
                         if (log.isDebugEnabled()) {
                             if (popoSigningKey!=null) {
                                 log.debug("CRMF POPOSigningKey poposkInput:                      " + popoSigningKey.getPoposkInput());
@@ -251,12 +280,12 @@ public abstract class RequestMessageUtils {
                         }
                         break;
                     }
-                    case JcaCertificateRequestMessage.popKeyEncipherment: {
+                    case CertificateRequestMessage.popKeyEncipherment: {
                         // RFC 4211 Section 4.2 (Not implemented)
                         log.info("CRMF RFC4211 Section 4.2 KeyEncipherment POP validation is not implemented. Will try to use the request's public key anyway.");
                         break;
                     }
-                    case JcaCertificateRequestMessage.popKeyAgreement: {
+                    case CertificateRequestMessage.popKeyAgreement: {
                         // RFC 4211 Section 4.3 (Not implemented)
                         log.info("CRMF RFC4211 Section 4.3 KeyAgreement POP validation is not implemented. Will try to use the request's public key anyway.");
                         break;
@@ -270,6 +299,12 @@ public abstract class RequestMessageUtils {
                 ret = simpleRequestMessage;
             } catch (CRMFException | OperatorCreationException e) {
                 throw new SignRequestSignatureException("CRMF POP verification failed.", e);
+            } catch (DecoderException de) {
+                log.info("Base64 decode fails for CRMF, message not base64 encoded: " + de.getMessage());
+                throw new IOException("Base64 decode fails for CRMF, message not base64 encoded");
+            } catch (RuntimeException e ){
+                log.info("Fails to parse CRMF message " + e.getMessage());
+                throw new IOException("Fails to parse CRMF message");
             }
         } else if (reqType == CertificateConstants.CERT_REQ_TYPE_PUBLICKEY) {
             byte[] request;
@@ -280,40 +315,49 @@ public abstract class RequestMessageUtils {
                 try {
                     request = Base64.decode(req.getBytes());
                     if (request == null) {
-                        throw new IOException("Base64 decode of buffer returns null");
+                        throw new IOException("PUBLICKEY Base64 decode of buffer returns null");
                     }
                 } catch (DecoderException de) {
-                    throw new IOException("Base64 decode fails, message not base64 encoded: " + de.getMessage());
+                    log.info("Base64 decode fails for PUBLICKEY, message not base64 encoded: " + de.getMessage());
+                    throw new IOException("Base64 decode fails for PUBLICKEY, message not base64 encoded");
                 }
             }
             final PublicKey pubKey = KeyTools.getPublicKeyFromBytes(request);
+            if (pubKey == null) {
+                throw new IOException("Failed to parse public key");
+            }
             ret = new SimpleRequestMessage(pubKey, username, password);
         } else if (reqType == CertificateConstants.CERT_REQ_TYPE_CVC) {
-            CVCObject parsedObject = CertificateParser.parseCVCObject(Base64.decode(req.getBytes()));
-            // We will handle both the case if the request is an authenticated request, i.e. with an outer signature
-            // and when the request is missing the (optional) outer signature.
-            CVCertificate cvccert = null;
-            if (parsedObject instanceof CVCAuthenticatedRequest) {
-                CVCAuthenticatedRequest cvcreq = (CVCAuthenticatedRequest)parsedObject;
-                cvccert = cvcreq.getRequest();
-            } else {
-                cvccert = (CVCertificate)parsedObject;
-            }
-            CVCRequestMessage reqmsg = new CVCRequestMessage(cvccert.getDEREncoded());
-            reqmsg.setUsername(username);
-            reqmsg.setPassword(password);
-            // Popo is really actually verified by the CA (in SignSessionBean) as well
-            if (!reqmsg.verify()) {
-                if (log.isDebugEnabled()) {
-                    log.debug("CVC POPO verification Failed");
+            try {
+                CVCObject parsedObject = CertificateParser.parseCVCObject(Base64.decode(req.getBytes()));
+                // We will handle both the case if the request is an authenticated request, i.e. with an outer signature
+                // and when the request is missing the (optional) outer signature.
+                CVCertificate cvccert = null;
+                if (parsedObject instanceof CVCAuthenticatedRequest) {
+                    CVCAuthenticatedRequest cvcreq = (CVCAuthenticatedRequest) parsedObject;
+                    cvccert = cvcreq.getRequest();
+                } else {
+                    cvccert = (CVCertificate) parsedObject;
                 }
-                throw new SignRequestSignatureException("Invalid inner signature in CVCRequest, popo-verification failed.");
-            } else {
-                if (log.isDebugEnabled()) {
-                    log.debug("POPO verification successful");
+                CVCRequestMessage reqmsg = new CVCRequestMessage(cvccert.getDEREncoded());
+                reqmsg.setUsername(username);
+                reqmsg.setPassword(password);
+                // Popo is really actually verified by the CA (in SignSessionBean) as well
+                if (!reqmsg.verify()) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("CVC POPO verification Failed");
+                    }
+                    throw new SignRequestSignatureException("Invalid inner signature in CVCRequest, popo-verification failed.");
+                } else {
+                    if (log.isDebugEnabled()) {
+                        log.debug("POPO verification successful");
+                    }
                 }
+                ret = reqmsg;
+            } catch (DecoderException de) {
+                log.info("Base64 decode fails for CVC, message not base64 encoded: " + de.getMessage());
+                throw new IOException("Base64 decode fails for CVC, message not base64 encoded");
             }
-            ret = reqmsg;
         }
         return ret;
 	}
