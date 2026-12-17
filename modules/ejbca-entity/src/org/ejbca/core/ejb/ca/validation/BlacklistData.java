@@ -17,22 +17,25 @@ import java.io.Serializable;
 import java.util.Collection;
 import java.util.List;
 
-import javax.persistence.Entity;
-import javax.persistence.EntityManager;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Query;
-import javax.persistence.Table;
-import javax.persistence.Transient;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Query;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 import org.apache.log4j.Logger;
-import org.cesecore.certificates.util.AlgorithmConstants;
 import org.cesecore.dbprotection.DatabaseProtectionException;
 import org.cesecore.dbprotection.ProtectedData;
 import org.cesecore.dbprotection.ProtectionStringBuilder;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.QueryResultWrapper;
 import org.ejbca.core.model.validation.BlacklistEntry;
+
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
 
 /**
  * Representation of a public key blacklist entry.
@@ -83,7 +86,12 @@ public class BlacklistData extends ProtectedData implements Serializable {
     @Transient
     public void setBlacklistEntry(BlacklistEntry entry) {
         if (log.isDebugEnabled()) {
-            log.debug("Setting BlacklistData '" + entry.getValue() + "' (" + entry.getID() + ")");
+            // Redact DNS names and IPs.
+            String valueToLog = entry.getValue();
+            if (valueToLog != null && (StringTools.isIpAddress(valueToLog) || StringTools.isValidSanDnsName(valueToLog))) {
+                valueToLog = LogRedactionUtils.REDACTED_CONTENT;
+            }
+            log.debug("Setting BlacklistData '" + valueToLog + "' (" + entry.getID() + ")");
         }
         setId(entry.getID());
         setType(entry.getType());
@@ -222,7 +230,7 @@ public class BlacklistData extends ProtectedData implements Serializable {
     }
 
     /**
-     * @throws javax.persistence.NonUniqueResultException if more than one entity with the name exists
+     * @throws jakarta.persistence.NonUniqueResultException if more than one entity with the name exists
      * @return the found entity instance or null if the entity does not exist
      */
     public static BlacklistData findByTypeAndValue(EntityManager entityManager, final String type, final String value) {

@@ -37,6 +37,7 @@
 		<path refid="lib.jpa.classpath"/>
 		<path refid="lib.bouncycastle.classpath"/>
 		<path refid="lib.swagger.classpath"/>
+		<path refid="lib.javassist.classpath"/>
 	</path>
 
 	<path id="compile.classpath">
@@ -48,7 +49,7 @@
         <path location="${mod.cesecore-entity.lib}"/>
         <path location="${mod.cesecore-common.lib}"/>
         <path location="${mod.cesecore-ejb-interface.lib}"/>
-        <path location="${mod.cli-util.lib}"/>
+		<path refid="lib.keyfactor-cli-commons.classpath"/>
 	</path>
 
 	<path id="compile-test.classpath">
@@ -58,11 +59,12 @@
 		<path refid="lib.easymock.classpath"/>
 		<path refid="lib.junit.classpath"/>
 		<path refid="lib.xstream.classpath"/>
+		<path refid="lib.cryptotokens.classpath"/>
 	</path>
 	
 	<path id="compile-cli.classpath">
 		<path refid="cli.classpath"/>
-		<path refid="lib.javaxejb.classpath"/>
+		<path refid="lib.jee.classpath"/>
 	</path>
 	
 	<path id="jdbc-jars.classpath">
@@ -71,10 +73,11 @@
 
 	<path id="test.classpath-nojdbc">
 		<path refid="compile-test.classpath"/>
-		<path refid="lib.batik.classpath"/>	<!-- we only need xerces -->
 		<path location="${ejbca-entity.build-test.dir}"/>
 		<path location="${mod.ejbca-entity.lib}"/>
 		<path refid="lib.junit.classpath"/>
+		<!-- For X509CAImpl, created in test via factory class -->
+		<path location="${mod.cesecore-x509ca.lib}"/>
 	</path>
 
 	<path id="test.classpath">
@@ -89,17 +92,17 @@
         <path refid="compile.classpath"/>
 		<path refid="lib.ldap.classpath"/>
 		<path refid="lib.xstream.classpath"/>
-		<path location="${mod.cli-util.lib}"/>
+		<path refid="lib.keyfactor-cli-commons.classpath"/>
+		<path refid="lib.p11ng.classpath"/>
         <path refid="lib.ejbca-common-web.classpath"/>
         <path refid="lib.jacknji.classpath"/>
         <path refid="lib.nimbus-jose-jwt.classpath"/>
-        <path refid="lib.javaxejb.classpath"/>
+        <path refid="lib.jee.classpath"/>
 	    <path refid="lib.resteasy-jaxrs.classpath"/>
 	</path>
 
 	<path id="generate.classpath">
 		<path refid="compile.classpath"/>
-		<path refid="lib.batik.classpath"/>	<!-- we only need xerces -->
 		<path location="${ejbca-entity.build-test.dir}"/>
 		<path location="${ejbca-entity.build.dir}"/>
 	</path>
@@ -167,7 +170,7 @@
 			</classpath>
 			<jvmarg line="${tests.jvmargs}"/>
 			<formatter type="xml" />
-			<test name="org.ejbca.database.DatabaseSchemaTest" todir="${reports.dir}"/>
+			<test name="org.ejbca.database.DatabaseSchemaSystemTest" todir="${reports.dir}"/>
 		</junit>
     	<condition property="databaseschemarest.ok" value="true"><not><isset property="databaseschemarest.failed"/></not></condition>
     	<echo message="If your test runs out of memory (for example during the CRL write), you might want to consider using ANT_OPTS like '-Xms1024m -Xmx2048m'." />
@@ -191,11 +194,11 @@
 			</classpath>
     		<jvmarg line="${tests.jvmargs}"/>
 			<formatter type="xml" />
-			<test name="org.ejbca.database.OcspMonitoringToolTest" todir="${reports.dir}"/>
+			<test name="org.ejbca.database.OcspMonitoringToolSystemTest" todir="${reports.dir}"/>
 		</junit>
     </target>
 
-	<target name="test" depends="compile-test" description="Run tests for this module">
+	<target name="test:unit" depends="compile-test" description="Run unit tests for this module">
     	<antcall target="showtime" inheritall="true" inheritrefs="true"/>
 		<echo message=" ** Running EJBCA entity tests **"/>
 		<junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}" dir="${ejbca-entity.dir}">
@@ -204,10 +207,7 @@
 			</classpath>
 			<formatter type="xml" />
 			<batchtest fork="yes" todir="${reports.dir}">
-				<fileset dir="${ejbca-entity.build-test.dir}" includes="**/**Test.class">
-					<exclude name="org/ejbca/ui/cli/OcspMonitoringToolTest.class"/>
-					<exclude name="org/ejbca/database/DatabaseSchemaTest.class"/>
-				</fileset>
+				<fileset dir="${ejbca-entity.build-test.dir}" includes="**/*UnitTest.class"/>
 			</batchtest>
 			<jvmarg line="${tests.jvmargs}"/>
 		</junit>
@@ -276,7 +276,10 @@
     	<copy todir="${mod.ejbca-db-cli.dist}/lib" flatten="true">
     		<fileset dir="${ejbca.home}" includes="${cli.classpath.property}"/>
     		<fileset dir="${ejbca.home}/lib/hibernate" includes="jboss-logging-*.jar"/>
-    		<fileset dir="${ejbca.home}/lib/ext" includes="geronimo-osgi-locator-*.jar"/>
+    		<fileset dir="${ejbca.home}/lib/hibernate" includes="yasson-*.jar"/>
+    		<fileset dir="${ejbca.home}/lib/hibernate" includes="parsson-*.jar"/>
+			<fileset dir="${ejbca.home}/lib/ext/wsgen" includes="jaxb-core-*.jar"/>
+			<fileset dir="${ejbca.home}/lib" includes="cryptotokens-*.jar"/>
     	</copy>
     	<pathconvert property="ejbca-db-cli.dependencies" pathsep=" ">
     	    <path>
@@ -304,7 +307,7 @@
     </target>
 
 	<target name="runone" depends="compile-test">
-		<fail message="'test.runone' is not set. Example -Dtest.runone=ApprovalExecutorUtilTest . You can also use -Dtest.showoutput=true to send test output to console." unless="test.runone" />
+		<fail message="'test.runone' is not set. Example -Dtest.runone=FooBarUnitTest . You can also use -Dtest.showoutput=true to send test output to console." unless="test.runone" />
         <copy file="${log4j.test.file}" tofile="${ejbca-entity.build-test.dir}/log4j.xml" failonerror="true"/>
 		<junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}">
 			<classpath>

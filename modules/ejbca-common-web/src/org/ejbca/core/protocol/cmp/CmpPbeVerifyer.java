@@ -22,7 +22,7 @@ import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1BitString;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
@@ -37,9 +37,8 @@ import org.ejbca.core.model.InternalEjbcaResources;
 /**
  * Helper class to verify PBE of CMP messages, also extracts owf, mac Oids and iteration count.
  * 
- * @version $Id$
  */
-public class CmpPbeVerifyer {
+public class CmpPbeVerifyer implements CmpMessageProtectionVerifyer {
 	private static final Logger LOG = Logger.getLogger(CmpPbeVerifyer.class);
     /** Internal localization of logs and errors */
     private static final InternalEjbcaResources INTRES = InternalEjbcaResources.getInstance();
@@ -67,7 +66,7 @@ public class CmpPbeVerifyer {
 		protection = msg.getProtection();
 		pAlg = head.getProtectionAlg();
 		final ASN1ObjectIdentifier algId = pAlg.getAlgorithm();
-		if (!StringUtils.equals(algId.getId(), CMPObjectIdentifiers.passwordBasedMac.getId())) {
+		if (!Strings.CS.equals(algId.getId(), CMPObjectIdentifiers.passwordBasedMac.getId())) {
             final String errMsg = "Protection algorithm id expected '"+CMPObjectIdentifiers.passwordBasedMac.getId()+"' (passwordBasedMac) but was '"+algId.getId()+"'.";
             throw new InvalidCmpProtectionException(errMsg);   
 		}
@@ -91,7 +90,7 @@ public class CmpPbeVerifyer {
         }           
 		salt = pp.getSalt().getOctets();
 	}
-	
+
 	/**
 	 * 
 	 * @param raAuthenticationSecret the HMAC PBE password that should be used to verify the CMP message protection
@@ -157,6 +156,10 @@ public class CmpPbeVerifyer {
 	
 	public String getLastUsedRaSecret() {
 		return lastUsedRaSecret;
+	}
+
+	public ASN1ObjectIdentifier getProtectionAlg() {
+		return pAlg.getAlgorithm();
 	}
 	
 }

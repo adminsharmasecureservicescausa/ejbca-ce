@@ -1,3 +1,17 @@
+/*************************************************************************
+ *                                                                       *
+ *  EJBCA Community: The OpenSource Certificate Authority                *
+ *                                                                       *
+ *  This software is free software; you can redistribute it and/or       *
+ *  modify it under the terms of the GNU Lesser General Public           *
+ *  License as published by the Free Software Foundation; either         *
+ *  version 2.1 of the License, or any later version.                    *
+ *                                                                       *
+ *  See terms of license at gnu.org.                                     *
+ *                                                                       *
+ *************************************************************************/
+ 
+ 
 package org.cesecore.certificates.ca;
 
 import java.lang.reflect.InvocationTargetException;
@@ -7,7 +21,6 @@ import java.util.Map;
 import java.util.ServiceLoader;
 
 import org.apache.log4j.Logger;
-import org.cesecore.certificates.ca.ssh.SshCa;
 import org.cesecore.certificates.ca.ssh.SshCaInfo;
 
 
@@ -21,8 +34,9 @@ public enum CAFactory {
     private static final String CA_TYPE_X509 = "X509CA";
     private static final String CA_TYPE_X509_EXT = "X509CA_EXTERNAL";
     private static final String CA_TYPE_CVC_EAC = "CVC_EAC";
-    private static final String CA_TYPE_SSH = SshCa.CA_TYPE;
+    private static final String CA_TYPE_SSH = "SSHCA";
     private static final String CA_TYPE_CITS = "ECA";
+    private static final String CA_TYPE_PROXY = "KeyfactorEnrollmentProxyCA";
 
     private static final Logger log = Logger.getLogger(CAFactory.class);
 
@@ -45,8 +59,8 @@ public enum CAFactory {
             final String caimpl = "org.cesecore.certificates.ca.X509CAImpl";
             try {
                 Class<?> clazz = Class.forName(caimpl);
-                caImplMap.put("X509CA", (CACommon)clazz.newInstance());
-            } catch (IllegalAccessException | ClassNotFoundException | InstantiationException e) {
+                caImplMap.put("X509CA", (CACommon) clazz.getDeclaredConstructor().newInstance());
+            } catch (IllegalAccessException | ClassNotFoundException | InstantiationException | IllegalArgumentException | InvocationTargetException | NoSuchMethodException | SecurityException e) {
                 Logger.getLogger(CAFactory.class).info("Could not construct org.cesecore.certificates.ca.X509CAImpl implementation for developers: ", e);
             }
             // If no CA implementations were found, log error
@@ -127,6 +141,23 @@ public enum CAFactory {
             return createCaByImpl(CA_TYPE_CITS, CitsCaInfo.class, caInfo);
         }
         log.error("C-ITS CA implementation not found");
+        return null;
+    }
+
+    public CACommon getProxyCa(final CAInfo caInfo)  {
+        if (caImplMap.containsKey(CA_TYPE_PROXY)) {
+            return createCaByImpl(CA_TYPE_PROXY, CAInfo.class, caInfo);
+        }
+        log.error("PROXYCA implementation not found");
+        return null;
+    }
+
+    public CACommon getProxyCa(final HashMap<Object, Object> data, final int caId, final String subjectDn, final String name, final int status,
+                                  final Date updateTime, final Date expireTime)  {
+        if (caImplMap.containsKey(CA_TYPE_PROXY)) {
+            return createCaByImpl(CA_TYPE_PROXY, data, caId, subjectDn, name, status, updateTime, expireTime);
+        }
+        log.error("PROXYCA implementation not found");
         return null;
     }
 

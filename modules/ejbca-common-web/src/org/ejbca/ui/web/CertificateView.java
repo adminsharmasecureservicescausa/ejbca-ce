@@ -13,50 +13,72 @@
  
 package org.ejbca.ui.web;
 
+import java.io.IOException;
 import java.io.Serializable;
 import java.math.BigInteger;
+import java.security.KeyFactory;
+import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
+import java.security.PublicKey;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
-import java.security.interfaces.DSAPublicKey;
 import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
+import java.security.spec.InvalidKeySpecException;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+import org.bouncycastle.asn1.x509.AltSignatureAlgorithm;
 import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.SubjectAltPublicKeyInfo;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.bouncycastle.cert.X509CertificateHolder;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
+import org.bouncycastle.jcajce.provider.asymmetric.ec.BCECPublicKey;
+import org.bouncycastle.jcajce.provider.asymmetric.edec.BCEdDSAPublicKey;
+import org.bouncycastle.jcajce.provider.asymmetric.mldsa.BCMLDSAPublicKey;
+import org.bouncycastle.jcajce.provider.asymmetric.mlkem.BCMLKEMPublicKey;
+import org.bouncycastle.jcajce.provider.asymmetric.slhdsa.BCSLHDSAPublicKey;
+import org.bouncycastle.pqc.crypto.falcon.FalconPublicKeyParameters;
+import org.bouncycastle.pqc.crypto.util.PublicKeyFactory;
+import org.bouncycastle.pqc.jcajce.provider.falcon.BCFalconPublicKey;
 import org.bouncycastle.util.encoders.Hex;
 import org.cesecore.certificates.certificate.CertificateData;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.CertificateStatusHelper;
 import org.cesecore.certificates.certificatetransparency.CertificateTransparency;
 import org.cesecore.certificates.certificatetransparency.CertificateTransparencyFactory;
-import org.cesecore.certificates.util.AlgorithmTools;
 import org.cesecore.certificates.util.DNFieldExtractor;
 import org.cesecore.certificates.util.cert.QCStatementExtension;
 import org.cesecore.certificates.util.cert.SubjectDirAttrExtension;
 import org.cesecore.config.AvailableExtendedKeyUsagesConfiguration;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.ValidityDate;
 import org.ejbca.cvc.CVCertificateBody;
 import org.ejbca.cvc.CardVerifiableCertificate;
 import org.ejbca.util.HTMLTools;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyTools;
+
 /**
  * A class transforming X509 certificate data into more readable form used
- * by JSP pages.
+ * by JSF pages.
  *
- * @version $Id$
  */
 public class CertificateView implements Serializable {
 
-    private static final long serialVersionUID = -3511834437471085177L;
+    private static final long serialVersionUID = -3511834437471085177L;    
     private Certificate certificate;
     private DNFieldExtractor subjectDnFieldExtractor;
     private DNFieldExtractor issuerDnFieldExtractor;
@@ -139,10 +161,16 @@ public class CertificateView implements Serializable {
     }
 
     public String getIssuerDNUnEscaped() {
-        if (certificate==null) {
+        
+        String issuerDn = "";                
+        if (certificate!=null) {
+            issuerDn = CertTools.getIssuerDN(certificate);
+        }
+          
+        if (StringUtils.isBlank(issuerDn) && certificateData!=null) {
             return certificateData.getIssuerDN();
         }
-        return CertTools.getIssuerDN(certificate);
+        return issuerDn;
     }
 
     public String getIssuerDNField(int field, int number) {
@@ -273,15 +301,69 @@ public class CertificateView implements Serializable {
         return certificate.getPublicKey().getAlgorithm();
     }
     
+    public String getPublicAlternativeKeyAlgorithm() {
+        if (certificate == null || !(certificate instanceof X509Certificate)) {
+            return UNKNOWN;
+        } else {
+            try {
+                X509CertificateHolder certHolder = new JcaX509CertificateHolder((X509Certificate) certificate);
+                SubjectAltPublicKeyInfo subjectAltPublicKeyInfo = SubjectAltPublicKeyInfo.fromExtensions(certHolder.getExtensions());
+                if (subjectAltPublicKeyInfo == null) {
+                    return UNKNOWN;
+                } else {
+                    AlgorithmIdentifier algorithmIdentifier = subjectAltPublicKeyInfo.getAlgorithm();
+                    return AlgorithmTools.getAlgorithmNameFromOID(algorithmIdentifier.getAlgorithm());
+                }
+            } catch (CertificateEncodingException e) {
+                throw new IllegalStateException("Could not parse certificate in spite of nominally being an X509Certificate.", e);
+            }
+
+        }
+    }
+    
     public String getKeySpec(String localizedBitsText) {
         if (certificate==null) {
             return UNKNOWN;
-        }
+        } 
     	if (certificate.getPublicKey() instanceof ECPublicKey) {
     		return AlgorithmTools.getKeySpecification(certificate.getPublicKey());
     	} else {
     		return "" + KeyTools.getKeyLength(certificate.getPublicKey()) + " " + localizedBitsText;
     	}
+    }
+    
+    public String getAlternateKeySpec(final String localizedBitsText) {
+        if (certificate == null || !(certificate instanceof X509Certificate)) {
+            return UNKNOWN;
+        } else {
+            try {
+                PublicKey publicKey  = getAlternativeSigningKeyFromCertificate((X509Certificate) certificate);
+                if(publicKey == null) {
+                    return UNKNOWN;
+                } else if (publicKey instanceof ECPublicKey) {
+                    return AlgorithmTools.getKeySpecification(publicKey);
+                } else {
+                    return "" + KeyTools.getKeyLength(publicKey) + " " + localizedBitsText;
+                }
+            } catch (CertificateEncodingException | IOException | NoSuchAlgorithmException | NoSuchProviderException | InvalidKeySpecException e) {
+                throw new IllegalStateException("Could not parse alternative signing key from certificate.", e);
+            }
+        }
+    }
+    
+    private PublicKey getAlternativeSigningKeyFromCertificate(final X509Certificate x509Certificate)
+            throws CertificateEncodingException, NoSuchAlgorithmException, NoSuchProviderException, InvalidKeySpecException, IOException {
+        X509CertificateHolder certHolder = new JcaX509CertificateHolder(x509Certificate);
+        SubjectAltPublicKeyInfo subjectAltPublicKeyInfo = SubjectAltPublicKeyInfo.fromExtensions(certHolder.getExtensions());
+        if (subjectAltPublicKeyInfo == null) {
+            return null;
+        } else {
+            final AlgorithmIdentifier keyAlgorithm = subjectAltPublicKeyInfo.getAlgorithm();
+            final X509EncodedKeySpec x509EncodedKeySpec = new X509EncodedKeySpec(subjectAltPublicKeyInfo.getEncoded());
+            KeyFactory keyFactory = KeyFactory.getInstance(keyAlgorithm.getAlgorithm().getId(),
+                    CryptoProviderTools.getProviderNameFromAlg(keyAlgorithm.getAlgorithm().getId()));
+            return keyFactory.generatePublic(x509EncodedKeySpec);
+        }
     }
 
     public String getPublicKeyLength(){
@@ -292,26 +374,66 @@ public class CertificateView implements Serializable {
         return len > 0 ? ""+len : null; 
     }
 
-    public String getPublicKeyModulus(){
-        if (certificate==null) {
+    public String getPublicKeyHex(boolean abbreviate){
+        if (certificate == null || certificate.getPublicKey() == null) {
             return UNKNOWN;
         }
-    	String mod = null;
-    	if( certificate.getPublicKey() instanceof RSAPublicKey){
-    		mod = "" + ((RSAPublicKey)certificate.getPublicKey()).getModulus().toString(16);
-    		mod = mod.toUpperCase();
-    		mod = StringUtils.abbreviate(mod, 50);
-    	} else if( certificate.getPublicKey() instanceof DSAPublicKey){
-    		mod = "" + ((DSAPublicKey)certificate.getPublicKey()).getY().toString(16);
-    		mod = mod.toUpperCase();
-    		mod = StringUtils.abbreviate(mod, 50);
-    	} else if( certificate.getPublicKey() instanceof ECPublicKey){
-    		mod = "" + ((ECPublicKey)certificate.getPublicKey()).getW().getAffineX().toString(16);
-    		mod = mod + ((ECPublicKey)certificate.getPublicKey()).getW().getAffineY().toString(16);
-    		mod = mod.toUpperCase();
-    		mod = StringUtils.abbreviate(mod, 50);
-    	}
-    	return mod;
+        PublicKey publicKey = certificate.getPublicKey();
+        return extractPublicKeyHexForm(publicKey, abbreviate);
+    }
+    
+    public String getPublicAlternativeKeyHex(boolean abbreviate) {
+        if (certificate == null || !(certificate instanceof X509Certificate)) {
+            return UNKNOWN;
+        }
+        try {
+            PublicKey publicKey = getAlternativeSigningKeyFromCertificate((X509Certificate) certificate);
+            if (publicKey == null) {
+                return UNKNOWN;
+            } else {
+                return extractPublicKeyHexForm(publicKey, abbreviate);
+            }
+        } catch (CertificateEncodingException | NoSuchAlgorithmException | NoSuchProviderException | InvalidKeySpecException | IOException e) {
+            throw new IllegalStateException("Could not parse alternative public key from certificate.", e);
+        }
+    }
+    
+    private String extractPublicKeyHexForm(PublicKey publicKey, boolean abbreviate) {
+        String hex = null;
+        if (publicKey instanceof RSAPublicKey) {
+            hex = "" + ((RSAPublicKey) publicKey).getModulus().toString(16);
+            hex = hex.toUpperCase();
+        } else if (publicKey instanceof BCECPublicKey) {
+            hex = "" + Hex.toHexString(((BCECPublicKey) publicKey).getQ().getEncoded(false));
+            hex = hex.toUpperCase();
+        } else if (publicKey instanceof BCEdDSAPublicKey) {
+            hex = "" + Hex.toHexString(((BCEdDSAPublicKey) publicKey).getPointEncoding());
+            hex = hex.toUpperCase();
+        } else if (publicKey instanceof BCMLDSAPublicKey) {
+            hex = "" + Hex.toHexString(((BCMLDSAPublicKey) publicKey).getPublicData());
+            hex = hex.toUpperCase();
+        } else if (publicKey instanceof BCSLHDSAPublicKey) {
+            hex = "" + Hex.toHexString(((BCSLHDSAPublicKey) publicKey).getPublicData());
+            hex = hex.toUpperCase();
+        } else if (publicKey instanceof BCMLKEMPublicKey) {
+            hex = "" + Hex.toHexString(((BCMLKEMPublicKey) publicKey).getPublicData());
+            hex = hex.toUpperCase();
+        } else if (publicKey instanceof BCFalconPublicKey) {
+            // Since BCFalconPublicKey.getKeyParams() is package private we need to get the key params in a less direct way
+            byte[] encoded = publicKey.getEncoded();
+            SubjectPublicKeyInfo keyInfo = SubjectPublicKeyInfo.getInstance(encoded);
+            FalconPublicKeyParameters keyParams;
+            try {
+                keyParams = (FalconPublicKeyParameters) PublicKeyFactory.createKey(keyInfo);
+            } catch (IOException e) {
+                return UNKNOWN;
+            }
+            hex = Hex.toHexString(keyParams.getH()).toUpperCase();
+        }
+        if (hex != null && abbreviate) {
+            hex = StringUtils.abbreviate(hex, 50);
+        }
+        return hex;
     }
 
     public String getSignatureAlgoritm() {
@@ -320,7 +442,27 @@ public class CertificateView implements Serializable {
             return UNKNOWN;
         }
     	// Only used for displaying to user so we can use this value that always works
-    	return AlgorithmTools.getCertSignatureAlgorithmNameAsString(certificate);
+    	return CertTools.getCertSignatureAlgorithmNameAsString(certificate);
+    }
+    
+    public String getAlternativeSignatureAlgoritm() {
+        if (certificate == null || !(certificate instanceof X509Certificate)) {
+            return UNKNOWN;
+        } else {
+            X509CertificateHolder certHolder;
+            try {
+                certHolder = new JcaX509CertificateHolder((X509Certificate) certificate);
+                AltSignatureAlgorithm altSignatureAlgorithm = AltSignatureAlgorithm.fromExtensions(certHolder.getExtensions());
+                if (altSignatureAlgorithm != null) {
+                    return AlgorithmTools.getAlgorithmNameFromOID(altSignatureAlgorithm.getAlgorithm().getAlgorithm());
+                } else {
+                    return UNKNOWN;
+                }
+            } catch (CertificateEncodingException e) {
+                throw new IllegalStateException("Could not parse alternative signature algorithm from certificate.", e);
+            }
+        }
+
     }
 
     /** Method that returns if key is allowed for given usage. Usage must be one of this class key usage constants. */
@@ -495,7 +637,7 @@ public class CertificateView implements Serializable {
             return UNKNOWN;
         }
         if (subjectaltnamestring == null) {
-            subjectaltnamestring = CertTools.getSubjectAlternativeName(certificate);
+            subjectaltnamestring = DnComponents.getSubjectAlternativeName(certificate);
         }        
         return subjectaltnamestring; 	
     }

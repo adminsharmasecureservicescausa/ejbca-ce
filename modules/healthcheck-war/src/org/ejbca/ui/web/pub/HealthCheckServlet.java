@@ -19,27 +19,38 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.Writer;
+import java.security.InvalidKeyException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
 
-import javax.ejb.EJB;
-import javax.servlet.ServletConfig;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
+import jakarta.ejb.EJB;
+import jakarta.servlet.ServletConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
-import org.apache.commons.lang.ArrayUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
 import org.cesecore.dbprotection.DatabaseProtectionException;
-import org.cesecore.util.CryptoProviderTools;
+import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
 import org.ejbca.config.EjbcaConfiguration;
 import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionLocal;
 import org.ejbca.core.ejb.ca.publisher.PublisherSessionLocal;
 import org.ejbca.core.ejb.config.HealthCheckSessionLocal;
 import org.ejbca.core.ejb.ocsp.OcspResponseGeneratorSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
+
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * Servlet used to check the health of an EJBCA instance and can be used to
@@ -59,13 +70,92 @@ import org.ejbca.core.model.InternalEjbcaResources;
  * @version $Id$
  */
 public class HealthCheckServlet extends HttpServlet {
+    
+    /**
+     * I hold all the query parameters to customize the health check.  
+     * I can also be used as key in a map to allow for rate limiting
+     * customized health checks.
+     */
+    static class QueryParameters {
+
+        final private String[] caNames;
+        final private boolean checkAllCas;
+        final private boolean checkOcsp;
+        final private boolean checkOcspReportIgnoredKeyBindings;
+        final private boolean checkPublishers;
+        final private Map<String, String> cryptoTokensAndKeys;
+
+        public QueryParameters(HttpServletRequest request) {
+            String[] caNames = request.getParameterValues("ca");
+            // deal with possible null return
+            if (caNames == null)
+                caNames = new String[0];
+            this.caNames = caNames;
+            checkAllCas = caNames.length == 0;
+            checkOcsp = safeGetParameter(request, "ocsp", true);
+            checkOcspReportIgnoredKeyBindings = safeGetParameter(request, "ocspDetailed", false);
+            checkPublishers = safeGetParameter(request, "publishers", EjbcaConfiguration.getHealthCheckPublisherConnections());
+            cryptoTokensAndKeys = collectTokenAndKeyParameters(request);
+        }
+        
+        /**
+         * pair up all "tokenXYZ" and "keyXYZ" pairs as a list of token/key pairs for testing
+         */
+        private Map<String, String> collectTokenAndKeyParameters(HttpServletRequest request) {
+            ArrayList<String> parameterNames = new ArrayList<>();
+            request.getParameterNames().asIterator().forEachRemaining(parameterNames::add);
+
+            Map<String, String> cryptoTokensAndKeys = new LinkedHashMap<>();
+            for (String parameterName : parameterNames) {
+                if (parameterName.startsWith("token")) {
+                    String suffix = parameterName.substring("token".length());
+                    if (parameterNames.contains("key" + suffix)) {
+                        String tokenName = request.getParameter(parameterName);
+                        String keyName = request.getParameter("key" + suffix);
+                        if (tokenName != null && keyName != null) {
+                            cryptoTokensAndKeys.put(tokenName, keyName);
+                        }
+                    }
+                }
+            }
+            return cryptoTokensAndKeys;
+        }
+
+        public void log() {
+            log.debug(String.format("Checking cas=%b ocsp=%b publishers=%b", checkAllCas, checkOcsp, checkPublishers));
+        }
+
+        @Override
+        public int hashCode() {
+            final int prime = 31;
+            int result = 1;
+            result = prime * result + Arrays.hashCode(caNames);
+            result = prime * result + Objects.hash(checkAllCas, checkOcsp, checkPublishers, cryptoTokensAndKeys);
+            return result;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj)
+                return true;
+            if (obj == null)
+                return false;
+            if (getClass() != obj.getClass())
+                return false;
+            QueryParameters other = (QueryParameters) obj;
+            return Arrays.equals(caNames, other.caNames) && checkAllCas == other.checkAllCas && checkOcsp == other.checkOcsp
+                    && checkPublishers == other.checkPublishers && cryptoTokensAndKeys.equals(cryptoTokensAndKeys);
+        }
+    }
 
     private static final Logger log = Logger.getLogger(HealthCheckServlet.class);
     private static final long serialVersionUID = 1L;
 
     /** Internal localization of logs and errors */
     private static final InternalEjbcaResources intres = InternalEjbcaResources.getInstance();
-    private static final SameRequestRateLimiter<String> rateLimiter = new SameRequestRateLimiter<String>();
+    
+    // have one rate limiter per QueryParameter, since it customizes the response
+    private static final ConcurrentHashMap<QueryParameters, SameRequestRateLimiter<String>> rateLimiter = new ConcurrentHashMap<>();
     
     private String[] authIPs = null;
     private boolean anyIpAuthorized = false;
@@ -82,6 +172,8 @@ public class HealthCheckServlet extends HttpServlet {
     private OcspResponseGeneratorSessionLocal ocspResponseGeneratorSession;
     @EJB
     private SecurityEventsLoggerSessionLocal securityEventsLoggerSession;
+    @EJB
+    private CryptoTokenManagementSessionLocal cryptoTokenManagementSession;
 
     @Override
     public void init(ServletConfig config) throws ServletException {
@@ -130,7 +222,9 @@ public class HealthCheckServlet extends HttpServlet {
     }
     
     private String getRateLimitedResult(HttpServletRequest request) {
-        final SameRequestRateLimiter<String>.Result result = rateLimiter.getResult();
+        // if we've got multiple HealthChecks with the same query parameters at the same time, only do one
+        final SameRequestRateLimiter<String>.Result result = rateLimiter
+                .computeIfAbsent(new QueryParameters(request), t -> new SameRequestRateLimiter<>()).getResult();
         if (result.isFirst()) {
             try {
                 result.setValue(doAllHealthChecks(request));
@@ -174,9 +268,23 @@ public class HealthCheckServlet extends HttpServlet {
         
     }
     
+    /**
+     * Fetch a boolean query parameter from request, returning defaultValue if not present.
+     */
+    static private boolean safeGetParameter(HttpServletRequest request, String name, boolean defaultValue) {
+        String value = request.getParameter(name);
+        if (value == null)
+            return defaultValue;
+        return Boolean.parseBoolean(value);
+    }
+    
     public String doAllHealthChecks(HttpServletRequest request) {
+        
+        QueryParameters queryParameters = new QueryParameters(request);
+        
         if (log.isDebugEnabled()) {
             log.debug("Starting HealthCheck requested by : " + request.getRemoteAddr());
+            queryParameters.log();
         }
         // Start by checking if we are in maintenance mode
         final Properties maintenanceProperties = getMaintenanceProperties();
@@ -208,20 +316,38 @@ public class HealthCheckServlet extends HttpServlet {
             if (minfreememory >= currentFreeMemory) {
                 sb.append("\nMEM: Error Virtual Memory is about to run out, currently free memory :").append(String.valueOf(Runtime.getRuntime().freeMemory()));    
             }
-            if (log.isDebugEnabled()) {
-                log.debug("Checking CAs.");
+            if (queryParameters.checkAllCas) {
+                if (log.isDebugEnabled()) {
+                    log.debug("Checking all CAs with 'include in health check' enabled.");
+                }
+                sb.append(caAdminSession.healthCheck());
             }
-            sb.append(caAdminSession.healthCheck());
-            if (EjbcaConfiguration.getHealthCheckPublisherConnections()) {
+            // if checkAllCas not specified, maybe specific cas were
+            else if (queryParameters.caNames.length > 0 && !queryParameters.caNames[0].equals("none")) {
+                if (log.isDebugEnabled()) {
+                    log.debug("Checking specified CAs: " + String.join(",", queryParameters.caNames));
+                }
+
+                sb.append(caAdminSession.healthCheck(Arrays.asList(queryParameters.caNames)));
+            }
+            if (queryParameters.cryptoTokensAndKeys.size() > 0) {
+                if (log.isDebugEnabled()) {
+                    log.debug("Checking cryptotoken(s).");
+                }
+                sb.append(cryptoTokenHealthCheck(queryParameters.cryptoTokensAndKeys));
+            }
+            if (queryParameters.checkPublishers) {
                 if (log.isDebugEnabled()) {
                     log.debug("Checking publishers.");
                 }
                 sb.append(publisherSession.testAllConnections());
             }
-            if (log.isDebugEnabled()) {
-                log.debug("Checking OcspKeyBindings.");
+            if (queryParameters.checkOcsp) {
+                if (log.isDebugEnabled()) {
+                    log.debug("Checking OcspKeyBindings.");
+                }
+                sb.append(ocspResponseGeneratorSession.healthCheck(queryParameters.checkOcspReportIgnoredKeyBindings));
             }
-            sb.append(ocspResponseGeneratorSession.healthCheck());
             try {
                 if(log.isDebugEnabled()) {
                     log.debug("Perfoming health check on audit logs.");
@@ -233,6 +359,36 @@ public class HealthCheckServlet extends HttpServlet {
             
         }
         return sb.length()==0 ? null : sb.toString();
+    }
+
+
+    
+
+    /**
+     * Test the named cryptotoken(s) and key(s)
+     * 
+     * @return "" if no errors occurred, otherwise a descriptive error string.
+     */
+    private String cryptoTokenHealthCheck(Map<String, String> cryptoTokensAndKeys) {
+        StringBuilder out = new StringBuilder();
+        for (String cryptoTokenName : cryptoTokensAndKeys.keySet()) {
+            String testKeyName = cryptoTokensAndKeys.get(cryptoTokenName);
+            Integer cryptoTokenId = cryptoTokenManagementSession.getIdFromName(cryptoTokenName);
+            if (cryptoTokenId == null) {
+                out.append("\nTOKEN: " + cryptoTokenName + " unknown");
+            }
+            CryptoToken cryptoToken = cryptoTokenManagementSession.getCryptoToken(cryptoTokenId);
+            if (cryptoToken == null) {
+                out.append("\nTOKEN: " + cryptoTokenName + " unknown");
+            }
+            try {
+                cryptoToken.testKeyPair(testKeyName);
+            } catch (InvalidKeyException | CryptoTokenOfflineException e) {
+                log.error("Test key failed for token = " + cryptoTokenName + " and key = " + testKeyName, e);
+                out.append("\nTOKEN: Test key failed for token=" + cryptoTokenName + " key=" + testKeyName);
+            }
+        }
+        return out.toString();
     }
 
     /** Create the maintenance file if it should be used and does not exists */

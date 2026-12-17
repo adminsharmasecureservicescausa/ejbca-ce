@@ -23,9 +23,11 @@ import java.util.List;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extensions;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.cms.CMSSignedGenerator;
 import org.cesecore.keys.util.PublicKeyWrapper;
-import org.cesecore.util.CeSecoreNameStyle;
+
+import com.keyfactor.util.CeSecoreNameStyle;
 
 /**
  * Class to handle simple requests from only a public key, all required parameters must be set.
@@ -128,6 +130,10 @@ public class SimpleRequestMessage implements RequestMessage {
     public PublicKey getRequestPublicKey() {
     	return pubkey.getPublicKey();
     }
+    @Override
+    public SubjectPublicKeyInfo getRequestSubjectPublicKeyInfo() {
+        return null;
+    }
 
     /** set a password
      */
@@ -158,7 +164,7 @@ public class SimpleRequestMessage implements RequestMessage {
 
     /** Sets the issuer DN manually, since it can not be contained in the request for
      * this type of simple request message
-     * @param dn issuerDN, in CertTools.stringToBCDnString() format
+     * @param dn issuerDN, in DnComponents.stringToBCDNString() format
      */
     public void setIssuerDN(String dn) {
     	this.issuerDN = dn;
@@ -268,6 +274,7 @@ public class SimpleRequestMessage implements RequestMessage {
     public String getPreferredDigestAlg() {
     	return preferredDigestAlg;
     }
+
     @Override
     public boolean includeCACert() {
     	return includeCACert;

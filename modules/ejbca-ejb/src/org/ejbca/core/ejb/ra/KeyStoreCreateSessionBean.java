@@ -13,55 +13,6 @@
 
 package org.ejbca.core.ejb.ra;
 
-import org.apache.log4j.Logger;
-import org.cesecore.ErrorCode;
-import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
-import org.cesecore.authentication.tokens.AuthenticationToken;
-import org.cesecore.authentication.tokens.UsernamePrincipal;
-import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.authorization.AuthorizationSessionLocal;
-import org.cesecore.authorization.control.StandardRules;
-import org.cesecore.certificates.ca.CADoesntExistsException;
-import org.cesecore.certificates.ca.CAOfflineException;
-import org.cesecore.certificates.ca.CaSessionLocal;
-import org.cesecore.certificates.ca.IllegalNameException;
-import org.cesecore.certificates.ca.IllegalValidityException;
-import org.cesecore.certificates.ca.InvalidAlgorithmException;
-import org.cesecore.certificates.certificate.CertificateCreateException;
-import org.cesecore.certificates.certificate.CertificateRevokeException;
-import org.cesecore.certificates.certificate.IllegalKeyException;
-import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
-import org.cesecore.certificates.certificate.exception.CustomCertificateSerialNumberException;
-import org.cesecore.certificates.endentity.EndEntityConstants;
-import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.util.KeyStoreTools;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.keys.util.PublicKeyWrapper;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.EJBTools;
-import org.ejbca.config.GlobalConfiguration;
-import org.ejbca.core.EjbcaException;
-import org.ejbca.core.ejb.ca.auth.EndEntityAuthenticationSessionLocal;
-import org.ejbca.core.ejb.ca.sign.SignSessionLocal;
-import org.ejbca.core.ejb.keyrecovery.KeyRecoverySessionLocal;
-import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
-import org.ejbca.core.model.CertificateSignatureException;
-import org.ejbca.core.model.InternalEjbcaResources;
-import org.ejbca.core.model.SecConst;
-import org.ejbca.core.model.ca.AuthLoginException;
-import org.ejbca.core.model.ca.AuthStatusException;
-import org.ejbca.core.model.keyrecovery.KeyRecoveryInformation;
-import org.ejbca.core.model.ra.NotFoundException;
-import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
-import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
-
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
 import java.security.GeneralSecurityException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyPair;
@@ -74,13 +25,67 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.security.spec.InvalidKeySpecException;
 import java.util.Date;
+import java.util.Objects;
+
+import org.apache.log4j.Logger;
+import org.bouncycastle.util.Properties;
+import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.authorization.AuthorizationSessionLocal;
+import org.cesecore.authorization.control.StandardRules;
+import org.cesecore.certificates.ca.CADoesntExistsException;
+import org.cesecore.certificates.ca.CAOfflineException;
+import org.cesecore.certificates.ca.CaSessionLocal;
+import org.cesecore.certificates.ca.IllegalNameException;
+import org.cesecore.certificates.ca.IllegalValidityException;
+import org.cesecore.certificates.ca.InvalidAlgorithmException;
+import org.cesecore.certificates.certificate.CertificateConstants;
+import org.cesecore.certificates.certificate.CertificateCreateException;
+import org.cesecore.certificates.certificate.CertificateRevokeException;
+import org.cesecore.certificates.certificate.IllegalKeyException;
+import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
+import org.cesecore.certificates.certificate.exception.CustomCertificateSerialNumberException;
+import org.cesecore.certificates.certificateprofile.CertificateProfile;
+import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
+import org.cesecore.certificates.endentity.EndEntityConstants;
+import org.cesecore.certificates.endentity.EndEntityInformation;
+import org.cesecore.configuration.GlobalConfigurationSessionLocal;
+import org.cesecore.keys.util.PublicKeyWrapper;
+import org.cesecore.util.LogRedactionUtils;
+import org.ejbca.config.GlobalConfiguration;
+import org.ejbca.core.EjbcaException;
+import org.ejbca.core.ejb.ca.auth.EndEntityAuthenticationSessionLocal;
+import org.ejbca.core.ejb.ca.sign.SignSessionLocal;
+import org.ejbca.core.ejb.keyrecovery.KeyRecoverySessionLocal;
+import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
+import org.ejbca.core.model.CertificateSignatureException;
+import org.ejbca.core.model.InternalEjbcaResources;
+import org.ejbca.core.model.ca.AuthLoginException;
+import org.ejbca.core.model.ca.AuthStatusException;
+import org.ejbca.core.model.keyrecovery.KeyRecoveryInformation;
+import org.ejbca.core.model.ra.NotFoundException;
+import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
+import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
+
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.KeyStoreTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 /**
  * Implementation of KeyStoreCreateSession
  * Class that has helper methods to generate tokens for users in ejbca.
  */
 
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "KeyStoreCreateSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, KeyStoreCreateSessionRemote {
     
@@ -94,6 +99,8 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
 	private EndEntityAuthenticationSessionLocal authenticationSession;
     @EJB
     private AuthorizationSessionLocal authorizationSession;
+    @EJB
+    private CertificateProfileSessionLocal certificateProfileSession;
     @EJB
     private EndEntityAccessSessionLocal endEntityAccessSession;
     @EJB
@@ -112,6 +119,12 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
     @Override
     public byte[] generateOrKeyRecoverTokenAsByteArray(final AuthenticationToken authenticationToken, final String username, final String password, final String keySpecification, final String keyAlgorithm)
             throws CADoesntExistsException, AuthorizationDeniedException, EjbcaException {
+        return generateOrKeyRecoverTokenAsByteArray(authenticationToken, username, password, keySpecification, keyAlgorithm, null, null);
+    }
+
+    @Override
+    public byte[] generateOrKeyRecoverTokenAsByteArray(final AuthenticationToken authenticationToken, final String username, final String password, final String keySpecification,  final String keyAlgorithm, final String alternativeKeySpecification, final String alternativeKeyAlgorithm)
+            throws CADoesntExistsException, AuthorizationDeniedException, EjbcaException { 
         // Check if user exists.
         final EndEntityInformation endEntity = endEntityAccessSession.findUser(authenticationToken, username);
         if(endEntity == null) {
@@ -127,8 +140,10 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
             throw new AuthorizationDeniedException(msg);
         }
         // Check token type.
-        if (endEntity.getTokenType() != SecConst.TOKEN_SOFT_P12) { // logger
-            throw new EjbcaException(ErrorCode.BAD_USER_TOKEN_TYPE, "Error: Wrong Token Type of user, must be 'P12' for PKCS12 requests");
+        if (endEntity.getTokenType() != EndEntityConstants.TOKEN_SOFT_P12 && 
+                !(endEntity.getTokenType() == EndEntityConstants.TOKEN_USERGEN && endEntity.getStatus() == EndEntityConstants.STATUS_KEYRECOVERY)) { // logger
+            throw new EjbcaException(ErrorCode.BAD_USER_TOKEN_TYPE,
+                    "Error: Wrong Token Type of user, must be 'P12' for PKCS12 requests and 'USER_GENERATED' for MSAE key archival request.");
         }
         final boolean useKeyRecovery = ((GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID)).getEnableKeyRecovery();
         if (log.isDebugEnabled()) {
@@ -144,6 +159,7 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
         if (log.isDebugEnabled()) {
             log.debug("loadkeys: " + loadKeys);
         }
+        // TO DO Keyrecovery for Chimera/Catalyst certificates
         final int endEntityProfileId = endEntity.getEndEntityProfileId();
         final EndEntityProfile endEntityProfile = endEntityProfileSession.getEndEntityProfile(endEntityProfileId);
         final boolean reuseCertificate = endEntityProfile.getReUseKeyRecoveredCertificate();
@@ -151,21 +167,21 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
             log.debug("reusecertificate: " + reuseCertificate);
         }
         try {
-            final KeyStore keyStore = generateOrKeyRecoverToken(authenticationToken, username, password, caId,
-                    keySpecification, keyAlgorithm, null, null, SecConst.TOKEN_SOFT_P12, loadKeys, saveKeys, reuseCertificate, endEntityProfileId);
+            final KeyStore keyStore = generateOrKeyRecoverToken(authenticationToken, username, password, caId, keySpecification, keyAlgorithm,  alternativeKeySpecification, alternativeKeyAlgorithm, null,
+                    null, EndEntityConstants.TOKEN_SOFT_P12, loadKeys, saveKeys, reuseCertificate, endEntityProfileId);
             return KeyStoreTools.getAsByteArray(keyStore, password);
-        } catch (AuthLoginException e) { // Is handled as EjbcaException at caller (EjbcaWS).
-            throw e;
-        } catch (AuthStatusException e) { // Is handled as EjbcaException at caller (EjbcaWS).
+        } catch (AuthLoginException | AuthStatusException e) { // Is handled as EjbcaException at caller (EjbcaWS).
             throw e;
         } catch (Exception e) {
             if (log.isDebugEnabled()) {
-                log.debug("Re-throw exception in RA master API: " + e.getMessage(), e);
+                log.debug("Re-throw exception in RA master API: " + LogRedactionUtils.getRedactedMessage(e.getMessage()),
+                        LogRedactionUtils.getRedactedException(e));
             }
-            throw new EjbcaException(ErrorCode.INTERNAL_ERROR, e.getMessage());
+            throw new EjbcaException(ErrorCode.INTERNAL_ERROR, LogRedactionUtils.getRedactedMessage(e.getMessage()));
         }
     }
 
+    
     @Override
     public byte[] generateOrKeyRecoverTokenAsByteArray(AuthenticationToken administrator, String username, String password, int caid, String keyspec,
             String keyalg, int keystoreType, boolean loadkeys, boolean savekeys, boolean reusecertificate, int endEntityProfileId)
@@ -174,7 +190,18 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
             CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
             CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException, NoSuchEndEntityException,
             CertificateSignatureException, CertificateEncodingException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException {
-        KeyStore keyStore = generateOrKeyRecoverToken(administrator, username, password, caid, keyspec, keyalg, null, null, keystoreType, loadkeys,
+        return generateOrKeyRecoverTokenAsByteArray(administrator, username, password, caid, keyspec, keyalg, null, null, keystoreType, loadkeys, savekeys, reusecertificate, endEntityProfileId) ;
+    }
+    
+    @Override
+    public byte[] generateOrKeyRecoverTokenAsByteArray(AuthenticationToken administrator, String username, String password, int caid, String keyspec,
+            String keyalg, String alternativeKeySpec, String alternativeKeyalg, int keystoreType, boolean loadkeys, boolean savekeys, boolean reusecertificate, int endEntityProfileId)
+            throws AuthorizationDeniedException, KeyStoreException, InvalidAlgorithmParameterException, CADoesntExistsException, IllegalKeyException,
+            CertificateCreateException, IllegalNameException, CertificateRevokeException, CertificateSerialNumberException,
+            CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
+            CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException, NoSuchEndEntityException,
+            CertificateSignatureException, CertificateEncodingException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException {
+        KeyStore keyStore = generateOrKeyRecoverToken(administrator, username, password, caid, keyspec, keyalg, alternativeKeySpec, alternativeKeyalg, null, null, keystoreType, loadkeys,
                 savekeys,
                 reusecertificate, endEntityProfileId);
         return KeyStoreTools.getAsByteArray(keyStore, password);
@@ -190,129 +217,80 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
             CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
             CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException, NoSuchEndEntityException,
             CertificateSignatureException, CertificateEncodingException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException {
-        if (log.isTraceEnabled()) {
-            log.trace(">generateOrKeyRecoverToken");
-        }
-        boolean isNewToken = false;
-    	KeyRecoveryInformation keyData = null;
-    	KeyPair rsaKeys = null;
-    	EndEntityInformation userdata = endEntityAccessSession.findUser(administrator, username);
-        if (userdata == null) {
-            throw new NoSuchEndEntityException("User '" + username + "' does not exist");
-        }
-    	if (userdata.getStatus() == EndEntityConstants.STATUS_NEW) {
-    	    isNewToken = true;
-    	}
-    	if (loadkeys) {
-    	    if (log.isDebugEnabled()) {
-    	        log.debug("Recovering keys for user: "+ username);
-    	    }
-            // used saved keys.
-			keyData = keyRecoverySession.recoverKeys(administrator, username, endEntityProfileId);
-    		if (keyData == null) {
-                throw new KeyStoreException("No key recovery data exists for the user '" + username + "', or access to key recovery for the "
-                        + "end entity profile with ID '" + endEntityProfileId + "' has not been granted to the role member '" + administrator + "'.");
-    		}
-    		rsaKeys = keyData.getKeyPair();
-    		if (reusecertificate) {
-    			// This is only done if reusecertificate == true because if you don't re-use certificate
-    		    // signSession.createCertificate is called, which set status to generated, unless finishUser == false in CA config
-                if (log.isDebugEnabled()) {
-                    log.debug("Re-using old certificate for user: "+ username);
-                }
-    			keyRecoverySession.unmarkUser(administrator,username);
-    		}
-    		caid = keyData.getIssuerDN().hashCode(); // always use the CA of the certificate
-    	} else {
-            if (log.isDebugEnabled()) {
-                log.debug("Generating new keys for user: "+ username);
-            }
-
-            //KeyStore algorithm specification inside endEntityInformation has priority since its algorithm is approved
-            if (userdata.getExtendedInformation() != null) {
-                if (userdata.getExtendedInformation().getKeyStoreAlgorithmType() != null
-                        && userdata.getExtendedInformation().getKeyStoreAlgorithmSubType() != null) {
-                    if (log.isDebugEnabled()) {
-                        log.debug("Using the key-store algorithm specification found inside the endEntityInformation ("
-                                + userdata.getExtendedInformation().getKeyStoreAlgorithmType() + "_"
-                                + userdata.getExtendedInformation().getKeyStoreAlgorithmSubType() + ") instead of one provided separately (" + keyalg
-                                + "_" + keyspec + ")");
-                    }
-                    keyalg = userdata.getExtendedInformation().getKeyStoreAlgorithmType();
-                    keyspec = userdata.getExtendedInformation().getKeyStoreAlgorithmSubType();
-                }
-            }
-            // generate new keys.
-            rsaKeys = KeyTools.genKeys(keyspec, keyalg);
-    	}
-    	X509Certificate cert = null;
-    	if ((reusecertificate) && (keyData != null)) {
-            cert = (X509Certificate) keyData.getCertificate();
-    		boolean finishUser = true;
-			finishUser = caSession.getCAInfo(administrator,caid).getFinishUser();
-    		if (finishUser) {
-				endEntityManagementSession.finishUser(userdata);
-    		}
-    	} else {
-            if (log.isDebugEnabled()) {
-                log.debug("Generating new certificate for user: "+ username);
-            }
-            cert = (X509Certificate) signSession.createCertificate(administrator, username, password, new PublicKeyWrapper(rsaKeys.getPublic()), -1,
-                    notBefore, notAfter);
-    	}
-    	// Clear password from database
-    	userdata = endEntityAccessSession.findUser(administrator, username); //Get GENERATED end entity information
-        KeyStore ks = finishProcessingAndStoreKeys(administrator, username, password, caid, keystoreType, loadkeys, savekeys, isNewToken, rsaKeys,
-                userdata, cert);
-    	return ks;
+        return generateOrKeyRecoverToken(administrator, username, password, caid, keyspec, keyalg, null, null, notBefore, notAfter, keystoreType, loadkeys,
+                savekeys, reusecertificate, endEntityProfileId);
     }
     
     @Override
-    public KeyStore generateOrKeyRecoverTokenWithoutViewEndEntityAccessRule(AuthenticationToken administrator, String username, String password, int caid,
-            String keyspec, String keyalg, Date notBefore, Date notAfter, int keystoreType, boolean loadkeys, boolean savekeys,
+    public KeyStore generateOrKeyRecoverToken(AuthenticationToken administrator, String username, String password, int caid,
+            String keyspec, String keyalg, String altKeyspec, String altKeyalg, Date notBefore, Date notAfter, int keystoreType, boolean loadkeys, boolean savekeys,
             boolean reusecertificate,
             int endEntityProfileId)
             throws AuthorizationDeniedException, KeyStoreException, InvalidAlgorithmParameterException, CADoesntExistsException, IllegalKeyException,
             CertificateCreateException, IllegalNameException, CertificateRevokeException, CertificateSerialNumberException,
             CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
             CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException, NoSuchEndEntityException,
-            CertificateSignatureException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException {
-        if (log.isTraceEnabled()) {
-            log.trace(">generateOrKeyRecoverToken");
-        }
-        boolean isNewToken = false;
-        KeyRecoveryInformation keyData = null;
-        KeyPair rsaKeys = null;
-        EndEntityInformation userdata = endEntityAccessSession.findUserWithoutViewEndEntityAccessRule(administrator, username);
+            CertificateSignatureException, CertificateEncodingException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException, UnsupportedOperationException {
+        final EndEntityInformation userdata = endEntityAccessSession.findUser(administrator, username);
         if (userdata == null) {
             throw new NoSuchEndEntityException("User '" + username + "' does not exist");
         }
+        return generateOrKeyRecoverToken(administrator, userdata, username, password, caid, keyspec, keyalg, altKeyspec,
+                altKeyalg, notBefore, notAfter, keystoreType, loadkeys, savekeys, reusecertificate, endEntityProfileId);
+    }
+
+    private KeyStore generateOrKeyRecoverToken(AuthenticationToken administrator, EndEntityInformation userdata, String username, String password, int caid,
+                                              String keyspec, String keyalg, String altKeyspec, String altKeyalg, Date notBefore, Date notAfter, int keystoreType, boolean loadkeys, boolean savekeys,
+                                              boolean reusecertificate,
+                                              int endEntityProfileId)
+            throws AuthorizationDeniedException, KeyStoreException, InvalidAlgorithmParameterException, CADoesntExistsException, IllegalKeyException,
+            CertificateCreateException, IllegalNameException, CertificateRevokeException, CertificateSerialNumberException,
+            CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
+            CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException, NoSuchEndEntityException,
+            CertificateSignatureException, CertificateEncodingException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException, UnsupportedOperationException {
+        if (log.isTraceEnabled()) {
+            log.trace(">generateOrKeyRecoverToken");
+        }
+        Objects.requireNonNull(userdata, "userdata may not be null");
+        boolean isNewToken = false;
+        KeyRecoveryInformation keyData = null;
+        KeyPair rsaKeys = null;
+        KeyPair altKeys = null;
         if (userdata.getStatus() == EndEntityConstants.STATUS_NEW) {
             isNewToken = true;
         }
         if (loadkeys) {
-            if (log.isDebugEnabled()) {
-                log.debug("Recovering keys for user: "+ username);
-            }
-            // used saved keys.
-            keyData = keyRecoverySession.recoverKeys(administrator, username, endEntityProfileId);
-            if (keyData == null) {
-                throw new KeyStoreException("No key recovery data exists for the user '" + username + "', or access to key recovery for the "
-                        + "end entity profile with ID '" + endEntityProfileId + "' has not been granted to the role member '" + administrator + "'.");
-            }
-            rsaKeys = keyData.getKeyPair();
-            if (reusecertificate) {
-                // This is only done if reusecertificate == true because if you don't re-use certificate
-                // signSession.createCertificate is called, which set status to generated, unless finishUser == false in CA config
+            try {
+                Properties.setThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS, true);
                 if (log.isDebugEnabled()) {
-                    log.debug("Re-using old certificate for user: "+ username);
+                    log.debug("Recovering keys for user: " + username);
                 }
-                keyRecoverySession.unmarkUser(administrator,username);
+                // used saved keys.
+                keyData = keyRecoverySession.recoverKeys(administrator, username, endEntityProfileId);
+                if (keyData == null) {
+                    throw new KeyStoreException("No key recovery data exists for the user '" + username + "', or access to key recovery for the "
+                            + "end entity profile with ID '" + endEntityProfileId + "' has not been granted to the role member '" + administrator
+                            + "'.");
+                }
+                rsaKeys = keyData.getKeyPair();
+                if (altKeyalg != null) {
+                    throw new UnsupportedOperationException("Chimera/Catalyst key recovery is not implemented yet");
+                }
+            } finally {
+                Properties.removeThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS);
             }
-            caid = keyData.getIssuerDN().hashCode(); // always use the CA of the certificate
+               if (reusecertificate) {
+                       // This is only done if reusecertificate == true because if you don't re-use certificate
+                   // signSession.createCertificate is called, which set status to generated, unless finishUser == false in CA config
+                if (log.isDebugEnabled()) {
+                    log.debug("Re-using old certificate for user: " + username);
+                }
+                       keyRecoverySession.unmarkUser(administrator, username);
+               }
+               caid = keyData.getIssuerDN().hashCode(); // always use the CA of the certificate
         } else {
             if (log.isDebugEnabled()) {
-                log.debug("Generating new keys for user: "+ username);
+                log.debug("Generating new keys for user: " + username);
             }
 
             //KeyStore algorithm specification inside endEntityInformation has priority since its algorithm is approved
@@ -331,6 +309,14 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
             }
             // generate new keys.
             rsaKeys = KeyTools.genKeys(keyspec, keyalg);
+            if (altKeyalg != null) {
+                altKeys = KeyTools.genKeys(altKeyspec, altKeyalg);
+            }
+        }
+        // Clear the password when entering GENERATED state if "Allow renewal before expiration" is disabled
+        final EndEntityProfile eep = endEntityProfileSession.getEndEntityProfile(endEntityProfileId);
+        if (eep == null || !eep.isRenewDaysBeforeExpirationUsed()) {
+            endEntityManagementSession.dontPersistPassword(username);
         }
         X509Certificate cert = null;
         if ((reusecertificate) && (keyData != null)) {
@@ -344,35 +330,53 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
             if (log.isDebugEnabled()) {
                 log.debug("Generating new certificate for user: "+ username);
             }
-            cert = (X509Certificate) signSession.createCertificate(administrator, username, password, new PublicKeyWrapper(rsaKeys.getPublic()), -1,
-                    notBefore, notAfter);
+            cert = (X509Certificate) signSession.createCertificate(administrator, username, password,
+                    new PublicKeyWrapper(rsaKeys.getPublic(), altKeys != null ? altKeys.getPublic() : null), -1, notBefore, notAfter);
         }
-        // Clear password from database
-        userdata = endEntityAccessSession.findUserWithoutViewEndEntityAccessRule(administrator, username); //Get GENERATED end entity information
-        KeyStore ks = finishProcessingAndStoreKeys(administrator, username, password, caid, keystoreType, loadkeys, savekeys, isNewToken, rsaKeys,
-                userdata, cert);
-        return ks;
+        return finishProcessingAndStoreKeys(administrator, username, password, caid, keystoreType, loadkeys, savekeys, isNewToken, rsaKeys, altKeys, userdata,
+                cert);
+    }
+    
+    @Override
+    public KeyStore generateOrKeyRecoverTokenWithoutViewEndEntityAccessRule(AuthenticationToken administrator, String username, String password, int caid,
+            String keyspec, String keyalg, Date notBefore, Date notAfter, int keystoreType, boolean loadkeys, boolean savekeys,
+            boolean reusecertificate,
+            int endEntityProfileId)
+            throws AuthorizationDeniedException, KeyStoreException, InvalidAlgorithmParameterException, CADoesntExistsException, IllegalKeyException,
+            CertificateCreateException, IllegalNameException, CertificateRevokeException, CertificateSerialNumberException,
+            CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
+            CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException, NoSuchEndEntityException,
+            CertificateSignatureException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException {
+        return generateOrKeyRecoverTokenWithoutViewEndEntityAccessRule(administrator, username, password, caid, keyspec, keyalg, null, null, notBefore,
+                notAfter, keystoreType, loadkeys, savekeys, reusecertificate, endEntityProfileId);
+    }
+    
+    @Override
+    public KeyStore generateOrKeyRecoverTokenWithoutViewEndEntityAccessRule(AuthenticationToken administrator, String username, String password, int caid,
+            String keyspec, String keyalg, String altKeyspec, String altKeyalg, Date notBefore, Date notAfter, int keystoreType, boolean loadkeys, boolean savekeys,
+            boolean reusecertificate,
+            int endEntityProfileId)
+            throws AuthorizationDeniedException, KeyStoreException, InvalidAlgorithmParameterException, CADoesntExistsException, IllegalKeyException,
+            CertificateCreateException, IllegalNameException, CertificateRevokeException, CertificateSerialNumberException,
+            CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
+            CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException, NoSuchEndEntityException,
+            CertificateSignatureException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException, UnsupportedOperationException{
+        EndEntityInformation userdata = endEntityAccessSession.findUserWithoutViewEndEntityAccessRule(administrator, username);
+        if (userdata == null) {
+            throw new NoSuchEndEntityException("User '" + username + "' does not exist");
+        }
+        return generateOrKeyRecoverToken(administrator, userdata, username, password, caid, keyspec, keyalg, altKeyspec,
+                altKeyalg, notBefore, notAfter, keystoreType, loadkeys, savekeys, reusecertificate, endEntityProfileId);
     }
 
     private KeyStore finishProcessingAndStoreKeys(AuthenticationToken administrator, String username, String password, int caid, int keystoreType,
-            boolean loadkeys, boolean savekeys, boolean isNewToken, KeyPair rsaKeys, EndEntityInformation userdata, X509Certificate cert)
+            boolean loadkeys, boolean savekeys, boolean isNewToken, KeyPair rsaKeys, KeyPair altKeys, EndEntityInformation userdata, X509Certificate cert)
             throws EndEntityProfileValidationException, AuthorizationDeniedException, NoSuchEndEntityException, CertificateSignatureException,
             KeyStoreException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException {
-        if (userdata.getStatus() == EndEntityConstants.STATUS_GENERATED) {
-            // If we have a successful key recovery via EJBCA WS we implicitly want to allow resetting of the password without edit_end_entity rights (ECA-4947)
-            if (loadkeys) {
-                endEntityManagementSession.setClearTextPassword(new AlwaysAllowLocalAuthenticationToken(
-                        new UsernamePrincipal("Implicit authorization from key recovery operation to reset password.")), username, null);
-            } else if (isNewToken) {
-                // If we generate a new token through an enrollment, we don't want to demand access to edit_end_entity
-                endEntityManagementSession.setClearTextPassword(new AlwaysAllowLocalAuthenticationToken(
-                        new UsernamePrincipal("Implicit authorization from new enrollments")), username, null);
-            } else {
-                endEntityManagementSession.setClearTextPassword(administrator, username, null);
-            }
-        }
+        final EndEntityProfile eep = endEntityProfileSession.getEndEntityProfile(userdata.getEndEntityProfileId());
+        final CertificateProfile certificateProfile = certificateProfileSession.getCertificateProfile(userdata.getCertificateProfileId());
         // Make a certificate chain from the certificate and the CA-certificate
-        Certificate[] cachain = signSession.getCertificateChain(caid).toArray(new Certificate[0]);
+        X509Certificate[] cachain = caSession.getCertificateChain(caid).toArray(new X509Certificate[0]);
         // Verify CA-certificate
         Certificate rootcert = cachain[cachain.length - 1];
         if (CertTools.isSelfSigned(rootcert)) {
@@ -387,41 +391,59 @@ public class KeyStoreCreateSessionBean implements KeyStoreCreateSessionLocal, Ke
         }
         // Verify that the user-certificate is signed by our CA
         Certificate cacert = cachain[0];
-        try {
-            cert.verify(cacert.getPublicKey());
-        } catch (GeneralSecurityException se) {
-            throw new CertificateSignatureException("Generated certificate does not verify using CA-certificate, issuerDN: "+CertTools.getIssuerDN(cert)+", subjectDN: "+CertTools.getSubjectDN(cert)+
-                    ", caIssuerDN: "+CertTools.getIssuerDN(cacert)+", caSubjectDN: "+CertTools.getSubjectDN(cacert), se);
+        if (certificateProfile.getUseSignatureVerification()) {
+            try {
+                cert.verify(cacert.getPublicKey());
+            } catch (GeneralSecurityException se) {
+                throw new CertificateSignatureException("Generated certificate does not verify using CA-certificate, issuerDN: "+CertTools.getIssuerDN(cert)+", subjectDN: "+CertTools.getSubjectDN(cert)+
+                        ", caIssuerDN: "+CertTools.getIssuerDN(cacert)+", caSubjectDN: "+CertTools.getSubjectDN(cacert), se);
+            }
         }
         if (savekeys) {
             // Save generated keys to database.
             if (log.isDebugEnabled()) {
                 log.debug("Saving generated keys for recovery for user: "+ username);
             }
-            keyRecoverySession.addKeyRecoveryData(administrator, EJBTools.wrap(cert), username, EJBTools.wrap(rsaKeys));
+            try {
+                keyRecoverySession.addKeyRecoveryData(administrator, EJBTools.wrap(cert), username, EJBTools.wrap(rsaKeys));
+            } catch (CertificateCreateException e) {
+                throw new CertificateSignatureException(e);
+            } 
         }
         //  Use CN if as alias in the keystore, if CN is not present use username
-        String alias = CertTools.getPartFromDN(CertTools.getSubjectDN(cert), "CN");
+        String alias = DnComponents.getPartFromDN(CertTools.getSubjectDN(cert), "CN");
         if (alias == null) {
             alias = username;
         }
         // Store keys and certificates in keystore.
         KeyStore ks = null;
-        if (keystoreType == SecConst.TOKEN_SOFT_JKS) {
-            if (log.isDebugEnabled()) {
-                log.debug("Generating JKS for user: "+ username);
+        try {
+            if (loadkeys) {
+                Properties.setThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS, true);
             }
-            ks = KeyTools.createJKS(alias, rsaKeys.getPrivate(), password, cert, cachain);
-        } else if (keystoreType == SecConst.TOKEN_SOFT_BCFKS) {
-            if (log.isDebugEnabled()) {
-                log.debug("Generating FIPS compliant PKCS12 for user: " + username);
+            if (keystoreType == EndEntityConstants.TOKEN_SOFT_JKS) {
+                if (log.isDebugEnabled()) {
+                    log.debug("Generating JKS for user: " + username);
+                }
+                ks = KeyTools.createJKS(alias, rsaKeys.getPrivate(), password, cert, cachain);
+            } else if (keystoreType == EndEntityConstants.TOKEN_SOFT_BCFKS) {
+                if (log.isDebugEnabled()) {
+                    log.debug("Generating FIPS compliant PKCS12 for user: " + username);
+                }
+                ks = KeyTools.createBcfks(alias, rsaKeys.getPrivate(), cert, cachain);
+            } else {
+                // for USERGENERATED tokens too - MS key archival
+                if (log.isDebugEnabled()) {
+                    log.debug("Generating PKCS12 for user: " + username);
+                }
+                if (altKeys != null) { // TODO EJBCAINTER-789
+                    throw new UnsupportedOperationException("Chimera/Catalyst keystore support is not implemented yet");
+                }
+                ks = KeyTools.createP12(alias, rsaKeys.getPrivate(), /*altKeys != null ? altKeys.getPrivate() : null, TODO EJBCAINTER-789 */ cert, cachain, eep.getP12Cipher());
             }
-            ks = KeyTools.createBcfks(alias, rsaKeys.getPrivate(), cert, cachain);
-        } else {
-            if (log.isDebugEnabled()) {
-                log.debug("Generating PKCS12 for user: "+ username);
-            }
-            ks = KeyTools.createP12(alias, rsaKeys.getPrivate(), cert, cachain);
+
+        } finally {
+            Properties.removeThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS);
         }
         if (log.isTraceEnabled()) {
             log.trace("<generateOrKeyRecoverToken");

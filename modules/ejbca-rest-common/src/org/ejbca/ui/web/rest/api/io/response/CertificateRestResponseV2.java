@@ -12,103 +12,142 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.io.response;
 
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
  * A class representing general information about a certificate and its CertificateData 
  * for the usage as REST response.
  */
-@JsonPropertyOrder({ "fingerprint", "cAFingerprint", "certificateProfileId", "endEntityProfileId", 
+@JsonNaming(PropertyNamingStrategies.LowerCamelCaseStrategy.class)
+@JsonPropertyOrder({ "fingerprint", "cAFingerprint", "certificateProfileId", "endEntityProfileId",
     "expireDate", "issuerDN", "notBefore", "revocationDate", "revocationReason", "serialNumber", 
     "status", "subjectAltName", "subjectDN", "subjectKeyId", "tag", "type", "updateTime", "username", 
-    "certificate", "certificateRequest", "crlPartitionIndex" })
+    "certificate", "certificateRequest", "crlPartitionIndex", "invalidityDate" })
 public class CertificateRestResponseV2 {
-    
+
+    @Schema(description = "Certificate fingerprint", example = "123abc456def789ghi123klm456nop789qrs123t")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("fingerprint")
+    @JsonProperty("fingerprint") // ECA-11791
     private String fingerprint;
-    
+
+    @Schema(description = "Certificate Authority fingerprint", example = "abc123def456ghi789klm123nop456qrs789tvx1")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("cAFingerprint")
+    @JsonProperty("cAFingerprint") // ECA-11791
     private String caFingerprint;
-    
+
+    @Schema(description = "Issuer Distinguished Name", example = "CN=ExampleCA")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("issuerDN")
+    @JsonProperty("issuerDN") // ECA-11791
     private String issuerDN;
-    
+
+    @Schema(description = "Subject Distinguished Name", example = "CN=John Doe,SURNAME=Doe,GIVENNAME=John,C=SE")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("subjectDN")
+    @JsonProperty("subjectDN") // ECA-11791
     private String subjectDN;
-    
+
+    @Schema(description = "Subject Alternative Name (SAN)", example = "rfc822Name=john.doe@example.com")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("subjectAltName")
+    @JsonProperty("subjectAltName") // ECA-11791
     private String subjectAltName;
-    
+
+    @Schema(description = "Subject Key Identifier", example = "z123abc456def789ghi123klm456nop789qrs123")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("subjectKeyId")
+    @JsonProperty("subjectKeyId") // ECA-11791
     private String subjectKeyId;
-    
+
+    @Schema(description = "Certificate Profile Identifier", example = "1")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("certificateProfileId")
+    @JsonProperty("certificateProfileId") // ECA-11791
     private Integer certificateProfileId;
-    
+
+    @Schema(description = "End Entity Profile Identifier", example = "1")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("endEntityProfileId")
+    @JsonProperty("endEntityProfileId") // ECA-11791
     private Integer endEntityProfileId;
     
+    @Schema(description = "Certificate Profile Name", example = "ENDUSER")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("certificateProfile") // ECA-11791
+    private String certificateProfile;
+
+    @Schema(description = "End Entity Profile Name", example = "EMPTY")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("endEntityProfile") // ECA-11791
+    private String endEntityProfile;
+
+    @Schema(description = "Date at which certificate became valid", example = "1659952800011")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("notBefore")
+    @JsonProperty("notBefore") // ECA-11791
     private Long notBefore;
-    
+
+    @Schema(description = "Date after which certificate should be considered expired", example = "2147483647000")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("expireDate")
+    @JsonProperty("expireDate") // ECA-11791
     private Long expireDate;
-    
+
+    @Schema(description = "Revocation date", example = "-1")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("revocationDate")
+    @JsonProperty("revocationDate") // ECA-11791
     private Long revocationDate = -1L;
-    
+
+    @Schema(description = "Revocation reason", example = "-1", allowableValues = "-1, 0, 1, 2, 3, 4, 5, 6, 8, 9, 10")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("revocationReason")
+    @JsonProperty("revocationReason") // ECA-11791
     private Integer revocationReason = -1;
-    
+
+    @Schema(description = "Hex Serial Number", example = "1234567890ABCDEF")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("serialNumber")
+    @JsonProperty("serialNumber") // ECA-11791
     private String serialNumber;
-    
+
+    @Schema(description = "Certificate status", example = "20")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("status")
+    @JsonProperty("status") // ECA-11791
     private Integer status;
     
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("tag")
+    @JsonProperty("tag") // ECA-11791
     private String tag;
     
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("type")
+    @JsonProperty("type") // ECA-11791
     private Integer type;
-    
+
+    @Schema(description = "Update time", example = "1659967133000")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("udpateTime")
+    @JsonProperty("udpateTime") // ECA-11791
     private Long updateTime;
-    
+
+    @Schema(description = "Username", example = "JohnDoe")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("username")
+    @JsonProperty("username") // ECA-11791
     private String username;
-    
+
+    @Schema(description = "Base64 encoded certificate", example = "TUlJR...t2A==")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("base64Cert")
+    @JsonProperty("base64Cert") // ECA-11791
     private byte[] certificate;
-    
+
+    @Schema(description = "Certificate request", example = "-----BEGIN CERTIFICATE REQUEST-----\nMIICh...V8shQ==\n-----END CERTIFICATE REQUEST-----")
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("certificateRequest")
+    @JsonProperty("certificateRequest") // ECA-11791
     private String certificateRequest;
-    
+
+    @Schema(description = "CRL partition index", example = "1")
+
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @JsonProperty("crlPartitionIndex")
+    @JsonProperty("crlPartitionIndex") // ECA-11791
     private Integer crlPartitionIndex;
+
+    @Schema(description = "Invalidity date", example = "-1")
+    @JsonProperty("invalidity_date")
+    private Long invalidityDate;
 
     private CertificateRestResponseV2(final CertificateRestResponseBuilderV2 builder) {
         this.fingerprint = builder.fingerprint;
@@ -119,6 +158,8 @@ public class CertificateRestResponseV2 {
         this.subjectKeyId = builder.subjectKeyId;
         this.certificateProfileId = builder.certificateProfileId;
         this.endEntityProfileId = builder.endEntityProfileId;
+        this.certificateProfile = builder.certificateProfile;
+        this.endEntityProfile = builder.endEntityProfile;
         this.expireDate = builder.expireDate;
         this.notBefore = builder.notBefore;
         this.revocationDate = builder.revocationDate;
@@ -132,6 +173,7 @@ public class CertificateRestResponseV2 {
         this.certificate = builder.certificate;
         this.certificateRequest = builder.certificateRequest;
         this.crlPartitionIndex = builder.crlPartitionIndex;
+        this.invalidityDate = builder.invalidityDate;
     }
 
     /**
@@ -178,6 +220,14 @@ public class CertificateRestResponseV2 {
 
     public Integer getEndEntityProfileId() {
         return endEntityProfileId;
+    }
+    
+    public String getCertificateProfile() {
+        return certificateProfile;
+    }
+
+    public String getEndEntityProfile() {
+        return endEntityProfile;
     }
 
     public Long getNotBefore() {
@@ -227,6 +277,10 @@ public class CertificateRestResponseV2 {
     public String getSerialNumber() {
         return serialNumber;
     }
+
+    public Long getInvalidityDate() {
+        return invalidityDate;
+    }
     
     public static class CertificateRestResponseBuilderV2 {
         
@@ -238,6 +292,8 @@ public class CertificateRestResponseV2 {
         private String subjectKeyId;
         private Integer certificateProfileId;
         private Integer endEntityProfileId;
+        private String certificateProfile;
+        private String endEntityProfile;
         private Long notBefore;
         private Long expireDate;
         private Long revocationDate;
@@ -251,6 +307,7 @@ public class CertificateRestResponseV2 {
         private byte[] certificate;
         private String certificateRequest;
         private Integer crlPartitionIndex;
+        private Long invalidityDate;
         
         private CertificateRestResponseBuilderV2() {
         }
@@ -295,18 +352,28 @@ public class CertificateRestResponseV2 {
             return this;
         }
         
-        public CertificateRestResponseBuilderV2 setNotBefore(Long millies) {
-            this.notBefore = millies;
+        public CertificateRestResponseBuilderV2 setCertificateProfile(String name) {
+            this.certificateProfile = name;
             return this;
         }
         
-        public CertificateRestResponseBuilderV2 setExpireDate(Long millies) {
-            this.expireDate = millies;
+        public CertificateRestResponseBuilderV2 setEndEntityProfile(String name) {
+            this.endEntityProfile = name;
             return this;
         }
         
-        public CertificateRestResponseBuilderV2 setRevocationDate(Long millies) {
-            this.revocationDate = millies;
+        public CertificateRestResponseBuilderV2 setNotBefore(Long millis) {
+            this.notBefore = millis;
+            return this;
+        }
+        
+        public CertificateRestResponseBuilderV2 setExpireDate(Long millis) {
+            this.expireDate = millis;
+            return this;
+        }
+        
+        public CertificateRestResponseBuilderV2 setRevocationDate(Long millis) {
+            this.revocationDate = millis;
             return this;
         }
         
@@ -335,8 +402,8 @@ public class CertificateRestResponseV2 {
             return this;
         }
         
-        public CertificateRestResponseBuilderV2 setUpdateTime(Long millies) {
-            this.updateTime = millies;
+        public CertificateRestResponseBuilderV2 setUpdateTime(Long millis) {
+            this.updateTime = millis;
             return this;
         }
 
@@ -357,6 +424,11 @@ public class CertificateRestResponseV2 {
         
         public CertificateRestResponseBuilderV2 setCrlPartitionIndex(Integer index) {
             this.crlPartitionIndex = index;
+            return this;
+        }
+
+        public CertificateRestResponseBuilderV2 setInvalidityDate(long millis) {
+            this.invalidityDate = millis;
             return this;
         }
         

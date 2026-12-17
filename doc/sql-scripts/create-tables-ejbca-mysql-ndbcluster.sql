@@ -1,38 +1,6 @@
 -- This script assumes that the tablespace 'ejbca_ts' exists.
 -- NDB support has not been verified in a very long time
 
-CREATE TABLE AccessRulesData (
-    pK INT(11) NOT NULL,
-    accessRule VARCHAR(250) BINARY NOT NULL,
-    isRecursive TINYINT(4) NOT NULL,
-    rowProtection LONGTEXT,
-    rowVersion INT(11) NOT NULL,
-    rule INT(11) NOT NULL,
-    AdminGroupData_accessRules INT(11),
-    PRIMARY KEY (pK)
-) TABLESPACE ejbca_ts STORAGE DISK ENGINE=NDB;
-
-CREATE TABLE AdminEntityData (
-    pK INT(11) NOT NULL,
-    cAId INT(11) NOT NULL,
-    matchType INT(11) NOT NULL,
-    matchValue VARCHAR(250) BINARY,
-    matchWith INT(11) NOT NULL,
-    rowProtection LONGTEXT,
-    rowVersion INT(11) NOT NULL,
-    tokenType VARCHAR(250) BINARY,
-    AdminGroupData_adminEntities INT(11),
-    PRIMARY KEY (pK)
-) TABLESPACE ejbca_ts STORAGE DISK ENGINE=NDB;
-
-CREATE TABLE AdminGroupData (
-    pK INT(11) NOT NULL,
-    adminGroupName VARCHAR(250) BINARY NOT NULL,
-    rowProtection LONGTEXT,
-    rowVersion INT(11) NOT NULL,
-    PRIMARY KEY (pK)
-) TABLESPACE ejbca_ts STORAGE DISK ENGINE=NDB;
-
 CREATE TABLE AdminPreferencesData (
     id VARCHAR(250) BINARY NOT NULL,
     data LONGBLOB NOT NULL,
@@ -50,7 +18,7 @@ CREATE TABLE ApprovalData (
     endEntityProfileId INT(11) NOT NULL,
     expireDate BIGINT(20) NOT NULL,
     remainingApprovals INT(11) NOT NULL,
-    subjectDn VARCHAR(250) BINARY,
+    subjectDn VARCHAR(400) BINARY,
     email VARCHAR(250) BINARY,
     reqAdminCertIssuerDn VARCHAR(250) BINARY,
     reqAdminCertSn VARCHAR(250) BINARY,
@@ -148,13 +116,14 @@ CREATE TABLE CertificateData (
     expireDate BIGINT(20) NOT NULL,
     issuerDN VARCHAR(250) BINARY NOT NULL,
     notBefore BIGINT(20),
+    invalidityDate BIGINT(20),
     revocationDate BIGINT(20) NOT NULL,
     revocationReason INT(11) NOT NULL,
     rowProtection LONGTEXT,
     rowVersion INT(11) NOT NULL,
     serialNumber VARCHAR(250) BINARY NOT NULL,
     status INT(11) NOT NULL,
-    subjectAltName VARCHAR(500) BINARY,
+    subjectAltName VARCHAR(8000) BINARY,
     subjectDN VARCHAR(400) BINARY NOT NULL,
     subjectKeyId VARCHAR(250) BINARY,
     accountBindingId VARCHAR(250) BINARY,
@@ -341,7 +310,7 @@ CREATE TABLE UserData (
     rowProtection LONGTEXT,
     rowVersion INT(11) NOT NULL,
     status INT(11) NOT NULL,
-    subjectAltName VARCHAR(500) BINARY,
+    subjectAltName VARCHAR(8000) BINARY,
     subjectDN VARCHAR(400) BINARY,
     subjectEmail VARCHAR(250) BINARY,
     timeCreated BIGINT(20) NOT NULL,
@@ -350,21 +319,6 @@ CREATE TABLE UserData (
     type INT(11) NOT NULL,
     PRIMARY KEY (username)
 ) TABLESPACE ejbca_ts STORAGE DISK ENGINE=NDB;
-
-CREATE TABLE UserDataSourceData (
-    id INT(11) NOT NULL,
-    data LONGTEXT,
-    name VARCHAR(250) BINARY NOT NULL,
-    rowProtection LONGTEXT,
-    rowVersion INT(11) NOT NULL,
-    updateCounter INT(11) NOT NULL,
-    PRIMARY KEY (id)
-) TABLESPACE ejbca_ts STORAGE DISK ENGINE=NDB;
-
-
-alter table AccessRulesData add index FKABB4C1DFDBBC970 (AdminGroupData_accessRules), add constraint FKABB4C1DFDBBC970 foreign key (AdminGroupData_accessRules) references AdminGroupData (pK);
-
-alter table AdminEntityData add index FKD9A99EBCB3A110AD (AdminGroupData_adminEntities), add constraint FKD9A99EBCB3A110AD foreign key (AdminGroupData_adminEntities) references AdminGroupData (pK);
 
 CREATE TABLE NoConflictCertificateData (
     id VARCHAR(250) BINARY NOT NULL,
@@ -377,13 +331,14 @@ CREATE TABLE NoConflictCertificateData (
     expireDate BIGINT(20) NOT NULL,
     issuerDN VARCHAR(250) BINARY NOT NULL,
     notBefore BIGINT(20),
+    invalidityDate BIGINT(20),
     revocationDate BIGINT(20) NOT NULL,
     revocationReason INT(11) NOT NULL,
     rowProtection LONGTEXT,
     rowVersion INT(11) NOT NULL,
     serialNumber VARCHAR(250) BINARY NOT NULL,
     status INT(11) NOT NULL,
-    subjectAltName VARCHAR(500) BINARY,
+    subjectAltName VARCHAR(8000) BINARY,
     subjectDN VARCHAR(400) BINARY NOT NULL,
     subjectKeyId VARCHAR(250) BINARY,
     accountBindingId VARCHAR(250) BINARY,
@@ -435,6 +390,10 @@ CREATE TABLE AcmeChallengeData (
 
 CREATE TABLE AcmeAuthorizationData (
     authorizationId VARCHAR(250) BINARY NOT NULL,
+    identifier VARCHAR(250) BINARY,
+    identifierType VARCHAR(20) BINARY,
+    expires BIGINT(20),
+    status VARCHAR(20) BINARY,
     orderId VARCHAR(250) BINARY,
     accountId VARCHAR(250) BINARY NOT NULL,
     rawData LONGTEXT,
@@ -444,7 +403,7 @@ CREATE TABLE AcmeAuthorizationData (
 ) TABLESPACE ejbca_ts STORAGE DISK ENGINE=NDB;
 
 CREATE TABLE SctData (
-	pk VARCHAR(250) BINARY NOT NULL,
+    pk VARCHAR(250) BINARY NOT NULL,
     logId INT(11) NOT NULL,
     fingerprint VARCHAR(256) BINARY NOT NULL,
     certificateExpirationDate BIGINT NOT NULL,

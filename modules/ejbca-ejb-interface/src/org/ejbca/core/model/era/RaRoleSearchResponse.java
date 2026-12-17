@@ -22,11 +22,10 @@ import org.cesecore.roles.Role;
 
 /**
  * Response of role search from RA UI.
- * 
- * @version $Id$
  */
+@Deprecated(since = "9.4.1")
 public class RaRoleSearchResponse implements Serializable {
-    
+
     private static final long serialVersionUID = 1L;
 
     private List<Role> roles = new ArrayList<>();
@@ -37,9 +36,9 @@ public class RaRoleSearchResponse implements Serializable {
 
     public boolean isMightHaveMoreResults() { return mightHaveMoreResults; }
     public void setMightHaveMoreResults(boolean mightHaveMoreResults) { this.mightHaveMoreResults = mightHaveMoreResults; }
-    
+
     /**
-     * Adds the roles from another search response object to this one, such that the result is the union of both search results. 
+     * Adds the roles from another search response object to this one, such that the result is the union of both search results.
      * @param otherResponse Search response object to add roles from.
      */
     public void merge(final RaRoleSearchResponse otherResponse) {

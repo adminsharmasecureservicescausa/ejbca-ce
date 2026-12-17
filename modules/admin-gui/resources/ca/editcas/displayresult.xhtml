@@ -1,9 +1,7 @@
-<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/ xhtml1-transitional.dtd">
-
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml"
-    xmlns:f="http://xmlns.jcp.org/jsf/core"
-    xmlns:h="http://xmlns.jcp.org/jsf/html"
-    xmlns:ui="http://xmlns.jcp.org/jsf/facelets">
+    xmlns:h="jakarta.faces.html"
+    xmlns:ui="jakarta.faces.facelets">
 <ui:remove>
 	<!--
 	/*************************************************************************
@@ -18,8 +16,6 @@
 	*  See terms of license at gnu.org.                                     *
 	*                                                                       *
 	*************************************************************************/
-
-	$Id$
 	-->
 </ui:remove>
 
@@ -32,8 +28,7 @@
 		<h3>
 			<h:outputText value="#{displayResultMBean.caName}" />
 		</h3>
-		<h:panelGrid columns="2" styleClass="edit-top" cellspacing="3"
-			cellpadding="3" border="0" width="100%" rowClasses="Row0,Row1"
+		<h:panelGrid columns="2" styleClass="edit-top ui-md-12" rowClasses="Row0,Row1"
 			columnClasses="editColumn1,editColumn2">
 			<h:panelGroup>
 						&nbsp;
@@ -53,8 +48,7 @@
 			</h:panelGroup>
 		</h:panelGrid>
 
-		<h:panelGrid columns="2" styleClass="edit-top" cellspacing="3"
-			cellpadding="3" border="0" width="100%" rowClasses="Row0,Row1"
+		<h:panelGrid columns="2" styleClass="edit-top ui-md-12" rowClasses="Row0,Row1"
 			columnClasses="editColumn1,editColumn2">
 			<h:panelGroup />
 			<h:panelGroup>

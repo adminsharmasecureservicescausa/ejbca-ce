@@ -13,6 +13,8 @@
 
 package org.cesecore.certificates.certificate;
 
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+
 /**
  * Constants for users and certificates. Constants for Type of user: Type is constructed as a mask
  * since one user can be of several types. To test a user type:
@@ -71,6 +73,11 @@ public final class CertificateConstants {
     public static final int CERTTYPE_SSH        =     0xa;
     /** Certificate belongs to an ITS user */
     public static final int CERTTYPE_ITS        =     0xc;
+    /** Certificate belongs to an CA cross chain. These are not loaded in CaCertificateCache. */
+    public static final int CERTTYPE_CROSS_CA_CHAIN   =     0xf0;
+    // Username used for creating key exchange certificate
+    /** Certificate is CA certificate intended to be used as internal or external CA in EJBCA */
+    public static final String CERT_USERNAME_SYSTEMCA = "SYSTEMCA";
     
     // Certificate types used to create certificates
     /** Certificate used for encryption. */
@@ -86,11 +93,13 @@ public final class CertificateConstants {
     public static final int CERT_REQ_TYPE_SPKAC     = 2;
     public static final int CERT_REQ_TYPE_PUBLICKEY = 3;
     public static final int CERT_REQ_TYPE_CVC       = 4;
+    public static final int CERT_REQ_TYPE_MS_KEY_ARCHIVAL    = 5;
 
     // Certificate response types
     public static final int CERT_RES_TYPE_CERTIFICATE    = 0;
     public static final int CERT_RES_TYPE_PKCS7          = 1;
     public static final int CERT_RES_TYPE_PKCS7WITHCHAIN = 2;
+    public static final int CERT_RES_TYPE_CMCFULLPKI = 3;
 
 	/** KeyUsage constants */
 	public static final int DIGITALSIGNATURE = 0;
@@ -114,4 +123,17 @@ public final class CertificateConstants {
     
     /** Certificate is a pre-certificate. Used as tag in CertificateData. Do not change! */
     public static final String CERT_TAG_PRECERT = "P";
+
+    /**
+     * Default Certificate ID hash algorithm.
+     */
+    public static final String[] AVAILABLE_CERTID_HASH_ALGORITHMS = { AlgorithmConstants.HASHALGORITHM_SHA1, AlgorithmConstants.HASHALGORITHM_SHA256,
+            AlgorithmConstants.HASHALGORITHM_SHA384, AlgorithmConstants.HASHALGORITHM_SHA512 };
+    public static final String DEFAULT_CERTID_HASH_ALGORITHM = AlgorithmConstants.HASHALGORITHM_SHA1;
+
+    /**
+     * Allow non-Bouncycastle keypairs to be recovered.
+     * The persisted key data is either secure or came from Microsoft environment.
+     */
+    public static final String ENABLE_UNSAFE_RSA_KEYS = "org.bouncycastle.rsa.allow_unsafe_mod";
 }

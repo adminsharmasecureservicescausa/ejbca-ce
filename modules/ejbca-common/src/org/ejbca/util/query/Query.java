@@ -18,7 +18,9 @@ import java.util.Date;
 import java.util.List;
 
 import org.apache.log4j.Logger;
-import org.cesecore.util.StringTools;
+
+import com.keyfactor.util.StringTools;
+import org.cesecore.util.LogRedactionUtils;
 
 /**
  * A class used to produce advanced queries from the user data and approval tables.
@@ -26,7 +28,6 @@ import org.cesecore.util.StringTools;
  * It's main function is getQueryString which returns a string which should be placed in the 'WHERE' clause of a SQL
  * statement.
  *
- * @version $Id$
  */
 public class Query implements Serializable {
 
@@ -205,7 +206,7 @@ public class Query implements Serializable {
         for (final BasicMatch match : matches) {
             returnval &= match.isLegalQuery();
             if (!returnval) {
-                log.info("Query is illegal due to match: " + match.getQueryString());
+                log.info("Query is illegal due to match: " + LogRedactionUtils.getRedactedMessage(match.getQueryString()));
             }
         }
         returnval &= (matches.size() - 1) == connectors.size();
@@ -216,7 +217,7 @@ public class Query implements Serializable {
 
     /**
      * @return true if any of the match values added so far contain illegal SQL string characters.
-     * @see org.cesecore.util.StringTools#hasSqlStripChars(String)
+     * @see com.keyfactor.util.StringTools#hasSqlStripChars(String)
      * @see org.ejbca.util.query.BasicMatch#escapeSql(String)
      */
     private boolean hasIllegalSqlChars() {
@@ -230,5 +231,9 @@ public class Query implements Serializable {
     @Override
     public String toString() {
         return getQueryString();
+    }
+    
+    public boolean isEmpty() {
+        return matches.isEmpty();
     }
 }

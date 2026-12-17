@@ -22,17 +22,14 @@
 		<path refid="lib.jsf.classpath"/>
 		<path refid="lib.jsp.classpath"/>
 		<path refid="lib.commons-lang.classpath"/>
-		<path refid="lib.commons-fileupload.classpath"/>
+		<path refid="lib.commons-fileupload2.classpath"/>
 		<path refid="lib.commons-config.classpath"/>
-		<path refid="lib.commons-collections.classpath"/>
 		<path refid="lib.commons-io.classpath"/>
 		<path refid="lib.commons-codec.classpath"/>
 		<path refid="lib.commons-logging.classpath"/>
         <path refid="lib.hc.classpath"/>
 		<path refid="lib.jee.classpath"/>
-		<path refid="lib.tomahawk.classpath"/>
 		<path refid="lib.json-simple.classpath"/>
-        <path refid="lib.json-smart.classpath"/>
         <path refid="lib.nimbus-jose-jwt.classpath"/>
 		<path refid="lib.ldap.classpath"/>
 		<path refid="lib.swagger.classpath"/>
@@ -58,14 +55,12 @@
 		<path location="${mod.cesecore-x509ca.lib}"/>
         <path location="${mod.cesecore-cvcca.lib}"/>
         <path location="${mod.ejbca-rest-common.lib}"/>
-		<path refid="lib.test.powermock.classpath"/>
 	</path>
 
 	<path id="test.classpath">
         <path refid="compile-test.classpath"/>
 		<path location="${ejbca-rest-common.build-test.dir}"/>
         <path refid="lib.jee-client.classpath"/>
-		<path refid="lib.test.powermock.classpath"/>
 	</path>
 
     <target name="clean" description="Clean up this module">
@@ -75,13 +70,6 @@
     </target>
 
     <target name="build" description="Build this module" depends="compile">
-    	<!--
-    	<copy file="${ejbca-rest-common.resources.dir}/WEB-INF/web.xml" tofile="${ejbca-rest-common.build.dir}/WEB-INF/web.xml"/>
-    	-->
-		<copy file="${ejbca-rest-common.resources.dir}/WEB-INF/ValidationMessages.properties" tofile="${ejbca-rest-common.build.dir}/WEB-INF/classes/ValidationMessages.properties"/>
-		<copy file="${ejbca-rest-common.resources.dir}/META-INF/validation.xml" tofile="${ejbca-rest-common.build.dir}/META-INF/validation.xml"/>
-		<copy file="${ejbca-rest-common.resources.dir}/META-INF/validation-mapping.xml" tofile="${ejbca-rest-common.build.dir}/META-INF/validation-mapping.xml"/>
-    	
         <jar destfile="${mod.ejbca-rest-common.lib}" basedir="${ejbca-rest-common.build.dir}" includes="**/*.class **/*.xml" />
     </target>
 

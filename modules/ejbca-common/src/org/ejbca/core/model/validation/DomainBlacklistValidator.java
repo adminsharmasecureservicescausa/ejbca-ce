@@ -18,6 +18,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.util.AbstractMap;
 import java.util.ArrayList;
@@ -37,18 +38,17 @@ import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.regex.Pattern;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringEscapeUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.text.StringEscapeUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.CesecoreException;
 import org.cesecore.keys.validation.DnsNameValidator;
 import org.cesecore.keys.validation.IssuancePhase;
+import org.cesecore.keys.validation.ValidationRequestParameters;
 import org.cesecore.keys.validation.Validator;
 import org.cesecore.keys.validation.ValidatorBase;
 import org.cesecore.profiles.Profile;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.MapTools;
 import org.cesecore.util.NameTranslatable;
 import org.cesecore.util.ValidityDate;
@@ -60,6 +60,9 @@ import org.cesecore.util.ui.PropertyValidationException;
 import org.ejbca.core.model.validation.domainblacklist.DomainBlacklistChecker;
 import org.ejbca.core.model.validation.domainblacklist.DomainBlacklistExactMatchChecker;
 import org.ejbca.core.model.validation.domainblacklist.DomainBlacklistNormalizer;
+
+import com.keyfactor.CesecoreException;
+import com.keyfactor.util.CertTools;
 
 /**
  * A Domain Blacklist Validator checks DNSName fields against a set of blacklists.
@@ -203,10 +206,10 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
         for (final String normalizerName : getNormalizations())  {
             try {
                 final Class<?> normalizerClass = Class.forName(normalizerName);
-                final DomainBlacklistNormalizer normalizer = (DomainBlacklistNormalizer) normalizerClass.newInstance();
+                final DomainBlacklistNormalizer normalizer = (DomainBlacklistNormalizer) normalizerClass.getDeclaredConstructor().newInstance();
                 normalizer.initialize(data);
                 newNormalizers.add(normalizer);
-            } catch (ClassNotFoundException | InstantiationException | IllegalAccessException e) {
+            } catch (ClassNotFoundException | InstantiationException | IllegalAccessException | IllegalArgumentException | InvocationTargetException | NoSuchMethodException | SecurityException e) {
                 log.error("Failed to load Domain Block List Normalizer '" + normalizerName + "'.");
                 newInitializationFailure = true;
             }
@@ -215,9 +218,9 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
         for (final String checkerName : getChecks())  {
             try {
                 final Class<?> checkerClass = Class.forName(checkerName);
-                final DomainBlacklistChecker checker = (DomainBlacklistChecker) checkerClass.newInstance();
+                final DomainBlacklistChecker checker = (DomainBlacklistChecker) checkerClass.getDeclaredConstructor().newInstance();
                 newCheckers.add(checker);
-            } catch (ClassNotFoundException | InstantiationException | IllegalAccessException e) {
+            } catch (ClassNotFoundException | InstantiationException | IllegalAccessException | IllegalArgumentException | InvocationTargetException | NoSuchMethodException | SecurityException e) {
                 log.error("Failed to load Domain Block List Checker '" + checkerName + "'.");
                 newInitializationFailure = true;
             }
@@ -260,6 +263,8 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
     @Override
     public void initDynamicUiModel() {
         uiModel = new DynamicUiModel(data, getFilteredDataMapForLogging()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public Map<String, Object> getRawData() throws CesecoreException {
                 final Map<String, Object> rawData = super.getRawData();
@@ -299,7 +304,7 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
             labels.put(name, displayName);
         }
         MapTools.sortLinkedHashMap(labels, String.CASE_INSENSITIVE_ORDER);
-        final DynamicUiProperty<String> uiProperty = new DynamicUiProperty<>(String.class, dataMapKey, defaultValue, labels.keySet());
+        final DynamicUiProperty<String> uiProperty = new DynamicUiProperty<>(String.class, dataMapKey, defaultValue, labels.keySet().stream().toList());
         uiProperty.setRenderingHint(DynamicUiProperty.RENDER_SELECT_MANY);
         uiProperty.setLabels(labels);
         uiProperty.setHasMultipleValues(true);
@@ -325,7 +330,7 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
         try {
             final String text = intres.getLocalizedMessage("validator.domainblacklist.info_text",
                     CollectionUtils.size(getBlacklist()), ValidityDate.formatAsUTC(blacklistDate), getBlacklistSha256());
-            final String html = StringEscapeUtils.escapeHtml(text).replace("|", "<br />");
+            final String html = StringEscapeUtils.escapeHtml4(text).replace("|", "<br />");
             uiProperty.setValue(html);
         } catch (PropertyValidationException e) {
             throw new IllegalStateException(e);
@@ -355,6 +360,7 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
         testButton.setRenderingHint(DynamicUiProperty.RENDER_BUTTON);
         testButton.setTransientValue(true);
         testButton.setActionCallback(new DynamicUiActionCallback() {
+            private static final long serialVersionUID = 1L;
             @Override
             public void action(final Object parameter) throws DynamicUiCallbackException, CesecoreException {
                 final DynamicUiProperty<?> domainEntryProperty = uiModel.getProperties().get(TEST_DOMAINENTRY_KEY);
@@ -388,9 +394,9 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
         if (StringUtils.isBlank(domain)) {
             return "";
         }
-        final Entry<Boolean,List<String>> result = validate(null, domain.trim());
+        final Entry<Boolean,List<String>> result = validate(null, null, domain.trim());
         if (result.getKey()) {
-            return StringEscapeUtils.escapeHtml(intres.getLocalizedMessage("validator.domainblacklist.validation_successful", getProfileName()));
+            return StringEscapeUtils.escapeHtml4(intres.getLocalizedMessage("validator.domainblacklist.validation_successful", getProfileName()));
         } else if (CollectionUtils.isEmpty(result.getValue())) {
             return "Failed to checked domain"; // Bug. Should never happen
         } else {
@@ -399,7 +405,7 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
                 if (sb.length() != 0) {
                     sb.append("<br />");
                 }
-                sb.append(StringEscapeUtils.escapeHtml(message));
+                sb.append(StringEscapeUtils.escapeHtml4(message));
             }
             return sb.toString();
         }
@@ -439,7 +445,8 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
     }
 
     @Override
-    public Entry<Boolean, List<String>> validate(final ExecutorService executorService, final String... domainNames) {
+    public Entry<Boolean, List<String>> validate(final ExecutorService executorService, ValidationRequestParameters validationRequestParameters,
+            final String... domainNames) {
         loadBlacklistData();
         if (cache.initializationFailure) {
             final String message = "Validation cannot be performed due to a configuration problem with '" + getProfileName() + "'."; // getProfileName returns the validator name
@@ -536,5 +543,15 @@ public class DomainBlacklistValidator extends ValidatorBase implements DnsNameVa
         clone.data = new LinkedHashMap<>(data);
         clone.cache = cache; // cache is not modified, so it can be referenced.
         return clone;
+    }
+    
+    @Override
+    public boolean isValidatorAlwaysApplicable() {
+        return true;
+    }
+    
+    @Override
+    public boolean validateEmailDomains() {
+        return true;
     }
 }

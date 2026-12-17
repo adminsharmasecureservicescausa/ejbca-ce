@@ -19,15 +19,17 @@ import java.security.SignatureException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import javax.ejb.EJB;
-import javax.servlet.ServletConfig;
-import javax.servlet.ServletException;
-import javax.servlet.ServletInputStream;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
+import jakarta.ejb.EJB;
+import jakarta.servlet.ServletConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletInputStream;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 import org.apache.log4j.Logger;
+import org.bouncycastle.cms.CMSException;
+import org.bouncycastle.cms.CMSSignedData;
 import org.bouncycastle.util.encoders.DecoderException;
 import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -37,9 +39,7 @@ import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.IllegalKeyException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CryptoProviderTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.config.ScepConfiguration;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
 import org.ejbca.core.model.InternalEjbcaResources;
@@ -54,6 +54,10 @@ import org.ejbca.core.protocol.scep.ScepRequestMessage;
 import org.ejbca.ui.web.LimitLengthASN1Reader;
 import org.ejbca.ui.web.RequestHelper;
 import org.ejbca.util.HTMLTools;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 
 /**
@@ -75,7 +79,6 @@ import org.ejbca.util.HTMLTools;
  * 7. output the result as a der encoded block on stdout 
  * -----
  *
- * @version $Id$
  */
 public class ScepServlet extends HttpServlet {
     private static final long serialVersionUID = -6776853218419335240L;
@@ -91,7 +94,7 @@ public class ScepServlet extends HttpServlet {
     @EJB
     private ScepMessageDispatcherSessionLocal scepMessageDispatcherSession;
     
-    private static final String DEFAULT_SCEP_ALIAS = "scep";
+    protected static final String DEFAULT_SCEP_ALIAS = "scep";
 
     /**
      * Inits the SCEP servlet
@@ -176,7 +179,7 @@ public class ScepServlet extends HttpServlet {
     @Override
     public void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException, ServletException {
         log.trace(">SCEP doGet()");
-        if (log.isDebugEnabled()) {
+        if (log.isDebugEnabled() && !LogRedactionUtils.redactPii()) {
             log.debug("query string=" + request.getQueryString());
         }
         final boolean isProtocolAuthorized = raMasterApiProxyBean.isAuthorizedNoLogging(raScepAuthCheckToken,
@@ -236,7 +239,7 @@ public class ScepServlet extends HttpServlet {
                 }
             }
             final AuthenticationToken administrator = new AlwaysAllowLocalAuthenticationToken(new WebPrincipal("ScepServlet", remoteAddr));
-            if (log.isDebugEnabled()) {
+            if (log.isDebugEnabled() && !LogRedactionUtils.redactPii()) {
                 log.debug("Got request '" + operation + "'");
                 log.debug("Message: " + message);
             }
@@ -313,7 +316,7 @@ public class ScepServlet extends HttpServlet {
                 // For example: "Content-Type:application/x-x509-ca-cert\n\n"<BER-encoded X509>
                 if (scepResponse != null) {
                     log.debug("Sent CA certificate to SCEP client.");
-                    RequestHelper.sendNewX509CaCert(scepResponse, response);
+                    sendNewX509CaCert(scepResponse, response);
                     iMsg = intres.getLocalizedMessage("scep.sentresponsemsg", "GetCACert", remoteAddr);
                     log.info(iMsg);
                 } else {
@@ -378,50 +381,84 @@ public class ScepServlet extends HttpServlet {
             response.sendError(HttpServletResponse.SC_NOT_FOUND, cae.getMessage());
         } catch (DecoderException de) {
             String errMsg = intres.getLocalizedMessage("scep.errorinvalidreq");
-            log.info(errMsg, de);
+            if (log.isDebugEnabled()) {
+                log.debug(errMsg, de);
+            } else {
+                log.info(errMsg + ": " + de.getMessage());
+            }
             // TODO: Send back proper Failure Response
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, de.getMessage());
         } catch (AuthorizationDeniedException ae) {
             String errMsg = intres.getLocalizedMessage("scep.errorauth");
-            log.info(errMsg, ae);
+            if (log.isDebugEnabled()) {
+                log.debug(errMsg, ae);
+            } else {
+                log.info(errMsg + ": " + ae.getMessage());
+            }
             // TODO: Send back proper Failure Response
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED, ae.getMessage());
         } catch (AuthLoginException ae) {
+            final String errMsg = intres.getLocalizedMessage("scep.errorauth");
             if (log.isDebugEnabled()) {
                 // AuthLogin is logged as a security event already by inner layers, not need to log the exception at info level
                 // this is seens clearly in the info log already, more details is inly needed in debug level
-                final String errMsg = intres.getLocalizedMessage("scep.errorauth");
                 log.debug(errMsg, ae);
+            } else {
+                log.info(errMsg + ": " + ae.getMessage());
             }
             // TODO: Send back proper Failure Response
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED, ae.getMessage());
         } catch (AuthStatusException ae) {
             String errMsg = intres.getLocalizedMessage("scep.errorclientstatus");
-            log.info(errMsg, ae);
+            if (log.isDebugEnabled()) {
+                log.debug(errMsg, ae);
+            } else {
+                log.info(errMsg + ": " + ae.getMessage());
+            }
             // TODO: Send back proper Failure Response
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED, ae.getMessage());
         } catch (CryptoTokenOfflineException ee) {
             String errMsg = intres.getLocalizedMessage("scep.errorgeneral");
-            log.info(errMsg, ee);
+            if (log.isDebugEnabled()) {
+                log.debug(errMsg, ee);
+            } else {
+                log.info(errMsg + ": " + ee.getMessage() );
+            }
             // TODO: Send back proper Failure Response
             response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, ee.getMessage());
         } catch (NoSuchEndEntityException ee) {
             String errMsg = intres.getLocalizedMessage("scep.errorgeneral");
             errMsg += " Registering new EndEntities is only allowed in RA mode.";
-            log.info(errMsg, ee);
+            if (log.isDebugEnabled()) {
+                log.debug(errMsg, ee);
+            } else {
+                log.info(errMsg + ": " + ee.getMessage());
+            }
             response.sendError(HttpServletResponse.SC_FORBIDDEN, ee.getMessage());
         } catch (IllegalKeyException e) {
             String errMsg = "Keys were either invalid according to the certificate profile, or their use was otherwise prohibited. " + e.getMessage();
-            log.info(errMsg, e);
+            if (log.isDebugEnabled()) {
+                log.debug(errMsg, e);
+            } else {
+                log.info(errMsg + ": " + e.getMessage());
+            }
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
         } catch (SignatureException e) {
             String errMsg = intres.getLocalizedMessage("scep.errorclientcertificaterenewal");
             errMsg += " Request was not signed with previous certificate's public key.";
-            log.info(errMsg, e);
+            if (log.isDebugEnabled()) {
+                log.debug(errMsg, e);
+            } else {
+                log.info(errMsg + ": " + e.getMessage());
+            }
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
         } catch (CertificateRenewalException e) {
             String errMsg = intres.getLocalizedMessage("scep.errorclientcertificaterenewal");
-            log.info(errMsg, e);
+            if (log.isDebugEnabled()) {
+                log.debug(errMsg, e);
+            } else {
+                log.info(errMsg + ": " + e.getMessage());
+            }
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
         } catch (NoSuchAliasException e) {
             String msg = intres.getLocalizedMessage("protocol.nosuchalias", "SCEP", alias);
@@ -429,10 +466,36 @@ public class ScepServlet extends HttpServlet {
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, msg);
         } catch (Exception e) {
             String errMsg = intres.getLocalizedMessage("scep.errorgeneral");
-            log.info(errMsg, e);
+            if (log.isDebugEnabled()) {
+                log.debug(errMsg, e);
+            } else {
+                log.info(errMsg + ": " + e.getMessage());
+            }
             response.sendError(HttpServletResponse.SC_BAD_REQUEST, e.getMessage());
         }
     }
+    
+    /**
+     * Sends back CA-certificate as binary file (application/x-x509-ca-cert)
+     *
+     * @param cert DER encoded certificate to be returned
+     * @param out output stream to send to
+     *
+     * @throws IOException on error
+     */
+    private void sendNewX509CaCert(byte[] cert, HttpServletResponse out)
+            throws IOException {
+        // First we must know if this is a single cert or a CMS structure
+        try {
+            new CMSSignedData(cert);
+            log.debug("Returning CMS with certificates as application/x-x509-ca-ra-cert");
+            RequestHelper.sendBinaryBytes(cert, out, "application/x-x509-ca-ra-cert", null);
+        } catch (CMSException e) {
+            // It was a cert, not a CMS
+            log.debug("Returning X.509 certificate as application/x-x509-ca-cert");
+            RequestHelper.sendBinaryBytes(cert, out, "application/x-x509-ca-cert", null);
+        }    
+    } // sendNewX509CaCert
     
     public static String getAlias(String pathInfo) {
         // PathInfo contains the alias used for SCEP configuration. 
@@ -441,7 +504,7 @@ public class ScepServlet extends HttpServlet {
         // TEXT" and that will be the SCEP configuration alias.
         
         String alias = null;
-        Pattern pattern = Pattern.compile("/?([A-Za-z0-9]*)/pkiclient.exe");
+        Pattern pattern = Pattern.compile("/?([A-Za-z0-9-_]*)/pkiclient.exe");
         Matcher matcher = pattern.matcher(pathInfo);
         
         if(matcher.find()) {

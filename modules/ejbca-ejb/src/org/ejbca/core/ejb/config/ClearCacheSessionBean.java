@@ -15,10 +15,10 @@ package org.ejbca.core.ejb.config;
 import java.util.ArrayList;
 import java.util.List;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationSessionLocal;
@@ -30,7 +30,6 @@ import org.cesecore.certificates.certificatetransparency.CertificateTransparency
 import org.cesecore.config.AvailableExtendedKeyUsagesConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.keybind.InternalKeyBindingDataSessionLocal;
-import org.cesecore.keys.token.CryptoToken;
 import org.cesecore.keys.token.CryptoTokenSessionLocal;
 import org.cesecore.keys.validation.KeyValidatorSessionLocal;
 import org.cesecore.roles.management.RoleDataSessionLocal;
@@ -43,18 +42,21 @@ import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionLocal;
 import org.ejbca.core.ejb.ca.publisher.PublisherSessionLocal;
 import org.ejbca.core.ejb.ocsp.OcspResponseGeneratorSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
+import org.ejbca.core.protocol.msae.CertificateTemplateCacheLocal;
+import org.ejbca.core.protocol.msae.KecCache;
+
+import com.keyfactor.util.keys.token.CryptoToken;
 
 /**
  * Session bean for clearing all caches of the local EJBCA instance.
  * 
- * @version $Id$
  */
-@Stateless//(mappedName = JndiConstants.APP_JNDI_PREFIX + "ClearCacheSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.SUPPORTS)
 public class ClearCacheSessionBean implements ClearCacheSessionLocal {
 
-    private final static Logger log = Logger.getLogger(ClearCacheSessionBean.class);
-    
+    private static final Logger log = Logger.getLogger(ClearCacheSessionBean.class);
+
     @EJB
     private ApprovalProfileSessionLocal approvalprofilesession;
     @EJB
@@ -85,6 +87,10 @@ public class ClearCacheSessionBean implements ClearCacheSessionLocal {
     private RoleDataSessionLocal roleDataSession;
     @EJB
     private RoleMemberDataSessionLocal roleMemberDataSession;
+    @EJB
+    private KecCache kecCache;
+    @EJB
+    private CertificateTemplateCacheLocal certificateTemplateCache;
 
     @Override
     public void clearCaches(final boolean excludeActiveCryptoTokens) {
@@ -171,11 +177,20 @@ public class ClearCacheSessionBean implements ClearCacheSessionLocal {
         if(log.isDebugEnabled()) {
             log.debug("Role member cache cleared.");
         }
+        kecCache.flushKecCache();
+        if(log.isDebugEnabled()) {
+            log.debug("Key exchange certificate cache cleared.");
+        }
+        certificateTemplateCache.clearAllCaches();
+        if(log.isDebugEnabled()) {
+            log.debug("Certificate template cache cleared.");
+        }
+
     }
-    
+
     private void flushCryptoTokenCache(boolean withExclusion) {
         if (withExclusion) {
-            final List<Integer> excludeIDs = new ArrayList<Integer>();
+            final List<Integer> excludeIDs = new ArrayList<>();
             for (final Integer cryptoTokenId : cryptoTokenSession.getCryptoTokenIds()) {
                 final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
                 if (cryptoToken.getTokenStatus()==CryptoToken.STATUS_ACTIVE && !cryptoToken.isAutoActivationPinPresent()) {

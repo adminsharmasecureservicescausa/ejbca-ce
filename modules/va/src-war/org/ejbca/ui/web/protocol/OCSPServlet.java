@@ -13,12 +13,14 @@
 
 package org.ejbca.ui.web.protocol;
 
-import org.apache.commons.lang.StringUtils;
+import java.io.IOException;
+import java.net.URLDecoder;
+import java.security.cert.X509Certificate;
+
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.cert.ocsp.OCSPResp;
 import org.bouncycastle.cert.ocsp.OCSPRespBuilder;
-import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
-import org.cesecore.certificates.ocsp.cache.OcspConfigurationCache;
 import org.cesecore.certificates.ocsp.exception.MalformedRequestException;
 import org.cesecore.certificates.ocsp.logging.AuditLogger;
 import org.cesecore.certificates.ocsp.logging.GuidHolder;
@@ -27,37 +29,32 @@ import org.cesecore.certificates.ocsp.logging.TransactionCounter;
 import org.cesecore.certificates.ocsp.logging.TransactionLogger;
 import org.cesecore.config.ConfigurationHolder;
 import org.cesecore.config.GlobalOcspConfiguration;
-import org.cesecore.config.OcspConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.util.Base64;
 import org.cesecore.util.GUIDGenerator;
-import org.cesecore.util.StringTools;
 import org.ejbca.config.AvailableProtocolsConfiguration;
 import org.ejbca.config.AvailableProtocolsConfiguration.AvailableProtocols;
-import org.ejbca.core.ejb.ocsp.OcspKeyRenewalSessionLocal;
 import org.ejbca.core.ejb.ocsp.OcspResponseGeneratorSessionLocal;
 import org.ejbca.core.ejb.ocsp.OcspResponseInformation;
+import org.ejbca.core.ejb.ocsp.PresignResponseValidity;
 import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.ui.web.LimitLengthASN1Reader;
 import org.ejbca.util.HTMLTools;
 import org.ejbca.util.IPatternLogger;
 
-import javax.ejb.EJB;
-import javax.servlet.ServletException;
-import javax.servlet.ServletInputStream;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import java.io.IOException;
-import java.net.URLDecoder;
-import java.security.InvalidKeyException;
-import java.security.cert.X509Certificate;
-import java.util.Set;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.StringTools;
+
+import jakarta.ejb.EJB;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletInputStream;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
 
 /** 
  * Servlet implementing server side of the Online Certificate Status Protocol (OCSP)
- * For a detailed description of OCSP refer to RFC2560.
+ * For a detailed description of OCSP refer to RFC 6960.
  */
 public class OCSPServlet extends HttpServlet {
 
@@ -71,8 +68,6 @@ public class OCSPServlet extends HttpServlet {
     @EJB
     private OcspResponseGeneratorSessionLocal integratedOcspResponseGeneratorSession;
     @EJB
-    private OcspKeyRenewalSessionLocal ocspKeyRenewalSession;
-    @EJB
     private GlobalConfigurationSessionLocal globalConfigurationSession;
 
     @Override
@@ -81,16 +76,14 @@ public class OCSPServlet extends HttpServlet {
             if (log.isTraceEnabled()) {
                 log.trace(">doGet()");
             }
-            final String keyRenewalSignerDN =  request.getParameter("renewSigner");
-            final boolean performKeyRenewal = keyRenewalSignerDN!=null && keyRenewalSignerDN.length()>0;           
             // We have a command to force reloading of keys that can only be run from localhost
-            final boolean doReload = StringUtils.equals(request.getParameter("reloadkeys"), "true");
+            final boolean doReload = Strings.CS.equals(request.getParameter("reloadkeys"), "true");
             final String newConfig = request.getParameter("newConfig");
             final boolean doNewConfig = newConfig != null && newConfig.length() > 0;
             final boolean doRestoreConfig = request.getParameter("restoreConfig") != null;
             final String remote = request.getRemoteAddr();
             if (doReload || doNewConfig || doRestoreConfig) {
-                if (!StringUtils.equals(remote, "127.0.0.1")) {
+                if (!Strings.CS.equals(remote, "127.0.0.1")) {
                     log.info("Got reloadkeys or updateConfig of restoreConfig command from unauthorized ip: " + remote);
                     response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
                     return;
@@ -114,51 +107,15 @@ public class OCSPServlet extends HttpServlet {
                     ConfigurationHolder.updateConfiguration(aConfig[i].substring(0, separatorIx),
                             aConfig[i].substring(separatorIx + 1, aConfig[i].length()));
                 }
-                // This setting is cached and must be cleared on config update
-                OcspConfiguration.clearAcceptedSignatureAlgorithmCache();
-                OcspConfigurationCache.INSTANCE.reloadConfiguration();
                 log.info("Call from " + remote + " to update configuration");
                 return;
             }
             if (doRestoreConfig) {
                 ConfigurationHolder.restoreConfiguration();
-                OcspConfigurationCache.INSTANCE.reloadConfiguration();
                 log.info("Call from " + remote + " to restore configuration.");
                 return;
             }
-            if ( performKeyRenewal ) {
-                final Set<String> rekeyingTriggeringHosts = OcspConfiguration.getRekeyingTriggingHosts();
-                if ( !rekeyingTriggeringHosts.contains(remote) ) {
-                    log.info( intres.getLocalizedMessage("ocsp.rekey.triggered.unauthorized.ip", remote) );
-                    response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
-                    return;
-                }
-                final String rekeyingTriggingPassword = OcspConfiguration.getRekeyingTriggingPassword();
-                if ( rekeyingTriggingPassword==null ) {
-                    log.info( intres.getLocalizedMessage("ocsp.rekey.triggered.not.enabled",remote) );
-                    response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
-                    return;
-                }
-                final String requestPassword = request.getParameter("password");
-                final String keyrenewalSignerDn =  request.getParameter("renewSigner");
-                if ( !rekeyingTriggingPassword.equals(requestPassword) ) {
-                    log.info( intres.getLocalizedMessage("ocsp.rekey.triggered.wrong.password", remote) );
-                    response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
-                    return;
-                }
-                try {
-                    ocspKeyRenewalSession.renewKeyStores(keyrenewalSignerDn);
-                } catch (CryptoTokenOfflineException e) {
-                    log.info( intres.getLocalizedMessage("ocsp.rekey.cryptotoken.notactivated", remote) );
-                    response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
-                    return;
-                } catch (InvalidKeyException e) {                   
-                    log.info( intres.getLocalizedMessage("ocsp.rekey.invalid.key", remote) );
-                    response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
-                    return;
-                }
-                return;
-            }
+            
             processOcspRequest(request, response, HttpMethod.GET);
         } finally {
             if (log.isTraceEnabled()) {
@@ -187,19 +144,6 @@ public class OCSPServlet extends HttpServlet {
                 return;
             }
             final String remoteAddr = request.getRemoteAddr();
-            // Legacy support for activation using ClientToolBox. We will only use this once for upgrading the installation.
-            final String activationPassword = request.getHeader("activate");
-            if ( activationPassword!=null && remoteAddr.equals("127.0.0.1")) {
-                try {
-                    log.warn("'active' will only be used for initial one-time upgrade."+
-                            " Use regular CryptoToken activation in EJB CLI or Admin GUI to active your responder keystores.");
-                    integratedOcspResponseGeneratorSession.adhocUpgradeFromPre60(activationPassword.toCharArray());
-                } catch (Exception e) {
-                    log.error("Problem loading keys.", e);
-                    response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, "Problem. See ocsp responder server log.");
-                }
-                return;
-            }
             if (contentType != null) {
                 final String sError = "Content-type is not application/ocsp-request. It is \'" + HTMLTools.htmlescape(contentType) + "\'.";
                 log.debug(sError);
@@ -248,9 +192,9 @@ public class OCSPServlet extends HttpServlet {
             OcspResponseInformation ocspResponseInformation = null;
             try {
                 byte[] requestBytes = checkAndGetRequestBytes(request, httpMethod);
-                X509Certificate[] requestCertificates = (X509Certificate[]) request.getAttribute("javax.servlet.request.X509Certificate");
+                X509Certificate[] requestCertificates = (X509Certificate[]) request.getAttribute("jakarta.servlet.request.X509Certificate");
                 ocspResponseInformation = integratedOcspResponseGeneratorSession.getOcspResponse(
-                        requestBytes, requestCertificates, remoteAddress, xForwardedFor, requestUrl, auditLogger, transactionLogger, false, false);
+                        requestBytes, requestCertificates, remoteAddress, xForwardedFor, requestUrl, auditLogger, transactionLogger, false, PresignResponseValidity.CONFIGURATION_BASED, false);
             } catch (MalformedRequestException e) {
                 if (transactionLogger.isEnabled()) {
                     transactionLogger.paramPut(PatternLogger.PROCESS_TIME, PatternLogger.PROCESS_TIME);
@@ -267,7 +211,7 @@ public class OCSPServlet extends HttpServlet {
                 // RFC 2560: responseBytes are not set on error.
                 ocspResponseInformation = new OcspResponseInformation(
                     responseGenerator.build(OCSPRespBuilder.MALFORMED_REQUEST, null),
-                    OcspConfiguration.getMaxAge(CertificateProfileConstants.CERTPROFILE_NO_PROFILE),
+                    configuration.getDefaultResponseMaxAge() * 1000L,
                     null
                 );
                 if (transactionLogger.isEnabled()) {
@@ -276,7 +220,10 @@ public class OCSPServlet extends HttpServlet {
                 }
                 if (auditLogger.isEnabled()) {
                     auditLogger.paramPut(AuditLogger.STATUS, OCSPRespBuilder.MALFORMED_REQUEST);
+                    auditLogger.writeln();
                 }
+                transactionLogger.flush();
+                auditLogger.flush();
             } catch (Throwable e) { // NOPMD, we really want to catch everything here to return internal error on unexpected errors
                 if (transactionLogger.isEnabled()) {
                     transactionLogger.paramPut(IPatternLogger.PROCESS_TIME, IPatternLogger.PROCESS_TIME);
@@ -293,7 +240,7 @@ public class OCSPServlet extends HttpServlet {
                 // RFC 2560: responseBytes are not set on error.
                 ocspResponseInformation = new OcspResponseInformation(
                     responseGenerator.build(OCSPRespBuilder.INTERNAL_ERROR, null),
-                    OcspConfiguration.getMaxAge(CertificateProfileConstants.CERTPROFILE_NO_PROFILE),
+                    configuration.getDefaultResponseMaxAge()*1000L,
                     null
                 );
                 if (transactionLogger.isEnabled()) {
@@ -302,7 +249,10 @@ public class OCSPServlet extends HttpServlet {
                 }
                 if (auditLogger.isEnabled()) {
                     auditLogger.paramPut(AuditLogger.STATUS, OCSPRespBuilder.INTERNAL_ERROR);
+                    auditLogger.writeln();
                 }
+                transactionLogger.flush();
+                auditLogger.flush();
             }
 
             byte[] ocspResponseBytes = ocspResponseInformation.getOcspResponse();
@@ -323,6 +273,7 @@ public class OCSPServlet extends HttpServlet {
             
             response.getOutputStream().write(ocspResponseBytes);
             response.getOutputStream().flush();
+            
         } catch (Exception e) {
             log.error("", e);
             transactionLogger.flush();
@@ -340,15 +291,24 @@ public class OCSPServlet extends HttpServlet {
         long nextUpdate = ocspResponseInformation.getNextUpdate();
         String responseHeader = ocspResponseInformation.getResponseHeader();
         
+        GlobalOcspConfiguration ocspConfig = (GlobalOcspConfiguration) globalConfigurationSession
+                .getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);
+        
         // RFC 5019 6.2: Last-Modified: date and time at which the OCSP responder last modified the response. == thisUpdate
         response.setDateHeader("Last-Modified", thisUpdate);
-        // RFC 5019 6.2: Expires: This date and time will be the same as the nextUpdate timestamp in the OCSP response itself.
-        response.setDateHeader("Expires", nextUpdate); // This is overridden by max-age on HTTP/1.1 compatible components
+        // Custom 'Expires' header. Not compliant with RFC 5019.
+        if (ocspConfig.getUseMaxValidityForExpiration()) {
+            response.setDateHeader("Expires", thisUpdate + ocspResponseInformation.getMaxAge());
+            if (log.isDebugEnabled()) {
+                log.debug("OCSP servlet configured to use Max Age for Expired response validities. Setting 'Expires' header to thisUpdate + max-age");
+            }
+        } else {
+            // RFC 5019 6.2: Expires: This date and time will be the same as the nextUpdate timestamp in the OCSP response itself.
+            response.setDateHeader("Expires", nextUpdate); // This is overridden by max-age on HTTP/1.1 compatible components
+        }
         // RFC 5019 6.2: This profile RECOMMENDS that the ETag value be the ASCII HEX representation of the SHA1 hash of the OCSPResponse structure.
         response.setHeader("ETag", "\"" + responseHeader + "\"");
     }
-    
-    
     
     /**
      * RFC 2560 does not specify how cache headers should be used, but RFC 5019 does. Therefore we will only
@@ -384,8 +344,20 @@ public class OCSPServlet extends HttpServlet {
         response.setDateHeader("Date", now);
         // RFC 5019 6.2: Last-Modified: date and time at which the OCSP responder last modified the response. == thisUpdate
         response.setDateHeader("Last-Modified", thisUpdate);
-        // RFC 5019 6.2: Expires: This date and time will be the same as the nextUpdate timestamp in the OCSP response itself.
-        response.setDateHeader("Expires", nextUpdate); // This is overridden by max-age on HTTP/1.1 compatible components
+
+        GlobalOcspConfiguration ocspConfig = (GlobalOcspConfiguration) globalConfigurationSession
+                .getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);
+        
+        // Custom 'Expires' header. Not compliant with RFC 5019.
+        if (ocspConfig.getUseMaxValidityForExpiration()) {
+            response.setDateHeader("Expires", thisUpdate + ocspResponseInformation.getMaxAge());
+            if (log.isDebugEnabled()) {
+                log.debug("OCSP servlet configured to use Max Age for Expired response validities. Setting 'Expires' header to thisUpdate + max-age");
+            }
+        } else {
+            // RFC 5019 6.2: Expires: This date and time will be the same as the nextUpdate timestamp in the OCSP response itself.
+            response.setDateHeader("Expires", nextUpdate); // This is overridden by max-age on HTTP/1.1 compatible components
+        }
         // RFC 5019 6.2: This profile RECOMMENDS that the ETag value be the ASCII HEX representation of the SHA1 hash of the OCSPResponse structure.
         response.setHeader("ETag", "\"" + ocspResponseInformation.getResponseHeader() + "\"");
         if (ocspResponseInformation.isExplicitNoCache()) {
@@ -452,7 +424,7 @@ public class OCSPServlet extends HttpServlet {
             }
         } else if (HttpMethod.GET.equals(httpMethod)) {
             // GET request
-            final StringBuffer url = request.getRequestURL();
+            final String url = request.getRequestURI();
             // RFC2560 A.1.1 says that request longer than 255 bytes SHOULD be sent by POST, we support GET for longer requests anyway.
             if (url.length() <= LimitLengthASN1Reader.MAX_REQUEST_SIZE) {
                 final String decodedRequest;

@@ -17,13 +17,11 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Properties;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CaSessionLocal;
-import org.ejbca.core.model.InternalEjbcaResources;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.services.intervals.DummyInterval;
 
 /**
@@ -31,13 +29,8 @@ import org.ejbca.core.model.services.intervals.DummyInterval;
  *  
  */
 public abstract class BaseWorker implements IWorker {
-
-    private static final String ERROR_EXPIRE_WORKER_MISCONFIG = "services.errorexpireworker.errorconfig";
-    private static final String ERROR_ACTION_CLASSPATH_MISCONFIG = "services.erroractionclasspath";
     
 	private static final Logger log = Logger.getLogger(BaseWorker.class);
-    /** Internal localization of logs and errors */
-    private static final InternalEjbcaResources intres = InternalEjbcaResources.getInstance();
 
     protected Properties properties = null;
     protected String serviceName = null;
@@ -71,10 +64,10 @@ public abstract class BaseWorker implements IWorker {
 		String actionClassPath = serviceConfiguration.getActionClassPath();
 		if(actionClassPath != null){
 			try {
-				action = (IAction) Thread.currentThread().getContextClassLoader().loadClass(actionClassPath).newInstance();
+				action = (IAction) Thread.currentThread().getContextClassLoader().loadClass(actionClassPath).getDeclaredConstructor().newInstance();
 				action.init(serviceConfiguration.getActionProperties(), serviceName);
 			} catch (Exception e) {
-				String msg = intres.getLocalizedMessage(ERROR_ACTION_CLASSPATH_MISCONFIG, serviceName);
+				String msg = "Error Monitoring Service " + serviceName + " actionClassPath is misconfigured.";
 				log.error(msg,e);
 			}       
 		}else{
@@ -84,14 +77,14 @@ public abstract class BaseWorker implements IWorker {
 		String intervalClassPath = serviceConfiguration.getIntervalClassPath();
 		if(intervalClassPath != null){
 			try {
-				interval = (IInterval) Thread.currentThread().getContextClassLoader().loadClass(intervalClassPath).newInstance();
+				interval = (IInterval) Thread.currentThread().getContextClassLoader().loadClass(intervalClassPath).getDeclaredConstructor().newInstance();
 				interval.init(serviceConfiguration.getIntervalProperties(), serviceName);
 			} catch (Exception e) {
-				String msg = intres.getLocalizedMessage("services.errorintervalclasspath", serviceName);
+				String msg = "Error Monitoring Service " + serviceName + " intervalClassPath is misconfigured, service will not execute.";
 				log.error(msg,e);
 			}       
 		}else{
-			String msg = intres.getLocalizedMessage("services.errorintervalclasspath", serviceName);
+			String msg = "Error Monitoring Service " + serviceName + " intervalClassPath is misconfigured, service will not execute.";
 			log.error(msg);
 		}
 		
@@ -112,7 +105,7 @@ public abstract class BaseWorker implements IWorker {
 	
 	protected IAction getAction(){
 		if(action == null){
-			String msg = intres.getLocalizedMessage(ERROR_ACTION_CLASSPATH_MISCONFIG, serviceName);
+			String msg = "Error Monitoring Service " + serviceName + " actionClassPath is misconfigured.";
 			log.error(msg);
 		}
 		return action;
@@ -135,7 +128,16 @@ public abstract class BaseWorker implements IWorker {
 	    // Use default property keys
 	    return getTimeBeforeExpire(PROP_TIMEUNIT, PROP_TIMEBEFOREEXPIRING);
 	}
-	
+
+	protected int timeUnitToSeconds(final String timeUnit) throws ServiceExecutionFailedException {
+        for (int i = 0; i < AVAILABLE_UNITS.length; i++) {
+            if (AVAILABLE_UNITS[i].equalsIgnoreCase(timeUnit)) {
+                return AVAILABLE_UNITSVALUES[i];
+            }
+        }
+        throw new ServiceExecutionFailedException("Time unit in service '" + serviceName + "' is not correctly configured");
+	}
+
 	/**
 	 * @param propertyTimeUnit property key for time unit. E.g. IWorker.PROP_TIMEUNIT
 	 * @param propertyTimeValue property key for time value. E.g. IWorker.PROP_TIMEBEFOREEXPIRING
@@ -146,35 +148,23 @@ public abstract class BaseWorker implements IWorker {
         if (timeBeforeExpire == -1) {
             String unit = properties.getProperty(propertyTimeUnit);
             if (unit == null) {
-                String msg = intres.getLocalizedMessage(ERROR_EXPIRE_WORKER_MISCONFIG, serviceName, "UNIT");
+                String msg = "Error: Expire Notification Worker " + serviceName + " is misconfigured, check UNIT value.";
                 throw new ServiceExecutionFailedException(msg);
             }
-            int unitval = 0;
-            for (int i = 0; i < AVAILABLE_UNITS.length; i++) {
-                if (AVAILABLE_UNITS[i].equalsIgnoreCase(unit)) {
-                    unitval = AVAILABLE_UNITSVALUES[i];
-                    break;
-                }
-            }
-            if (unitval == 0) {
-                String msg = intres.getLocalizedMessage(ERROR_EXPIRE_WORKER_MISCONFIG, serviceName, "UNIT");
-                throw new ServiceExecutionFailedException(msg);
-            }
-
 
             int intvalue = 0;
             try {
                 intvalue = Integer.parseInt(properties.getProperty(propertyTimeValue));
             } catch (NumberFormatException e) {
-                String msg = intres.getLocalizedMessage(ERROR_EXPIRE_WORKER_MISCONFIG, serviceName, "VALUE");
+                String msg = "Error: Expire Notification Worker " + serviceName + " is misconfigured, check VALUE value.";
                 throw new ServiceExecutionFailedException(msg);
             }
 
             if (intvalue == 0) {
-                String msg = intres.getLocalizedMessage("ERROR_EXPIRE_WORKER_MISCONFIG", serviceName, "VALUE");
+                String msg = "Error: Expire Notification Worker " + serviceName + " is misconfigured, check VALUE value.";
                 throw new ServiceExecutionFailedException(msg);
             }
-            timeBeforeExpire = intvalue * unitval;
+            timeBeforeExpire = intvalue * timeUnitToSeconds(unit);
         }
 
         return timeBeforeExpire * 1000;
@@ -183,32 +173,30 @@ public abstract class BaseWorker implements IWorker {
 	/**
 	 * Get a collection of CA IDS from the property BaseWorker.PROP_CAIDSTOCHECK.
 	 *
-	 * @param includeAllCAsIfNull set to true if the 'catch all' SecConst.ALLCAS should be included in the list if the property
+	 * @param includeAllCAsIfNull set to true if the 'catch all' CAConstants.ALLCAS should be included in the list if the property
 	 * BaseWorker.PROP_CAIDSTOCHECK does not exist. This is due to that the feature of selecting CAs was enabled in EJBCA 3.9.1,
 	 * and we want the service to keep working even after an upgrade from an earlier version.
 	 * @return a collection of integer CA IDs.
 	 * @throws ServiceExecutionFailedException if a CA ID could not be parsed as an integer, which should not normally happen.
 	 */
 	protected Collection<Integer> getCAIdsToCheck(boolean includeAllCAsIfNull) throws ServiceExecutionFailedException {
-		if(cAIdsToCheck == null){
+		if (cAIdsToCheck == null){
 			cAIdsToCheck = new ArrayList<>();
-			String cas = properties.getProperty(PROP_CAIDSTOCHECK);
+			final String cas = properties.getProperty(PROP_CAIDSTOCHECK);
 		    if (log.isDebugEnabled()) {
 		    	log.debug("CAIds to check: "+cas);
 		    }
 			if (!StringUtils.isEmpty(cas)) {
-				String[] caids = cas.split(";");
-				for(int i=0;i<caids.length;i++ ){
+				for (final String caIdString : cas.split(";")) {
 					try {
-						Integer.valueOf(caids[i]);
+						cAIdsToCheck.add(Integer.valueOf(caIdString));
 					} catch (NumberFormatException e) {
-						String msg = intres.getLocalizedMessage(ERROR_EXPIRE_WORKER_MISCONFIG, serviceName, PROP_CAIDSTOCHECK);
+						String msg = "Error: Expire Notification Worker " + serviceName + " is misconfigured, check " + PROP_CAIDSTOCHECK + " value.";
 						throw new ServiceExecutionFailedException(msg, e);						
 					}
-					cAIdsToCheck.add(Integer.valueOf(caids[i]));
 				}				
 			} else if (includeAllCAsIfNull) {
-				cAIdsToCheck.add(SecConst.ALLCAS);
+				cAIdsToCheck.add(CAConstants.ALLCAS);
 			}
 		}
 		return cAIdsToCheck;
@@ -238,5 +226,9 @@ public abstract class BaseWorker implements IWorker {
             result.append(name + ", ");
         }
         return result.substring(0, result.length() - 2);
+	}
+	
+	protected boolean isRevokePreCertificates(final String PropertyRevokePreCertificates) {
+	    return Boolean.parseBoolean((properties.getProperty(PropertyRevokePreCertificates)));
 	}
 }

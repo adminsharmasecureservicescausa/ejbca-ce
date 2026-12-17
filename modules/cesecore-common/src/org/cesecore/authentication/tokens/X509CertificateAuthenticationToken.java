@@ -25,12 +25,14 @@ import java.util.regex.Pattern;
 
 import javax.security.auth.x500.X500Principal;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.user.AccessUserAspect;
 import org.cesecore.authorization.user.matchvalues.X500PrincipalAccessMatchValue;
 import org.cesecore.certificates.util.DNFieldExtractor;
-import org.cesecore.util.CertTools;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * This is an implementation of the AuthenticationToken concept, based on using an {@link X509Certificate} as it's single credential, and that
@@ -39,8 +41,6 @@ import org.cesecore.util.CertTools;
  * 
  * The implementation of the <code>matches(...)</code> method is based on <code>AdminEntity.java 10832 2010-12-13 13:54:25Z anatom</code> from EJBCA.
  * 
- * 
- * @version $Id$
  * 
  */
 public class X509CertificateAuthenticationToken extends NestableAuthenticationToken {
@@ -100,7 +100,7 @@ public class X509CertificateAuthenticationToken extends NestableAuthenticationTo
         adminCaId = CertTools.getIssuerDN(certificate).hashCode();
         adminSubjectDN = CertTools.getSubjectDN(certificate);
         certstring = serialPattern.matcher(certstring).replaceAll("SN=");
-        final String altNameString = CertTools.getSubjectAlternativeName(certificate);
+        final String altNameString = DnComponents.getSubjectAlternativeName(certificate);
         dnExtractor = new DNFieldExtractor(certstring, DNFieldExtractor.TYPE_SUBJECTDN);
         anExtractor = new DNFieldExtractor(altNameString, DNFieldExtractor.TYPE_SUBJECTALTNAME);
     }
@@ -119,19 +119,24 @@ public class X509CertificateAuthenticationToken extends NestableAuthenticationTo
     public boolean matches(AccessUserAspect accessUser) {
         // Protect against spoofing by checking if this token was created locally
         if (!super.isCreatedInThisJvm()) {
+            log.warn("X509CertificateAuthenticationToken has been serialied and deserialized (e.g. created in another JVM), which is not allowed.");
             return false;
         } 
         boolean returnvalue = false;
         int parameter;
         int size = 0;
-        if (StringUtils.equals(getMetaData().getTokenType(), accessUser.getTokenType())) {
+        if (Strings.CS.equals(getMetaData().getTokenType(), accessUser.getTokenType())) {
             // First check that issuers match.
             if (accessUser.getCaId() == adminCaId) {
+                X500PrincipalAccessMatchValue matchValue = (X500PrincipalAccessMatchValue) getMatchValueFromDatabaseValue(accessUser.getMatchWith());
                 // Check if we actually have some value to match against, null is not an allowed match value
-                if (accessUser.getMatchValue() != null) {                    
+                if (accessUser.getMatchValue() != null) {
+                    if (matchValue == X500PrincipalAccessMatchValue.WITH_ANY) {
+                        //we already checked ca id
+                        return true;
+                    }
                     // Determine part of certificate to match with.
                     DNFieldExtractor usedExtractor = dnExtractor;
-                    X500PrincipalAccessMatchValue matchValue = (X500PrincipalAccessMatchValue) getMatchValueFromDatabaseValue(accessUser.getMatchWith());
                     if (matchValue == X500PrincipalAccessMatchValue.WITH_SERIALNUMBER) {
                         try {
                             BigInteger matchValueAsBigInteger = new BigInteger(accessUser.getMatchValue(), 16);
@@ -139,10 +144,6 @@ public class X509CertificateAuthenticationToken extends NestableAuthenticationTo
                             case TYPE_EQUALCASE:
                             case TYPE_EQUALCASEINS:
                                 returnvalue = matchValueAsBigInteger.equals(certificate.getSerialNumber());
-                                break;
-                            case TYPE_NOT_EQUALCASE:
-                            case TYPE_NOT_EQUALCASEINS:
-                                returnvalue = !matchValueAsBigInteger.equals(certificate.getSerialNumber());
                                 break;
                             default:
                             }
@@ -157,12 +158,6 @@ public class X509CertificateAuthenticationToken extends NestableAuthenticationTo
                             break;
                         case TYPE_EQUALCASEINS:
                             returnvalue = value.equalsIgnoreCase(CertTools.getSubjectDN(certificate));
-                            break;
-                        case TYPE_NOT_EQUALCASE:
-                            returnvalue = !value.equals(CertTools.getSubjectDN(certificate));
-                            break;
-                        case TYPE_NOT_EQUALCASEINS:
-                            returnvalue = !value.equalsIgnoreCase(CertTools.getSubjectDN(certificate));
                             break;
                         default:
                         }
@@ -232,22 +227,6 @@ public class X509CertificateAuthenticationToken extends NestableAuthenticationTo
                         case TYPE_EQUALCASEINS:
                             for (int i = 0; i < size; i++) {
                                 returnvalue = clientstrings[i].equalsIgnoreCase(accessUser.getMatchValue());
-                                if (returnvalue) {
-                                    break;
-                                }
-                            }
-                            break;
-                        case TYPE_NOT_EQUALCASE:
-                            for (int i = 0; i < size; i++) {
-                                returnvalue = !clientstrings[i].equals(accessUser.getMatchValue());
-                                if (returnvalue) {
-                                    break;
-                                }
-                            }
-                            break;
-                        case TYPE_NOT_EQUALCASEINS:
-                            for (int i = 0; i < size; i++) {
-                                returnvalue = !clientstrings[i].equalsIgnoreCase(accessUser.getMatchValue());
                                 if (returnvalue) {
                                     break;
                                 }

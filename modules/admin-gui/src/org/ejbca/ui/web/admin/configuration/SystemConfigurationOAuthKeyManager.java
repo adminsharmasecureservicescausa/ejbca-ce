@@ -1,20 +1,27 @@
 /*************************************************************************
  *                                                                       *
- *  EJBCA - Proprietary Modules: Enterprise Certificate Authority        *
+ *  EJBCA Community: The OpenSource Certificate Authority                *
  *                                                                       *
- *  Copyright (c), PrimeKey Solutions AB. All rights reserved.           *
- *  The use of the Proprietary Modules are subject to specific           *
- *  commercial license terms.                                            *
+ *  This software is free software; you can redistribute it and/or       *
+ *  modify it under the terms of the GNU Lesser General Public           *
+ *  License as published by the Free Software Foundation; either         *
+ *  version 2.1 of the License, or any later version.                    *
+ *                                                                       *
+ *  See terms of license at gnu.org.                                     *
  *                                                                       *
  *************************************************************************/
 
 package org.ejbca.ui.web.admin.configuration;
 
+import com.keyfactor.util.CertTools;
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.jwk.JWKSet;
+import jakarta.servlet.http.Part;
 import java.io.IOException;
+import java.io.Serializable;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.PublicKey;
 import java.security.cert.CertificateParsingException;
 import java.text.ParseException;
 import java.util.ArrayList;
@@ -23,11 +30,16 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-
-import org.apache.commons.lang.StringUtils;
+import java.util.function.Supplier;
+import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClients;
+import org.apache.http.util.EntityUtils;
 import org.apache.log4j.Logger;
-import org.apache.myfaces.custom.fileupload.UploadedFile;
 import org.bouncycastle.util.encoders.Base64;
 import org.cesecore.authentication.oauth.OAuthKeyInfo;
 import org.cesecore.authentication.oauth.OAuthKeyInfo.OAuthProviderType;
@@ -38,21 +50,20 @@ import org.cesecore.authentication.tokens.OAuth2AuthenticationToken;
 import org.cesecore.config.OAuthConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.keybind.impl.AuthenticationKeyBinding;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
 import org.ejbca.core.model.util.EjbLocalHelper;
 import org.ejbca.util.OAuthProviderUIHelper;
-
-import com.nimbusds.jose.JOSEException;
-import com.nimbusds.jose.jwk.JWK;
-import com.nimbusds.jose.jwk.JWKSet;
+import org.ejbca.util.oauth.OAuthTools;
+import org.json.simple.JSONObject;
+import org.json.simple.parser.JSONParser;
 
 /**
  * This class is used to manage OAuth Keys in EJBCA's system configuration. It adds some additional
  * functionality to the OAuthKeyManager, such as loading and saving state from the database and editing of
  * new OAuth Keys.
  */
-public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
+public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager implements Serializable {
+    private static final long serialVersionUID = 1L;
+
     private static final Logger log = Logger.getLogger(SystemConfigurationOAuthKeyManager.class);
 
     private static final String EDIT_OAUTH_KEY = "editOAuthKey";
@@ -61,12 +72,14 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
 
     private final SystemConfigurationHelper systemConfigurationHelper;
     private final OAuthKeyEditor oauthKeyEditor;
-    private AuthenticationToken adminToken;
     private OAuthConfiguration oAuthConfiguration;
     private List<Pair<String, Integer>> keyBindings = new ArrayList<>();
     
-    private final EjbLocalHelper ejbLocalHelper = new EjbLocalHelper();
-    private final GlobalConfigurationSessionLocal globalConfigurationSession = ejbLocalHelper.getGlobalConfigurationSession();
+    private transient EjbLocalHelper ejbLocalHelper;
+    private transient GlobalConfigurationSessionLocal globalConfigurationSession;
+    private SerializableSupplier<AuthenticationToken> adminTokenSupplier;
+
+    public interface SerializableSupplier<T> extends Serializable, Supplier<T> {};
 
     private enum OAuthKeyEditorMode {
         VIEW,
@@ -89,7 +102,8 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         }
     }
 
-    public class OAuthKeyEditor {
+    public class OAuthKeyEditor implements Serializable {
+        private static final long serialVersionUID = 1L;
         private String label;
         private String keyIdentifier;
         private OAuthProviderType type = OAuthProviderType.TYPE_GENERIC;
@@ -99,8 +113,9 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         private String realm;
         private String audience;
         private boolean audienceCheckDisabled = false;
+        private boolean fetchUserInfo = false;
         private String scope;
-        private UploadedFile publicKeyFile;
+        private transient Part publicKeyFile;
         
         // if null, use client secret
         private Integer keyBinding = null;
@@ -112,10 +127,28 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         PublicKeyUploadInFormOf keyInTheFormOf = PublicKeyUploadInFormOf.FILE;
         String publicKeyValue;
         String publicKeyUrl;
-        
+
         // PingID-specific fields
         private String logoutUrl;
         private String tokenUrl;
+        private String userInfoUrl;
+
+        // Auth0-specific fields
+        private String auth0Tenant;
+
+        public void setAuth0Tenant(final String auth0Tenant) {
+          this.auth0Tenant = auth0Tenant;
+        }
+
+        public String getAuth0Tenant() {
+            if (StringUtils.isEmpty(auth0Tenant) && !StringUtils.isEmpty(url)) {
+                final String[] parts = url.substring(8).split("/");
+                if (parts.length > 0) {
+                    setAuth0Tenant(parts[0]);
+                }
+            }
+            return auth0Tenant;
+        }
 
         public String getKeyIdentifier() {
             return keyIdentifier;
@@ -136,24 +169,24 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         public void setUrl(String url) {
             this.url = url;
         }
-        
-        public UploadedFile getPublicKeyFile() {
+
+        public Part getPublicKeyFile() {
             return publicKeyFile;
         }
 
         public int getSkewLimit() {
             return skewLimit;
         }
-        
+
         public String getDefaultKeyLabel() {
             return defaultKeyLabel;
         }
-        
+
         public void setKeyIdentifier(final String keyIdentifier) {
             this.keyIdentifier = keyIdentifier;
         }
 
-        public void setPublicKeyFile(final UploadedFile publicKeyFile) {
+        public void setPublicKeyFile(final Part publicKeyFile) {
             this.publicKeyFile = publicKeyFile;
         }
 
@@ -171,7 +204,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         public void setSkewLimit(final int skewLimit) {
             this.skewLimit = skewLimit;
         }
-        
+
         public void setDefaultKeyLabel(final String defaultKeyLabel) {
             this.defaultKeyLabel = defaultKeyLabel;
         }
@@ -190,8 +223,12 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
 
         public void setClient(String client) {
             this.client = client;
+            if (isTypeAuth0()) {
+                // Auth0 audience is the client ID
+                setAudience(client);
+            }
         }
-        
+
         public String getClientSecret() {
             return clientSecret;
         }
@@ -261,7 +298,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         public boolean isTypeGeneric() {
             return OAuthProviderType.TYPE_GENERIC.getIndex() == type.getIndex();
         }
-        
+
         public boolean isTypePingId() {
             return OAuthProviderType.TYPE_PINGID.getIndex() == type.getIndex();
         }
@@ -274,10 +311,13 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
             return OAuthProviderType.TYPE_AZURE.getIndex() == type.getIndex();
         }
 
+        public boolean isTypeAuth0() {
+          return OAuthProviderType.TYPE_AUTH0.getIndex() == type.getIndex();
+      }
+
         public boolean isShowUrls() {
             return OAuthProviderType.TYPE_PINGID.getIndex() == type.getIndex() || OAuthProviderType.TYPE_GENERIC.getIndex() == type.getIndex();
         }
-
 
         public boolean isFileForm() {
             return this.keyInTheFormOf.equals(PublicKeyUploadInFormOf.FILE);
@@ -306,6 +346,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
             this.url = oauthKey.getUrl();
             this.audience = oauthKey.getAudience();
             this.audienceCheckDisabled = oauthKey.isAudienceCheckDisabled();
+            this.fetchUserInfo = oauthKey.isFetchUserInfo();
             this.label = oauthKey.getLabel();
             this.client = oauthKey.getClient();
             this.realm = oauthKey.getRealm();
@@ -316,9 +357,11 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
             this.oauthKeyBeingEdited = oauthKey;
             this.defaultKeyLabel = defaultKeyLabel;
             this.keyInTheFormOf = PublicKeyUploadInFormOf.FILE;
-            
+            this.publicKeyUrl = oauthKey.getPublicKeyUrl();
+
             this.logoutUrl = oauthKey.getLogoutUrl();
             this.tokenUrl = oauthKey.getTokenUrl();
+            this.userInfoUrl = oauthKey.getUserInfoUrl();
         }
 
         /**
@@ -332,12 +375,14 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
             url = null;
             logoutUrl = null;
             tokenUrl = null;
+            userInfoUrl = null;
             keyBinding = null;
             label = null;
             client = null;
             clientSecret = null;
             audience = null;
             audienceCheckDisabled = false;
+            fetchUserInfo = false;
             realm = null;
             scope = null;
             oauthKeyBeingEdited = null;
@@ -364,16 +409,24 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
             return logoutUrl;
         }
 
-        public String getTokenUrl() {
-            return tokenUrl;
-        }
-
         public void setLogoutUrl(String logoutUrl) {
             this.logoutUrl = logoutUrl;
         }
 
+        public String getTokenUrl() {
+            return tokenUrl;
+        }
+
         public void setTokenUrl(String tokenUrl) {
             this.tokenUrl = tokenUrl;
+        }
+
+        public String getUserInfoUrl() {
+            return userInfoUrl;
+        }
+
+        public void setUserInfoUrl(String userInfoUrl) {
+            this.userInfoUrl = userInfoUrl;
         }
 
         public final String getAudience() {
@@ -399,9 +452,17 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         public void setAudienceCheckDisabled(boolean audienceCheckDisabled) {
             this.audienceCheckDisabled = audienceCheckDisabled;
         }
+
+        public boolean isFetchUserInfo() {
+            return fetchUserInfo;
+        }
+
+        public void setFetchUserInfo(boolean fetchUserInfo) {
+            this.fetchUserInfo = fetchUserInfo;
+        }
     }
 
-    public interface SystemConfigurationHelper {
+    public interface SystemConfigurationHelper extends Serializable {
         /**
          * Displays an error message to the user.
          * @param languageKey the language key of the message to show
@@ -426,7 +487,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
          * @param oauthKeys the OAuth Keys to save
          */
         public void saveOauthKeys(List<OAuthKeyInfo> oauthKeys);
-        
+
         /**
          * Saves a an OAuth Key as the default one to persistent storage.
          * @param defaultKey the OAuth Key to save as the default key
@@ -441,31 +502,31 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
 
         // get the names of all the key bindings
         log.trace("Loading key bindings");
-        ejbLocalHelper.getInternalKeyBindingMgmtSession().getAllInternalKeyBindingInfos(AuthenticationKeyBinding.IMPLEMENTATION_ALIAS).stream()
+        getEjbLocalHelper().getInternalKeyBindingMgmtSession().getAllInternalKeyBindingInfos(AuthenticationKeyBinding.IMPLEMENTATION_ALIAS).stream()
                 .sorted((b1, b2) -> b1.getName().compareTo(b2.getName())).forEach(b -> {
                     log.info("Adding key binding:" + b.getName() + ":" + b.getId());
                     keyBindings.add(Pair.of(b.getName(), b.getId()));
                 });
     }
-    
+
     public AuthenticationToken getAdminToken() {
-        return adminToken;
+        return adminTokenSupplier.get();
     }
     
-    public void setAdminToken(final AuthenticationToken adminToken) {
-        this.adminToken = adminToken;
+    public void setAdminTokenSupplier(final SerializableSupplier<AuthenticationToken> adminTokenSupplier) {
+        this.adminTokenSupplier = adminTokenSupplier;
     }
 
     public List<PublicKeyUploadInFormOf> getAvailableKeyUploadForms() {
         return Arrays.asList(PublicKeyUploadInFormOf.values());
     }
 
-    private byte[] getUploadedBytes(final UploadedFile upload) {
+    private byte[] getUploadedBytes(final Part upload) {
         if (log.isDebugEnabled()) {
             log.debug("Received uploaded public key file: " + upload.getName());
         }
         try {
-            return upload.getBytes();
+            return IOUtils.toByteArray(upload.getInputStream(), upload.getSize());
         } catch (final Exception e) {
             log.info("Failed to add OAuth Key.", e);
             systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_GENERICADDERROR", e.getLocalizedMessage());
@@ -495,15 +556,18 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         }
         byte[] inputKeyBytes = oauthKeyEditor.getPublicKeyValue().getBytes(StandardCharsets.US_ASCII);
         try {
-            inputKeyBytes = org.cesecore.util.Base64.decode(inputKeyBytes);
+            inputKeyBytes = com.keyfactor.util.Base64.decode(inputKeyBytes);
         } catch (RuntimeException e) {
             log.info("New key is not in Base64 format. Assuming it is PEM or JWK format.");
         }
         final byte[] parsedPublicKey;
         try {
-            parsedPublicKey = KeyTools.getBytesFromOauthKey(inputKeyBytes);
+            parsedPublicKey = OAuthTools.getBytesFromOauthKey(inputKeyBytes);
         } catch (CertificateParsingException e) {
             log.info("Could not parse public key from certificate string " + oauthKeyEditor.getPublicKeyValue());
+            if (log.isDebugEnabled()) {
+                log.debug("Could not parse public key from certificate string ", e);
+            }
             systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_BADKEYSTRING");
             return null;
         }
@@ -518,30 +582,96 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         return null;
     }
 
+    public String loadOidcSettingsForAuth0Tenant() {
+        if (StringUtils.isEmpty(oauthKeyEditor.auth0Tenant)) {
+            systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_AUTH0_NO_TENANT");
+            return StringUtils.EMPTY;
+        }
+        final String url = String.format("https://%s/.well-known/openid-configuration", oauthKeyEditor.auth0Tenant);
+        try (final CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try (final CloseableHttpResponse response = httpClient.execute(new HttpGet(url))) {
+                final int statusCode = response.getStatusLine().getStatusCode();
+                final String content = EntityUtils.toString(response.getEntity());
+                if (statusCode != 200) {
+                    log.error(String.format("An error occurred when loading the OIDC configuration for the Auth0 tenant '%s'. " +
+                                    "The server responded with status code %s. The response from the server was: %s",
+                            oauthKeyEditor.auth0Tenant, statusCode, content));
+                    systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_AUTH0_LOADING_FAILED",
+                            String.format("The server responded with HTTP status code %s.", statusCode));
+                    return StringUtils.EMPTY;
+                }
+                if (log.isDebugEnabled()) {
+                    log.debug("Received the following response from the server: " + content);
+                }
+                final JSONObject json = (JSONObject) new JSONParser().parse(content);
+                oauthKeyEditor.setUrl((String) json.get("authorization_endpoint"));
+                oauthKeyEditor.setTokenUrl((String) json.get("token_endpoint"));
+                oauthKeyEditor.setUserInfoUrl((String) json.get("userinfo_endpoint"));
+                oauthKeyEditor.setLogoutUrl((String) json.get("end_session_endpoint"));
+                // The information we need is sent with the access token
+                oauthKeyEditor.setFetchUserInfo(false);
+                // Returns claims that represent basic profile information, including name, family_name, given_name,
+                // middle_name, nickname, picture, and updated_at.
+                oauthKeyEditor.setScope("profile");
+                oauthKeyEditor.setPublicKeyUrl((String) json.get("jwks_uri"));
+                addOauthPublicKeyFromUrl();
+            }
+        } catch (final IOException e) {
+            log.error(String.format("An IO error occurred when loading the OIDC configuration for the Auth0 tenant from " +
+                    "the URL '%s'. Error description: %s", url, e.getMessage()));
+            log.error(e);
+            systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_AUTH0_LOADING_FAILED", e.getMessage());
+            return StringUtils.EMPTY;
+        } catch (final org.json.simple.parser.ParseException e) {
+            log.error(String.format("Unable to parse the response as JSON. The error from the JSON parser is: %s", e.getMessage()));
+            log.error(e);
+            systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_AUTH0_LOADING_FAILED", "The response from the server is not valid JSON.");
+            return StringUtils.EMPTY;
+        }
+        return null;
+    }
+
+    public String getAuth0Link() {
+        if (oauthKeyEditor.auth0Tenant == null) {
+            return "#";
+        }
+        final String[] labels = oauthKeyEditor.auth0Tenant.split("\\.");
+        if (labels.length != 4) {
+            return "#";
+        }
+        return String.format("https://manage.%s/dashboard/pi/%s/applications",
+                labels[labels.length - 3] + "." + labels[labels.length - 2] + "." + labels[labels.length - 1],
+                labels[0]);
+    }
+
     private String addOauthPublicKeyFromUrl() {
         if (!validateInputNotEmpty(oauthKeyEditor.getPublicKeyUrl(), "OAUTHKEYTAB_KEYURL_EMPTY"))
             return StringUtils.EMPTY;
         try {
             JWKSet jwkSet = JWKSet.load(new URL(oauthKeyEditor.getPublicKeyUrl()));
-            for (JWK jwk : jwkSet.getKeys()) {
-                if (validateSameKeyExists(jwk.getKeyID())) {
+            Collection<OAuthPublicKey> oAuthPublicKeys = OAuthTools.parseKeys(jwkSet.getKeys());
+            for (OAuthPublicKey key : oAuthPublicKeys) {
+                if (validateSameKeyExists(key.getKeyIdentifier())) {
                     continue;
                 }
-                final PublicKey publicKey = jwk.toRSAKey().toPublicKey();
-                final byte[] encoded = publicKey.getEncoded();
-                oauthKeyEditor.getPublicKeys().add(
-                        new OAuthPublicKey(encoded, jwk.getKeyID()));
+                oauthKeyEditor.getPublicKeys().add(key);
             }
         } catch (MalformedURLException e) {
-            log.info("Could not parse public key config url " + oauthKeyEditor.getPublicKeyUrl());
+            log.info("Could not load keys using jwks url " + oauthKeyEditor.getPublicKeyUrl());
+            if (log.isDebugEnabled()) {
+                log.debug("Could not load keys using jwks url", e);
+            }
             systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_BADKEYURL", oauthKeyEditor.getPublicKeyUrl());
             return StringUtils.EMPTY;
         } catch (ParseException | IOException | JOSEException e) {
-            log.info("Could not load keys using config url " + oauthKeyEditor.getPublicKeyUrl());
+            log.info("Could not load keys using jwks url " + oauthKeyEditor.getPublicKeyUrl());
+            if (log.isDebugEnabled()) {
+                log.debug("Could not load keys using jwks url", e);
+            }
             systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_FAILEDKEYURL", oauthKeyEditor.getPublicKeyUrl());
             return StringUtils.EMPTY;
         }
-        oauthKeyEditor.setPublicKeyUrl(null);
+        // oauthKeyEditor.setPublicKeyUrl(null);
         return null;
     }
 
@@ -557,7 +687,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         }
         final byte[] newOauthKeyPublicKey;
         try {
-            newOauthKeyPublicKey = KeyTools.getBytesFromOauthKey(uploadedFileBytes);
+            newOauthKeyPublicKey = OAuthTools.getBytesFromOauthKey(uploadedFileBytes);
         } catch (CertificateParsingException exception) {
             log.info("Could not parse the certificate file.", exception);
             systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_BADKEYFILE", oauthKeyEditor.getPublicKeyFile().getName(), exception.getMessage());
@@ -578,7 +708,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         String keyIdentifier = oauthKeyEditor.getKeyIdentifier();
         if (StringUtils.isBlank(keyIdentifier)) {
             // If the upload was a JWK, we can extract the Key ID from it.
-            keyIdentifier = KeyTools.getKeyIdFromJwkKey(newOauthKeyPublicKey);
+            keyIdentifier = OAuthTools.getKeyIdFromJwkKey(newOauthKeyPublicKey);
             if (!validateInputNotEmpty(keyIdentifier, "OAUTHKEYTAB_KEYIDENTIFIER_EMPTY")) {
                 return null;
             }
@@ -597,7 +727,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
             }
         }
         if (oAuthConfiguration == null) {
-            oAuthConfiguration = (OAuthConfiguration) globalConfigurationSession.getCachedConfiguration(OAuthConfiguration.OAUTH_CONFIGURATION_ID);
+            oAuthConfiguration = (OAuthConfiguration) getGlobalConfigurationSession().getCachedConfiguration(OAuthConfiguration.OAUTH_CONFIGURATION_ID);
         }
         if (oAuthConfiguration != null && oAuthConfiguration.getOauthKeys() != null && !StringUtils.isEmpty(newKeyIdentifier)) {
             for (OAuthKeyInfo info : oAuthConfiguration.getOauthKeys().values()) {
@@ -659,10 +789,15 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         newOauthKey.setScope(oauthKeyEditor.getScope());
         newOauthKey.setAudience(oauthKeyEditor.getAudience());
         newOauthKey.setAudienceCheckDisabled(oauthKeyEditor.isAudienceCheckDisabled());
+        newOauthKey.setFetchUserInfo(oauthKeyEditor.isFetchUserInfo());
         newOauthKey.setClient(oauthKeyEditor.getClient());
         newOauthKey.setTokenUrl(oauthKeyEditor.getTokenUrl());
         newOauthKey.setLogoutUrl(oauthKeyEditor.getLogoutUrl());
+        newOauthKey.setUserInfoUrl(oauthKeyEditor.getUserInfoUrl());
         newOauthKey.setClientSecretAndEncrypt(oauthKeyEditor.getClientSecret());
+        if (!StringUtils.isEmpty(oauthKeyEditor.getPublicKeyUrl())) {
+            newOauthKey.setPublicKeyUrl(oauthKeyEditor.getPublicKeyUrl());
+        }
         if (oauthKeyEditor.getKeyBinding() != null) {
             newOauthKey.setKeyBinding(oauthKeyEditor.getKeyBinding());
         }
@@ -700,12 +835,14 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
             OAuth2AuthenticationToken oauth2token = (OAuth2AuthenticationToken) getAdminToken();
             oauthKeyEditor.loadIntoEditor(oauthKey, oauthKey.getLabel());
             oauthKeyEditor.stopEditing();
-            final Collection<OAuthPublicKey> publicKeys = oauthKey.getKeys().values();
-            for (OAuthPublicKey key : publicKeys) {
-                String oauthKeyToBeRemovedString = Base64.toBase64String(CertTools.generateSHA256Fingerprint(key.getPublicKeyBytes()));
-                if (oauth2token.getPublicKeyBase64Fingerprint().equals(oauthKeyToBeRemovedString)) {
-                    systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_PUBLICKEYREMOVALNOTPOSSIBLE");
-                    return;
+            if (oauthKey != null && oauthKey.getKeys() != null) {
+                final Collection<OAuthPublicKey> publicKeys = oauthKey.getKeys().values();
+                for (OAuthPublicKey key : publicKeys) {
+                    String oauthKeyToBeRemovedString = Base64.toBase64String(CertTools.generateSHA256Fingerprint(key.getPublicKeyBytes()));
+                    if (oauth2token.getPublicKeyBase64Fingerprint().equals(oauthKeyToBeRemovedString)) {
+                        systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_PUBLICKEYREMOVALNOTPOSSIBLE");
+                        return;
+                    }
                 }
             }
         }
@@ -783,7 +920,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
             systemConfigurationHelper.addErrorMessage("OAUTHKEYTAB_ALREADYEXISTS");
             return StringUtils.EMPTY;
         }
-        /* Check if the OAuth key being edited is also set as the default key. Also check whether the key id is being changed. 
+        /* Check if the OAuth key being edited is also set as the default key. Also check whether the key id is being changed.
          * If both are true, update the default OAuth key entry.
          */
         if (oauthKeyEditor.getDefaultKeyLabel() != null && oauthKeyEditor.getDefaultKeyLabel().equals(oauthKeyEditor.getOauthKeyBeingEdited().getLabel())
@@ -803,7 +940,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         if (oauthKeyEditor.getClientSecret().equals(SystemConfigurationOAuthKeyManager.HIDDEN_PWD)) {
             oauthKeyEditor.setClientSecret(oauthKeyToUpdate.getClientSecretAndDecrypt());
         }
-        
+
         /* Make sure the edited provider does not have any unfilled mandatory fields */
         try {
             OAuthProviderUIHelper.validateProvider(oauthKeyEditor);
@@ -823,7 +960,7 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
             }
             oauthKeyToUpdate.setKeys(newOauthKeyMap);
         }
-        
+
         oauthKeyToUpdate.setUrl(oauthKeyToUpdate.fixUrl(oauthKeyEditor.getUrl()));
         oauthKeyToUpdate.setLabel(oauthKeyEditor.getLabel());
         oauthKeyToUpdate.setClient(oauthKeyEditor.getClient());
@@ -833,9 +970,13 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
         oauthKeyToUpdate.setScope(oauthKeyEditor.getScope());
         oauthKeyToUpdate.setAudience(oauthKeyEditor.getAudience());
         oauthKeyToUpdate.setAudienceCheckDisabled(oauthKeyEditor.isAudienceCheckDisabled());
+        oauthKeyToUpdate.setFetchUserInfo(oauthKeyEditor.isFetchUserInfo());
         oauthKeyToUpdate.setLogoutUrl(oauthKeyEditor.getLogoutUrl());
         oauthKeyToUpdate.setTokenUrl(oauthKeyEditor.getTokenUrl());
-
+        oauthKeyToUpdate.setUserInfoUrl(oauthKeyEditor.getUserInfoUrl());
+        if (!StringUtils.isEmpty(oauthKeyEditor.getPublicKeyUrl())) {
+            oauthKeyToUpdate.setPublicKeyUrl(oauthKeyEditor.getPublicKeyUrl());
+        }
         systemConfigurationHelper.saveOauthKeys(super.getAllOauthKeys());
         oauthKeyEditor.stopEditing();
         return OAUTH_KEY_SAVED;
@@ -843,5 +984,17 @@ public class SystemConfigurationOAuthKeyManager extends OAuthKeyManager {
 
     public List<Pair<String, Integer>> getKeyBindings() {
         return keyBindings;
+    }
+
+    public EjbLocalHelper getEjbLocalHelper() {
+        if (ejbLocalHelper == null)
+            ejbLocalHelper = new EjbLocalHelper();
+        return ejbLocalHelper;
+    }
+
+    public GlobalConfigurationSessionLocal getGlobalConfigurationSession() {
+        if (globalConfigurationSession == null)
+            globalConfigurationSession = getEjbLocalHelper().getGlobalConfigurationSession();
+        return globalConfigurationSession;
     }
 }

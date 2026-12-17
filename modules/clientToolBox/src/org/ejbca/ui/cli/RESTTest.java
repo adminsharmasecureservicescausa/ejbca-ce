@@ -36,7 +36,7 @@ import java.util.List;
 import javax.net.ssl.SSLContext;
 
 import org.apache.commons.io.IOUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.conn.ssl.TrustAllStrategy;
@@ -59,7 +59,6 @@ import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.util.encoders.Base64;
-import org.cesecore.util.CertTools;
 import org.ejbca.util.PerformanceTest;
 import org.ejbca.util.PerformanceTest.Command;
 import org.ejbca.util.PerformanceTest.CommandFactory;
@@ -67,6 +66,9 @@ import org.ejbca.util.PerformanceTest.NrOfThreadsAndNrOfTests;
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
 import org.json.simple.parser.ParseException;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Used to stress test the REST interface.
@@ -127,7 +129,7 @@ class RESTTest extends ClientToolBox {
         }
         private PKCS10CertificationRequest genCertReq(final X500Name userDN) throws IOException {
             // Add an altName extension with an email address
-            GeneralNames san = CertTools.getGeneralNamesFromAltName("rfc822Name=tomas@primekey.se");
+            GeneralNames san = DnComponents.getGeneralNamesFromAltName("rfc822Name=tomas@primekey.se");
             ExtensionsGenerator extensionsGenerator = new ExtensionsGenerator();
             extensionsGenerator.addExtension(Extension.subjectAlternativeName, false, san);
             final Extensions extensions = extensionsGenerator.generate();
@@ -164,7 +166,7 @@ class RESTTest extends ClientToolBox {
 
             final String restUrl = new StringBuilder().append("https://").append(hostName).append("/ejbca/ejbca-rest-api/v1/certificate/pkcs10enroll").toString();
 
-            final String username = "RESTTESTUSER-" + StressTest.this.performanceTest.nextLong();
+            final String username = "RESTTESTUSER-" + StressTest.this.performanceTest.nextLong(false);
             final StringWriter pemout = new StringWriter();
             JcaPEMWriter pm = new JcaPEMWriter(pemout);
             pm.writeObject(pkcs10);

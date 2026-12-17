@@ -12,6 +12,7 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin.approval;
 
+import java.io.Serial;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -20,26 +21,24 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ManagedProperty;
-import javax.faces.bean.ViewScoped;
-import javax.faces.context.FacesContext;
-import javax.faces.model.ListDataModel;
-import javax.faces.model.SelectItem;
-import javax.servlet.http.HttpServletRequest;
+import jakarta.ejb.EJB;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.model.ListDataModel;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
+import jakarta.servlet.http.HttpServletRequest;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.internal.InternalResources;
 import org.cesecore.roles.AccessRulesHelper;
-import org.cesecore.roles.Role;
 import org.cesecore.roles.RoleInformation;
 import org.cesecore.roles.management.RoleSessionLocal;
-import org.cesecore.roles.member.RoleMember;
-import org.cesecore.roles.member.RoleMemberSessionLocal;
 import org.cesecore.util.SimpleTime;
 import org.cesecore.util.ui.DynamicUiProperty;
 import org.cesecore.util.ui.MultiLineString;
@@ -62,9 +61,10 @@ import org.ejbca.util.mail.MailSender;
  *
  */
 @ViewScoped // Local variables will live as long as actions on the backed page return "" or void.
-@ManagedBean(name="approvalProfileMBean")
+@Named("approvalProfileMBean")
 public class ApprovalProfileMBean extends BaseManagedBean implements Serializable {
 
+    @Serial
     private static final long serialVersionUID = -3751383340600251434L;
     private static final InternalResources intres = InternalResources.getInstance();
     private static final Logger log = Logger.getLogger(ApprovalProfileMBean.class);
@@ -81,8 +81,8 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
         TEXT(intres.getLocalizedMessage("approval.profile.metadata.field.freetext")),
         EXTURL(intres.getLocalizedMessage("approval.profile.metadata.field.exturl"));
 
-       private static List<SelectItem> selectItems;
-       private static Map<String, FieldType> nameLookupMap;
+       private static final List<SelectItem> selectItems;
+       private static final Map<String, FieldType> nameLookupMap;
        private final String label;
 
        static {
@@ -94,7 +94,7 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
            }
        }
 
-       private FieldType(final String label) {
+       FieldType(final String label) {
            this.label = label;
 
        }
@@ -119,10 +119,8 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
     private GlobalConfigurationSessionLocal globalConfigurationSession;
     @EJB
     private RoleSessionLocal roleSession;
-    @EJB
-    private RoleMemberSessionLocal roleMemberSession;
 
-    @ManagedProperty(value = "#{approvalProfilesMBean}")
+    @Inject
     private ApprovalProfilesMBean approvalProfilesMBean;
     
     public ApprovalProfileMBean() {
@@ -132,7 +130,10 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
     private int currentApprovalProfileId = -1;
     private ApprovalProfile currentApprovalProfile = null;
 
-    private ListDataModel<ApprovalStepGuiObject> steps = null;
+    // stepList is the backing object for steps.  Always get steps via getSteps, which will correctly
+    // initialize steps if it is null.
+    private transient ListDataModel<ApprovalStepGuiObject> steps = null;
+    private List<ApprovalStepGuiObject> stepList = null;
 
     /**
      * The type of metadata field to add to a partition, if any.
@@ -152,7 +153,7 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
         if (currentApprovalProfileId==-1) {
             final Integer id = approvalProfilesMBean.getSelectedApprovalProfileId();
             if (id!=null) {
-                currentApprovalProfileId = id.intValue();
+                currentApprovalProfileId = id;
             }
         }
         return currentApprovalProfileId;
@@ -218,7 +219,7 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
         try {
             final ApprovalProfile approvalProfile = getApprovalProfile();
             List<Integer> stepOrder = new ArrayList<>();
-            for (final ApprovalStepGuiObject approvalSequenceGuiObject : steps) {
+            for (final ApprovalStepGuiObject approvalSequenceGuiObject : getSteps()) {
                 final int sequenceIdentifier = approvalSequenceGuiObject.getIdentifier();
                 for (final ApprovalPartitionProfileGuiObject approvalPartitionGuiObject : approvalSequenceGuiObject.getPartitionGuiObjects()) {
                     approvalProfile.addPropertiesToPartition(sequenceIdentifier, approvalPartitionGuiObject.getPartitionId(),
@@ -246,7 +247,7 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
     public void saveTemporary() {
         final ApprovalProfile approvalProfile = getApprovalProfile();
         final List<Integer> stepOrder = new ArrayList<>();
-        for (final ApprovalStepGuiObject step : steps) {
+        for (final ApprovalStepGuiObject step : getSteps()) {
             for (final ApprovalPartitionProfileGuiObject partition : step.getPartitionGuiObjects()) {
                 final int stepId = step.getIdentifier();
                 final int partitionId = partition.getPartitionId();
@@ -255,7 +256,8 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
             }
             stepOrder.add(step.getIdentifier());
         }
-        steps = createStepListFromProfile(approvalProfile);
+        stepList = createStepListFromProfile(approvalProfile);
+        steps = new ListDataModel<>(stepList);
     }
 
     public String cancel() {
@@ -270,43 +272,44 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
      * @return an empty string to keep the scope.
      */
     public String addField(int partitionId) {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
 
         saveTemporary();
 
         ApprovalProfile updatedApprovalProfile = getApprovalProfile();
         DynamicUiProperty<? extends Serializable> property;
-        String fieldLabel = this.fieldLabel.get(partitionId);
+        String label = this.fieldLabel.get(partitionId);
         FieldType fieldType = FieldType.getFromName(fieldToAdd.get(partitionId));
         switch (fieldType) {
         case TEXT:
-            property = new DynamicUiProperty<>(fieldLabel, new MultiLineString(""));
+            property = new DynamicUiProperty<>(label, new MultiLineString(""));
             break;
         case RADIOBUTTON:
-            property = new DynamicUiProperty<>(fieldLabel, null, new ArrayList<RadioButton>());
+            property = new DynamicUiProperty<>(label, null, new ArrayList<RadioButton>());
             property.setType(RadioButton.class);
             break;
         case CHECKBOX:
-            property = new DynamicUiProperty<>(fieldLabel, Boolean.FALSE);
+            property = new DynamicUiProperty<>(label, Boolean.FALSE);
             break;
         case INTEGER:
-            property = new DynamicUiProperty<>(fieldLabel, Integer.valueOf(0));
+            property = new DynamicUiProperty<>(label, 0);
             break;
         case LONG:
-            property = new DynamicUiProperty<>(fieldLabel, Long.valueOf(0L));
+            property = new DynamicUiProperty<>(label, 0L);
             break;
         case EXTURL:
-            property = new DynamicUiProperty<>(fieldLabel, new UrlString(""));
+            property = new DynamicUiProperty<>(label, new UrlString(""));
             break;
         default:
             return "";
         }
 
-        if (updatedApprovalProfile.getStep(currentStep).getPartition(partitionId).getProperty(fieldLabel) != null) {
+        if (updatedApprovalProfile.getStep(currentStep).getPartition(partitionId).getProperty(label) != null) {
             addErrorMessage("APPROVAL_PROFILE_FIELD_EXISTS");
         } else {
             updatedApprovalProfile.addPropertyToPartition(currentStep, partitionId, property);
-            steps = createStepListFromProfile(updatedApprovalProfile);
+            stepList = createStepListFromProfile(updatedApprovalProfile);
+            steps = new ListDataModel<>(stepList);
             this.fieldLabel = new HashMap<>();
             fieldToAdd = new HashMap<>();
         }
@@ -323,9 +326,9 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
      * @return an empty string to keep the scope.
      */
     public String addRowToRadioButton(int partitionId, String label) {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         final ApprovalProfile updatedApprovalProfile = getApprovalProfile();
-        final List<ApprovalPartitionProfileGuiObject> guiPartitions = steps.getRowData().getPartitionGuiObjects();
+        final List<ApprovalPartitionProfileGuiObject> guiPartitions = getSteps().getRowData().getPartitionGuiObjects();
         for (ApprovalPartitionProfileGuiObject approvalPartitionProfileGuiObject : guiPartitions) {
             //find the right partition
             if (approvalPartitionProfileGuiObject.getPartitionId() == partitionId) {
@@ -338,14 +341,15 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
                     addErrorMessage("APPROVAL_PROFILE_FIELD_RADIO_EXISTS");
                     return "";
                 }
-                if (possibleValues.size() == 0) {
+                if (possibleValues.isEmpty()) {
                     radioButtonProperty.setDefaultValue(newRadio);
                 }
                 possibleValues.add(newRadio);
                 radioButtonProperty.setPossibleValues(possibleValues);
                 saveTemporary();
                 updatedApprovalProfile.addPropertyToPartition(currentStep, partitionId, radioButtonProperty);
-                steps = createStepListFromProfile(updatedApprovalProfile);
+                stepList = createStepListFromProfile(updatedApprovalProfile);
+                steps = new ListDataModel<>(stepList);
                 break;
             }
         }
@@ -360,10 +364,10 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
      * @return an empty string to keep the scope.
      */
     public String removeRowFromRadioButton(int partitionId, String encodedRadioButton) {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         final ApprovalProfile updatedApprovalProfile = getApprovalProfile();
         final RadioButton radioButton = DynamicUiProperty.getAsObject(encodedRadioButton, RadioButton.class);
-        final List<ApprovalPartitionProfileGuiObject> guiPartitions = steps.getRowData().getPartitionGuiObjects();
+        final List<ApprovalPartitionProfileGuiObject> guiPartitions = getSteps().getRowData().getPartitionGuiObjects();
         for(ApprovalPartitionProfileGuiObject approvalPartitionProfileGuiObject : guiPartitions) {
             //find the right partition
             if(approvalPartitionProfileGuiObject.getPartitionId() == partitionId) {
@@ -382,7 +386,8 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
                 radioButtonProperty.setPossibleValues(prunedValues);
                 saveTemporary();
                 updatedApprovalProfile.addPropertyToPartition(currentStep, partitionId, radioButtonProperty);
-                steps = createStepListFromProfile(updatedApprovalProfile);
+                stepList = createStepListFromProfile(updatedApprovalProfile);
+                steps = new ListDataModel<>(stepList);
                 break;
             }
         }
@@ -390,60 +395,72 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
     }
 
     public String removeField(int partitionId, String propertyName) {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         saveTemporary();
         ApprovalProfile updatedApprovalProfile = getApprovalProfile();
         updatedApprovalProfile.removePropertyFromPartition(currentStep, partitionId, propertyName);
-        steps = createStepListFromProfile(updatedApprovalProfile);
+        stepList = createStepListFromProfile(updatedApprovalProfile);
+        steps = new ListDataModel<>(stepList);
+        
         return "";
     }
 
     public void addStep() {
         saveTemporary();
-        getApprovalProfile().addStepLast();
+        ApprovalProfile approvalProfile = getApprovalProfile();
+        approvalProfile.addStepLast();
+        stepList = null;
         steps = null;
     }
 
     public void moveStepDown() {
-        final Integer currentStep = steps.getRowData().getIdentifier();
-        final Integer nextStep = steps.getRowData().getNextStep();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
+        final Integer nextStep = getSteps().getRowData().getNextStep();
         saveTemporary();
         getApprovalProfile().switchStepOrder(currentStep, nextStep);
+        stepList = null;
         steps = null;
     }
 
     public void moveStepUp() {
-        final Integer currentStep = steps.getRowData().getIdentifier();
-        final Integer previousStep = steps.getRowData().getPreviousStep();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
+        final Integer previousStep = getSteps().getRowData().getPreviousStep();
         saveTemporary();
         getApprovalProfile().switchStepOrder(previousStep, currentStep);
+        stepList = null;
         steps = null;
     }
 
     public void deleteStep() {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         saveTemporary();
-        getApprovalProfile().deleteStep(currentStep);
+        ApprovalProfile approvalProfile = getApprovalProfile();
+        approvalProfile.deleteStep(currentStep);
+        stepList = null;
         steps = null;
     }
 
     public void addPartition() {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         saveTemporary();
-        getApprovalProfile().addPartition(currentStep);
+        ApprovalProfile approvalProfile = getApprovalProfile();
+        approvalProfile.addPartition(currentStep);
+        stepList = null;
         steps = null;
     }
 
     public void deletePartition(int partitionId) {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         saveTemporary();
-        getApprovalProfile().deletePartition(currentStep, partitionId);
+        ApprovalProfile approvalProfile = getApprovalProfile();
+        approvalProfile.deletePartition(currentStep, partitionId);
+        stepList = null;
         steps = null;
     }
 
     public boolean isPropertyPredefined(int partitionId, String propertyName) {
         ApprovalProfile approvalProfile = getApprovalProfile();
-        return approvalProfile.isPropertyPredefined(steps.getRowData().getIdentifier(), partitionId, propertyName);
+        return approvalProfile.isPropertyPredefined(getSteps().getRowData().getIdentifier(), partitionId, propertyName);
     }
 
     public void selectUpdate() {
@@ -461,6 +478,7 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
             newApprovalProfile.setProfileId(getSelectedApprovalProfileId());
             newApprovalProfile.setProfileName(getSelectedApprovalProfileName());
             currentApprovalProfile = newApprovalProfile;
+            stepList = null;
             steps = null;
         }
     }
@@ -476,27 +494,30 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
     /** @return a list of the current steps in the current Approval Profile object */
     public ListDataModel<ApprovalStepGuiObject> getSteps() {
         if (steps == null) {
-            final ApprovalProfile approvalProfile = getApprovalProfile();
-            if (approvalProfile!=null) {
-                steps = createStepListFromProfile(approvalProfile);
+            if (stepList == null) {
+                final ApprovalProfile approvalProfile = getApprovalProfile();
+                if (approvalProfile!=null) {
+                    stepList = createStepListFromProfile(approvalProfile);
+                }
             }
+            steps = new ListDataModel<>(stepList);
         }
         return steps;
     }
 
-    private ListDataModel<ApprovalStepGuiObject> createStepListFromProfile(final ApprovalProfile approvalProfile) {
-        List<ApprovalStepGuiObject> steps = new ArrayList<>();
+    private List<ApprovalStepGuiObject> createStepListFromProfile(final ApprovalProfile approvalProfile) {
+        List<ApprovalStepGuiObject> stepsList = new ArrayList<>();
         int ordinal = 1;
         //Use the internal ordering for sequences, if one is predefined
         ApprovalStep step = approvalProfile.getFirstStep();
         Map<Integer, List<DynamicUiProperty<? extends Serializable>>> partitionProperties = getPartitionProperties(step);
-        steps.add(new ApprovalStepGuiObject(step, approvalProfile.getApprovalProfileTypeIdentifier(), ordinal, partitionProperties));
+        stepsList.add(new ApprovalStepGuiObject(step, approvalProfile.getApprovalProfileTypeIdentifier(), ordinal, partitionProperties));
         while (step.getNextStep() != null) {
             step = approvalProfile.getStep(step.getNextStep());
             partitionProperties = getPartitionProperties(step);
-            steps.add(new ApprovalStepGuiObject(step, approvalProfile.getApprovalProfileTypeIdentifier(), ++ordinal, partitionProperties));
+            stepsList.add(new ApprovalStepGuiObject(step, approvalProfile.getApprovalProfileTypeIdentifier(), ++ordinal, partitionProperties));
         }
-        return new ListDataModel<>(steps);
+        return stepsList;
     }
 
     /**
@@ -513,22 +534,15 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
                 DynamicUiProperty<? extends Serializable> propertyClone = new DynamicUiProperty<>(property);
                 switch (propertyClone.getPropertyCallback()) {
                 case ROLES:
-                    final List<Role> allAuthorizedRoles = roleSession.getAuthorizedRoles(getAdmin());
+                    final List<RoleDataDto> allAuthorizedRoles = roleSession.getAuthorizedRoles(getAdmin());
                     final List<RoleInformation> roleRepresentations = new ArrayList<>();
-                    for (final Role role : allAuthorizedRoles) {
+                    for (final RoleDataDto role : allAuthorizedRoles) {
                         if (AccessRulesHelper.hasAccessToResource(role.getAccessRules(), AccessRulesConstants.REGULAR_APPROVEENDENTITY)
                                 || AccessRulesHelper.hasAccessToResource(role.getAccessRules(), AccessRulesConstants.REGULAR_APPROVECAACTION)) {
-                            try {
-                                final List<RoleMember> roleMembers = roleMemberSession.getRoleMembersByRoleId(getAdmin(), role.getRoleId());
-                                roleRepresentations.add(RoleInformation.fromRoleMembers(role.getRoleId(), role.getNameSpace(), role.getRoleName(), roleMembers));
-                            } catch (AuthorizationDeniedException e) {
-                                if (log.isDebugEnabled()) {
-                                    log.debug("Not authorized to members of authorized role '"+role.getRoleNameFull()+"' (?):" + e.getMessage());
-                                }
-                            }
+                            roleRepresentations.add(new RoleInformation(role.getId(), role.getNameSpace(), role.getName()));
                         }
                     }
-                    if(!roleRepresentations.contains(propertyClone.getDefaultValue())) {
+                    if (!roleRepresentations.contains(propertyClone.getDefaultValue())) {
                         //Add the default, because it makes no sense why it wouldn't be there. Also, it may be a placeholder for something else.
                         roleRepresentations.add(0, (RoleInformation) propertyClone.getDefaultValue());
                     }
@@ -536,23 +550,16 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
                     updateEncodedValues(propertyClone, property);
                     break;
                 case ROLES_VIEW:
-                    final List<Role> allAuthorizedRolesForViewing = roleSession.getAuthorizedRoles(getAdmin());
+                    final List<RoleDataDto> allAuthorizedRolesForViewing = roleSession.getAuthorizedRoles(getAdmin());
                     final List<RoleInformation> viewingRoleRepresentations = new ArrayList<>();
-                    for (final Role role : allAuthorizedRolesForViewing) {
+                    for (final RoleDataDto role : allAuthorizedRolesForViewing) {
                         if (AccessRulesHelper.hasAccessToResource(role.getAccessRules(), AccessRulesConstants.REGULAR_VIEWAPPROVALS)
                                 || AccessRulesHelper.hasAccessToResource(role.getAccessRules(), AccessRulesConstants.REGULAR_APPROVEENDENTITY)
                                 || AccessRulesHelper.hasAccessToResource(role.getAccessRules(), AccessRulesConstants.REGULAR_APPROVECAACTION)) {
-                            try {
-                                final List<RoleMember> roleMembers = roleMemberSession.getRoleMembersByRoleId(getAdmin(), role.getRoleId());
-                                viewingRoleRepresentations.add(RoleInformation.fromRoleMembers(role.getRoleId(), role.getNameSpace(), role.getRoleName(), roleMembers));
-                            } catch (AuthorizationDeniedException e) {
-                                if (log.isDebugEnabled()) {
-                                    log.debug("Not authorized to members of authorized role '"+role.getRoleNameFull()+"' (?):" + e.getMessage());
-                                }
-                            }
+                            viewingRoleRepresentations.add(new RoleInformation(role.getId(), role.getNameSpace(), role.getName()));
                         }
                     }
-                    if(!viewingRoleRepresentations.contains(propertyClone.getDefaultValue())) {
+                    if (!viewingRoleRepresentations.contains(propertyClone.getDefaultValue())) {
                         viewingRoleRepresentations.add(0, (RoleInformation) propertyClone.getDefaultValue());
                     }
                     propertyClone.setPossibleValues(viewingRoleRepresentations);
@@ -601,7 +608,7 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
 
     public boolean isNotificationEnabled(final int partitionIdentifier) {
         final ApprovalProfile approvalProfile = getApprovalProfile();
-        final ApprovalStep approvalStep = approvalProfile.getStep(steps.getRowData().getIdentifier());
+        final ApprovalStep approvalStep = approvalProfile.getStep(getSteps().getRowData().getIdentifier());
         final ApprovalPartition approvalPartition = approvalStep.getPartition(partitionIdentifier);
         return approvalProfile.isNotificationEnabled(approvalPartition);
     }
@@ -612,7 +619,7 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
     }
 
     public void addNotification(final int partitionIdentifier) {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         saveTemporary();
         final ApprovalProfile approvalProfile = getApprovalProfile();
         final ApprovalStep approvalStep = approvalProfile.getStep(currentStep);
@@ -629,16 +636,18 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
                 "\n" +
                 "Direct link to the request: " + baseUrl + "ra/managerequest.xhtml?id=${approvalRequest.ID}";
         approvalProfile.addNotificationProperties(approvalPartition, "approval-admin-group@example.org supervisor@example.org", "no-reply@"+hostnameFromRequest, defaultSubject, defaultBody);
+        stepList = null;
         steps = null;
     }
 
     public void removeNotification(final int partitionIdentifier) {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         saveTemporary();
         final ApprovalProfile approvalProfile = getApprovalProfile();
         final ApprovalStep approvalStep = approvalProfile.getStep(currentStep);
         final ApprovalPartition approvalPartition = approvalStep.getPartition(partitionIdentifier);
         approvalProfile.removeNotificationProperties(approvalPartition);
+        stepList = null;
         steps = null;
     }
 
@@ -646,13 +655,13 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
 
     public boolean isUserNotificationEnabled(final int partitionIdentifier) {
         final ApprovalProfile approvalProfile = getApprovalProfile();
-        final ApprovalStep approvalStep = approvalProfile.getStep(steps.getRowData().getIdentifier());
+        final ApprovalStep approvalStep = approvalProfile.getStep(getSteps().getRowData().getIdentifier());
         final ApprovalPartition approvalPartition = approvalStep.getPartition(partitionIdentifier);
         return approvalProfile.isUserNotificationEnabled(approvalPartition);
     }
 
     public void addUserNotification(final int partitionIdentifier) {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         saveTemporary();
         final ApprovalProfile approvalProfile = getApprovalProfile();
         final ApprovalStep approvalStep = approvalProfile.getStep(currentStep);
@@ -669,16 +678,18 @@ public class ApprovalProfileMBean extends BaseManagedBean implements Serializabl
                 "\n" +
                 "Direct link to view request status: " + baseUrl + "ra/enrollwithrequestid.xhtml?requestId=${approvalRequest.ID}";
         approvalProfile.addUserNotificationProperties(approvalPartition, "no-reply@"+hostnameFromRequest, defaultSubject, defaultBody);
+        stepList = null;
         steps = null;
     }
 
     public void removeUserNotification(final int partitionIdentifier) {
-        final Integer currentStep = steps.getRowData().getIdentifier();
+        final Integer currentStep = getSteps().getRowData().getIdentifier();
         saveTemporary();
         final ApprovalProfile approvalProfile = getApprovalProfile();
         final ApprovalStep approvalStep = approvalProfile.getStep(currentStep);
         final ApprovalPartition approvalPartition = approvalStep.getPartition(partitionIdentifier);
         approvalProfile.removeUserNotificationProperties(approvalPartition);
+        stepList = null;
         steps = null;
     }
 

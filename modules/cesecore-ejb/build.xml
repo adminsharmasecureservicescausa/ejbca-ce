@@ -10,6 +10,7 @@
 	<property name="cesecore-ejb.src-test.dir" location="${cesecore-ejb.dir}/src-test"/>
 
 	<path id="compile.classpath">
+		<path refid="lib.javassist.classpath"/>
 		<path refid="lib.jee.classpath" />
 		<path refid="lib.jpa.classpath"/>
 		<path refid="lib.cert-cvc.classpath"/>
@@ -18,12 +19,17 @@
 		<path refid="lib.commons-logging.classpath"/>
 		<path refid="lib.commons-lang.classpath"/>
 		<path refid="lib.commons-config.classpath"/>
-		<path refid="lib.commons-collections.classpath"/>
+		<path refid="lib.commons-collections4.classpath"/>
 		<path refid="lib.commons-io.classpath"/>
+		<path refid="lib.guava.classpath"/>
 		<path refid="lib.ldap.classpath"/>
 		<path location="${cesecore-ejb.dir}/../cesecore-common/dist/cesecore-common.jar"/>
 		<path location="${cesecore-ejb.dir}/../cesecore-entity/dist/cesecore-entity.jar"/>
 		<path location="${cesecore-ejb.dir}/../cesecore-ejb-interface/dist/cesecore-ejb-interface.jar"/>
+        <path location="${cesecore-ejb.dir}/../dist/ejbca-entity.jar" />
+        <path location="${cesecore-ejb.dir}/../dist/ejbca-repository.jar" />
+		<path refid="lib.x509-common-util.classpath" />
+		<path refid="lib.cryptotokens.classpath"/>
 	</path>
 
 	<path id="test.classpath">
@@ -39,9 +45,9 @@
 	</path>
 
 	<target name="jar" depends="">
-		<mkdir dir="${cesecore-ejb.build.dir}/classes"/>
+ 		<mkdir dir="${cesecore-ejb.build.dir}/classes"/>
 		<javac srcdir="${cesecore-ejb.dir}/src" destdir="${cesecore-ejb.build.dir}/classes" debug="on" includeantruntime="no" encoding="UTF-8" target="${java.target.version}">
-			<classpath refid="test.classpath"/>
+			<classpath refid="compile.classpath"/>
 		</javac>
 		<mkdir dir="${cesecore-ejb.dir}/dist"/>
 		<jar destfile="${cesecore-ejb.dir}/dist/cesecore-ejb.jar">
@@ -89,6 +95,11 @@
 
 	<target name="runone" depends="compile-tests">
 		<fail message="'test.runone' is not set. Example -Dtest.runone=FooTest . You can also use -Dtest.showoutput=true to send test output to console." unless="test.runone" />
+		<condition property="remoteDebugJvmArgs"
+				   value="-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=8787"
+				   else="-ea">
+			<istrue value="${remoteDebug}"/>
+		</condition>
 		<junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}">
 			<classpath>
 				<path refid="test.classpath"/>
@@ -100,6 +111,7 @@
 				</fileset>
 			</batchtest>
 			<jvmarg line="${tests.jvmargs}"/>
+			<jvmarg value="${remoteDebugJvmArgs}"/>
 		</junit>
 	</target>
 

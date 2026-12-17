@@ -17,22 +17,27 @@ import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
 
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.util.encoders.Hex;
 import org.cesecore.authentication.oauth.OAuthGrantResponseInfo;
 import org.cesecore.authentication.oauth.TokenExpiredException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.authentication.tokens.PublicAccessAuthenticationTokenMetaData;
+import org.cesecore.authentication.tokens.X509CertificateAuthenticationTokenMetaData;
+import org.cesecore.authorization.AuthorizationCache;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.config.OAuthConfiguration;
-import org.cesecore.util.CertTools;
 import org.ejbca.core.ejb.authentication.web.WebAuthenticationProviderSessionLocal;
 import org.ejbca.core.model.era.IdNameHashMap;
 import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.ejbca.util.HttpTools;
+
+import com.keyfactor.util.CertTools;
+
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * Web session authentication helper.
@@ -51,6 +56,7 @@ public class RaAuthenticationHelper implements Serializable {
     private AuthenticationToken authenticationToken = null;
     private String authenticationTokenTlsSessionId = null;
     private String x509AuthenticationTokenFingerprint = null;
+    private int authenticatedAtUpdateNumber = 0;
 
     public RaAuthenticationHelper(final WebAuthenticationProviderSessionLocal webAuthenticationProviderSession, final RaMasterApiProxyBeanLocal raMasterApi) {
         this.webAuthenticationProviderSession = webAuthenticationProviderSession;
@@ -64,7 +70,15 @@ public class RaAuthenticationHelper implements Serializable {
     /** @return the X509CertificateAuthenticationToken if the client has provided a certificate or a PublicAccessAuthenticationToken otherwise. */
     public AuthenticationToken getAuthenticationToken(final HttpServletRequest httpServletRequest, final HttpServletResponse httpServletResponse) {
         final String currentTlsSessionId = getTlsSessionId(httpServletRequest);
-        if (authenticationToken==null || !StringUtils.equals(authenticationTokenTlsSessionId, currentTlsSessionId)) {
+        final int lastUpdateNumber = AuthorizationCache.INSTANCE.getLastUpdateNumber();
+        if (authenticationToken != null && authenticatedAtUpdateNumber != lastUpdateNumber) {
+            if (log.isDebugEnabled()) {
+                log.debug("Roles have been updated. Forcing re-authentication for administrator '" + authenticationToken + "'");
+            }
+            authenticationToken = null;
+            x509AuthenticationTokenFingerprint = null;
+        }
+        if (authenticationToken==null || !Strings.CS.equals(authenticationTokenTlsSessionId, currentTlsSessionId)) {
             if (log.isTraceEnabled()) {
                 log.trace("New TLS session IDs or authenticationToken: currentClientTlsSessionID: "+currentTlsSessionId+", authenticationTokenTlsSessionId: "+authenticationTokenTlsSessionId);
             }
@@ -72,6 +86,7 @@ public class RaAuthenticationHelper implements Serializable {
             authenticationTokenTlsSessionId = currentTlsSessionId;
             final X509Certificate x509Certificate = getClientX509Certificate(httpServletRequest);
             final String oauthBearerToken = getBearerToken(httpServletRequest);
+            final String oauthIdToken = getOauthIdToken(httpServletRequest);
             if (x509Certificate == null && x509AuthenticationTokenFingerprint != null) {
                 log.warn("Suspected session hijacking attempt from " + httpServletRequest.getRemoteAddr() +
                         ". RA client presented no TLS certificate in HTTP session previously authenticated with client certificate.");
@@ -83,7 +98,7 @@ public class RaAuthenticationHelper implements Serializable {
                 if (log.isTraceEnabled()) {
                     log.trace("currentRequestFingerprint: "+fingerprint+", x509AuthenticationTokenFingerprint: "+x509AuthenticationTokenFingerprint);
                 }
-                if (x509AuthenticationTokenFingerprint != null && !StringUtils.equals(fingerprint, x509AuthenticationTokenFingerprint)) {
+                if (x509AuthenticationTokenFingerprint != null && !Strings.CS.equals(fingerprint, x509AuthenticationTokenFingerprint)) {
                     log.warn("Suspected session hijacking attempt from " + httpServletRequest.getRemoteAddr() +
                             ". RA client presented a different TLS certificate in the same HTTP session." +
                             " new certificate had subject '" + CertTools.getSubjectDN(x509Certificate) + "'.");
@@ -94,7 +109,7 @@ public class RaAuthenticationHelper implements Serializable {
                     log.debug("RA client presented client TLS certificate with subject DN '" + CertTools.getSubjectDN(x509Certificate) + "'.");
                 }
                 // No need to perform re-authentication if the client certificate was the same
-                if (authenticationToken == null) {
+                if (authenticationToken == null || !authenticationToken.matchTokenType(X509CertificateAuthenticationTokenMetaData.TOKEN_TYPE)) {
                     authenticationToken = webAuthenticationProviderSession.authenticateUsingClientCertificate(x509Certificate);
                 }
                 if (!isAuthenticationTokenAccepted()) {
@@ -103,22 +118,28 @@ public class RaAuthenticationHelper implements Serializable {
                 }
                 x509AuthenticationTokenFingerprint = authenticationToken == null ? null : fingerprint;
             }
-            if (oauthBearerToken != null && authenticationToken == null) {
+            if (oauthBearerToken != null && (authenticationToken == null ||
+             authenticationToken.matchTokenType(PublicAccessAuthenticationTokenMetaData.TOKEN_TYPE))) {
                 final OAuthConfiguration oauthConfiguration = raMasterApi.getGlobalConfiguration(OAuthConfiguration.class);
                 try {
-                    authenticationToken = webAuthenticationProviderSession.authenticateUsingOAuthBearerToken(oauthConfiguration, oauthBearerToken);
+                    authenticationToken = webAuthenticationProviderSession.authenticateUsingOAuthBearerToken(oauthConfiguration, oauthBearerToken, oauthIdToken);
                 } catch (TokenExpiredException e) {
                     String refreshToken = getRefreshToken(httpServletRequest);
                     if (refreshToken != null) {
                         OAuthGrantResponseInfo token = null;
                         try {
-                            token = webAuthenticationProviderSession.refreshOAuthBearerToken(oauthConfiguration, oauthBearerToken, refreshToken);
+                            String requestUrl = httpServletRequest.getRequestURL().toString();
+                            token = webAuthenticationProviderSession.refreshOAuthBearerToken(oauthConfiguration, oauthBearerToken, oauthIdToken, refreshToken, requestUrl);
                             if (token != null) {
                                 httpServletRequest.getSession(true).setAttribute("ejbca.bearer.token", token.getAccessToken());
+                                if (token.getIdToken() != null) {
+                                    httpServletRequest.getSession(true).setAttribute("ejbca.id.token", token.getIdToken());
+                                }
                                 if (token.getRefreshToken() != null) {
                                     httpServletRequest.getSession(true).setAttribute("ejbca.refresh.token", token.getRefreshToken());
                                 }
-                                authenticationToken = webAuthenticationProviderSession.authenticateUsingOAuthBearerToken(oauthConfiguration, token.getAccessToken());
+                                authenticationToken = webAuthenticationProviderSession.authenticateUsingOAuthBearerToken(oauthConfiguration,
+                                        token.getAccessToken(), token.getIdToken());
                             }
                         } catch (TokenExpiredException tokenExpiredException) {
                             log.info("Authentication failed using OAuth Bearer Token. Token Expired");
@@ -130,13 +151,18 @@ public class RaAuthenticationHelper implements Serializable {
                 }
             }
             if (authenticationToken == null) {
-                // Instead of checking httpServletRequest.isSecure() (connection deemed secure by container), we check if a TLS session is present
-                final boolean confidentialTransport = currentTlsSessionId != null;
-                authenticationToken = webAuthenticationProviderSession.authenticateUsingNothing(httpServletRequest.getRemoteAddr(), confidentialTransport);
+                authenticationToken = webAuthenticationProviderSession.authenticateUsingNothing(httpServletRequest.getRemoteAddr(), httpServletRequest.isSecure());
             }
+            authenticatedAtUpdateNumber = lastUpdateNumber;
         }
         resetUnwantedHttpHeaders(httpServletRequest, httpServletResponse);
         return authenticationToken;
+    }
+
+    /** @return any X509Certificate the client has provided with the request*/
+    public X509Certificate getX509CertificateFromRequest(final HttpServletRequest httpServletRequest) {
+        X509Certificate x509Certificate = getClientX509Certificate(httpServletRequest);
+        return x509Certificate;
     }
 
     /** Checks if an authentication token is accepted by the CA. */
@@ -163,6 +189,15 @@ public class RaAuthenticationHelper implements Serializable {
         return oauthBearerToken;
     }
 
+    private String getOauthIdToken(final HttpServletRequest httpServletRequest) {
+        final String oauthBearerToken = HttpTools.extractBearerAuthorization(httpServletRequest.getHeader(HttpTools.AUTHORIZATION_HEADER));
+        if (oauthBearerToken != null) {
+            // Can't mix an ID Token with an access token from an HTTP header (it would be insecure)
+            return null;
+        }
+        return (String) httpServletRequest.getSession(true).getAttribute("ejbca.id.token");
+    }
+
     /**
      * Gets bearer token from Authorization header or from session
      * @param httpServletRequest
@@ -171,7 +206,7 @@ public class RaAuthenticationHelper implements Serializable {
     private String getRefreshToken(HttpServletRequest httpServletRequest) {
         return  (String) httpServletRequest.getSession(true).getAttribute("ejbca.refresh.token");
     }
-    
+
     /** Invoke once the session is started to prevent security leak via HTTP headers related. */
     private void resetUnwantedHttpHeaders(final HttpServletRequest httpServletRequest, final HttpServletResponse httpServletResponse) {
         // Ensure that we never send the JSESSIONID over an insecure (HTTP) connection
@@ -191,15 +226,15 @@ public class RaAuthenticationHelper implements Serializable {
             httpServletResponse.setHeader(HTTP_HEADER_X_POWERED_BY, "");
         }
     }
-    
+
     private X509Certificate getClientX509Certificate(final HttpServletRequest httpServletRequest) {
-        final X509Certificate[] certificates = (X509Certificate[]) httpServletRequest.getAttribute("javax.servlet.request.X509Certificate");
+        final X509Certificate[] certificates = (X509Certificate[]) httpServletRequest.getAttribute("jakarta.servlet.request.X509Certificate");
         return certificates == null || certificates.length==0 ? null : certificates[0];
     }
-    
+
     private String getTlsSessionId(final HttpServletRequest httpServletRequest) {
         final String sslSessionIdServletsStandard;
-        final Object sslSessionIdServletsStandardObject = httpServletRequest.getAttribute("javax.servlet.request.ssl_session_id");
+        final Object sslSessionIdServletsStandardObject = httpServletRequest.getAttribute("jakarta.servlet.request.ssl_session_id");
         if (sslSessionIdServletsStandardObject != null && sslSessionIdServletsStandardObject instanceof byte[]) {
             // Wildfly 9 stores the TLS sessions as a raw byte array. Convert it to a hex String.
             sslSessionIdServletsStandard = new String(Hex.encode((byte[]) sslSessionIdServletsStandardObject), StandardCharsets.UTF_8);

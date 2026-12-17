@@ -15,20 +15,20 @@ package org.ejbca.core.protocol.ws.objects;
 import java.util.ArrayList;
 import java.util.List;
 
-import javax.xml.bind.annotation.XmlAccessType;
-import javax.xml.bind.annotation.XmlAccessorType;
-import javax.xml.bind.annotation.XmlSchemaType;
-import javax.xml.bind.annotation.XmlType;
+import jakarta.xml.bind.annotation.XmlAccessType;
+import jakarta.xml.bind.annotation.XmlAccessorType;
+import jakarta.xml.bind.annotation.XmlSchemaType;
+import jakarta.xml.bind.annotation.XmlType;
 import javax.xml.datatype.XMLGregorianCalendar;
 
 /**
  * Deprecated class, kept for web service compatibility. It was used for Hard Tokens, which is a removed feature.
  * @deprecated
- * @version $Id$
  */
 @Deprecated
 @XmlAccessorType(XmlAccessType.FIELD)
-@XmlType(name = "hardTokenDataWS", propOrder = {
+@XmlType(name = "hardTokenDataWS", 
+    propOrder = {
     "certificates",
     "copies",
     "copyOfSN",

@@ -13,6 +13,7 @@
 package org.cesecore.certificates.certificate;
 
 import java.io.IOException;
+import java.io.Serializable;
 import java.math.BigInteger;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -24,16 +25,20 @@ import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.util.encoders.Base64;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.KeyTools;
 
 /**
  * An object of this class is identifying one or several certificates or a CRL.
  *
- * @version $Id$
  */
-public class HashID {
-	/** Log4j instance for Base */
+public class HashID implements Serializable {
+    
+	private static final long serialVersionUID = 1L;
+    /** Log4j instance for Base */
 	private static final Logger log = Logger.getLogger(HashID.class);
 	/**
 	 * True if the ID confirms to a RFC4387 ID.
@@ -72,10 +77,12 @@ public class HashID {
 		final HashID id = new HashID(hashFromPrincipalDN(principal));
 		if ( id.isOK ) {
 			if ( log.isDebugEnabled() ) {
-				log.debug("The DN '"+principal.getName()+"' is identified by the Hash string '"+id.b64+"' when accessing the VA.");
+				log.debug("The DN '" + LogRedactionUtils.getSubjectDnLogSafe(principal.getName()) + "' is identified by the Hash string '" +
+						id.b64 + "' when accessing the VA.");
 			}
 		} else {
-			log.error("The DN '"+principal.getName()+"' has a non valid Hash identification string: "+id.b64);
+			log.error("The DN '" + LogRedactionUtils.getSubjectDnLogSafe(principal.getName()) +
+					"' has a non valid Hash identification string: " + id.b64);
 		}
 		return id;
 	}
@@ -109,7 +116,7 @@ public class HashID {
     public static HashID getFromDNString(String sDN) {
 		// Note that the DN string has to be encoded to an ASN1 with the BC lib. BC endcoding is EJBCA standard.
         try {
-            return getFromDN( new X500Principal(new X500Name(CertTools.isDNReversed(sDN) ? CertTools.reverseDN(sDN) : sDN).getEncoded()));
+            return getFromDN( new X500Principal(new X500Name(DnComponents.isDNReversed(sDN) ? DnComponents.reverseDN(sDN) : sDN).getEncoded()));
         } catch (IOException e) {
            throw new IllegalStateException(e);
         }
@@ -129,10 +136,12 @@ public class HashID {
 		final HashID id  = new HashID( KeyTools.createSubjectKeyId(cert.getPublicKey()).getKeyIdentifier() );
 		if ( id.isOK ) {
 			if ( log.isDebugEnabled() ) {
-				log.debug("The certificate with subject DN '"+cert.getSubjectX500Principal().getName()+"' can be fetched with 'search.cgi?sKIDHash="+id.b64+"' from the VA.");
+				log.debug("The certificate with subject DN '" + LogRedactionUtils.getSubjectDnLogSafe(cert.getSubjectX500Principal().getName()) +
+						"' can be fetched with 'search.cgi?sKIDHash=" + id.b64 + "' from the VA.");
 			}
 		} else {
-			log.error("The certificate with subject DN '"+cert.getSubjectX500Principal().getName()+"' gives a sKIDHash with a not valid format: "+id.b64);
+			log.error("The certificate with subject DN '" + LogRedactionUtils.getSubjectDnLogSafe(cert.getSubjectX500Principal().getName()) +
+					"' gives a sKIDHash with a not valid format: " + id.b64);
 		}
 		return id;
 	}

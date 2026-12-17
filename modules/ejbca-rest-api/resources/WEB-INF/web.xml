@@ -13,18 +13,30 @@
  *                                                                       *
  *************************************************************************/
 
- version: $Id$
+
  -->
-<web-app version="3.1" id="ejbca-rest-api"
+<web-app version="6.0" id="ejbca-rest-api"
     metadata-complete="false"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" 
-    xmlns="http://xmlns.jcp.org/xml/ns/javaee"
-    xsi:schemaLocation="http://xmlns.jcp.org/xml/ns/javaee
-                        http://xmlns.jcp.org/xml/ns/javaee/web-app_3_1.xsd">
+    xmlns="https://jakarta.ee/xml/ns/jakartaee"
+    xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee
+        https://jakarta.ee/xml/ns/jakartaee/web-app_6_0.xsd">
 
 	<description><![CDATA[External interface for the EJBCA REST API]]></description>
 	<display-name>ejbca-rest-api</display-name>
 
+    <filter>
+        <filter-name>RequestIdFilter</filter-name>
+        <filter-class>org.ejbca.util.RequestIdFilter</filter-class>
+    </filter>
+    <filter>
+        <filter-name>ApprovalManagementFilter</filter-name>
+        <filter-class>org.ejbca.util.ServiceControlFilter</filter-class>
+        <init-param>
+            <param-name>serviceName</param-name>
+            <param-value>REST Approval Management</param-value>
+        </init-param>
+    </filter>
     <filter>
         <filter-name>CertificateManagementFilter</filter-name>
         <filter-class>org.ejbca.util.ServiceControlFilter</filter-class>
@@ -42,6 +54,14 @@
         </init-param>
     </filter>
     <filter>
+        <filter-name>CoapManagementFilter</filter-name>
+        <filter-class>org.ejbca.util.ServiceControlFilter</filter-class>
+        <init-param>
+            <param-name>serviceName</param-name>
+            <param-value>REST Coap Management</param-value>
+        </init-param>
+    </filter>
+    <filter>
         <filter-name>CryptoTokenManagementFilter</filter-name>
         <filter-class>org.ejbca.util.ServiceControlFilter</filter-class>
         <init-param>  
@@ -55,6 +75,14 @@
         <init-param>  
             <param-name>serviceName</param-name>  
             <param-value>REST End Entity Management</param-value>  
+        </init-param>
+    </filter>
+    <filter>
+        <filter-name>EndEntityManagementFilterV2</filter-name>
+        <filter-class>org.ejbca.util.ServiceControlFilter</filter-class>
+        <init-param>  
+            <param-name>serviceName</param-name>  
+            <param-value>REST End Entity Management V2</param-value>  
         </init-param>
     </filter>
     <filter>
@@ -81,7 +109,32 @@
             <param-value>REST Certificate Management V2</param-value>  
         </init-param>
     </filter>
-    
+    <filter>
+        <filter-name>SshFilter</filter-name>
+        <filter-class>org.ejbca.util.ServiceControlFilter</filter-class>
+        <init-param>  
+            <param-name>serviceName</param-name>  
+            <param-value>REST SSH V1</param-value>
+        </init-param>
+    </filter>
+    <filter>
+        <filter-name>SystemFilter</filter-name>
+        <filter-class>org.ejbca.util.ServiceControlFilter</filter-class>
+        <init-param>  
+            <param-name>serviceName</param-name>  
+            <param-value>REST System V1</param-value>
+        </init-param>
+    </filter>
+
+
+    <filter-mapping>
+        <filter-name>RequestIdFilter</filter-name>
+        <url-pattern>/*</url-pattern>
+    </filter-mapping>
+    <filter-mapping>
+        <filter-name>ApprovalManagementFilter</filter-name>
+        <url-pattern>/v1/approval/*</url-pattern>
+    </filter-mapping>
     <filter-mapping>
         <filter-name>CertificateManagementFilter</filter-name>
         <url-pattern>/v1/certificate/*</url-pattern>
@@ -92,6 +145,10 @@
         <url-pattern>/v1/ca_management/*</url-pattern>
     </filter-mapping>
     <filter-mapping>
+        <filter-name>CoapManagementFilter</filter-name>
+        <url-pattern>/v1/coap/*</url-pattern>
+    </filter-mapping>
+    <filter-mapping>
         <filter-name>CryptoTokenManagementFilter</filter-name>
         <url-pattern>/v1/cryptotoken/*</url-pattern>
     </filter-mapping>
@@ -100,8 +157,20 @@
         <url-pattern>/v1/endentity/*</url-pattern>
     </filter-mapping>
     <filter-mapping>
+        <filter-name>EndEntityManagementFilterV2</filter-name>
+        <url-pattern>/v2/endentity/*</url-pattern>
+    </filter-mapping>
+    <filter-mapping>
         <filter-name>ConfigdumpFilter</filter-name>
         <url-pattern>/v1/configdump/*</url-pattern>
+    </filter-mapping>
+    <filter-mapping>
+        <filter-name>SshFilter</filter-name>
+        <url-pattern>/v1/ssh/*</url-pattern>
+    </filter-mapping>
+        <filter-mapping>
+        <filter-name>SystemFilter</filter-name>
+        <url-pattern>/v1/system/*</url-pattern>
     </filter-mapping>
     <filter-mapping>
         <filter-name>RestLoggingFilter</filter-name>

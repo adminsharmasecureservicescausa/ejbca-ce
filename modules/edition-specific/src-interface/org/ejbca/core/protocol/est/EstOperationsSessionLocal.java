@@ -14,7 +14,7 @@ package org.ejbca.core.protocol.est;
 
 import java.security.cert.X509Certificate;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.cesecore.authentication.AuthenticationFailedException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -24,9 +24,6 @@ import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.ejbca.core.protocol.NoSuchAliasException;
 import org.ejbca.ui.web.protocol.CertificateRenewalException;
 
-/**
- * @version $Id$
- */
 @Local
 public interface EstOperationsSessionLocal extends EstOperationsSession {
 

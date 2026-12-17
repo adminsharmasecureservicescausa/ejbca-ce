@@ -21,14 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-
-import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.util.encoders.Hex;
 import org.cesecore.audit.enums.EventStatus;
@@ -40,6 +33,7 @@ import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.authorization.control.StandardRules;
+import org.cesecore.certificates.ca.CAData;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
@@ -49,10 +43,18 @@ import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.internal.InternalResources;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
 import org.cesecore.util.ValidityDate;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 
 /**
  * These methods call CertificateStoreSession for certificates that are plain CertificateData entities.
@@ -62,7 +64,7 @@ import org.cesecore.util.ValidityDate;
  * entry if there's more than one (taking permanent revocations into account), and for updates it
  * appends new entries instead of updating existing ones. 
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "NoConflictCertificateStoreSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.SUPPORTS)
 public class NoConflictCertificateStoreSessionBean implements NoConflictCertificateStoreSessionRemote, NoConflictCertificateStoreSessionLocal {
 
@@ -100,7 +102,7 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
      */
     @Override
     public boolean canRevokeNonExisting(final String issuerDN) {
-        final int caid = CertTools.stringToBCDNString(StringTools.strip(issuerDN)).hashCode();
+        final int caid = DnComponents.stringToBCDNString(StringTools.strip(issuerDN)).hashCode();
         final CAInfo cainfo = caSession.getCAInfoInternal(caid);
         return canRevokeNonExisting(cainfo, issuerDN);
     }
@@ -111,7 +113,7 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
      * @param issuerDN Subject DN of CA, for safety check against CAId collisions.
      */
     private boolean canRevokeNonExisting(final CAInfo cainfo, final String issuerDN) {
-        String dn = CertTools.stringToBCDNString(StringTools.strip(issuerDN));
+        String dn = DnComponents.stringToBCDNString(StringTools.strip(issuerDN));
         if (cainfo == null || !cainfo.getSubjectDN().equals(dn) || !cainfo.isAcceptRevocationNonExistingEntry()) {
             return false;
         }
@@ -134,7 +136,7 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
         }
 
         // Throw away CA or missing certificate
-        final int caid = CertTools.stringToBCDNString(StringTools.strip(issuerdn)).hashCode();
+        final int caid = DnComponents.stringToBCDNString(StringTools.strip(issuerdn)).hashCode();
         final CAInfo cainfo = caSession.getCAInfoInternal(caid);
         if (!canRevokeNonExisting(cainfo, issuerdn)) {
             if (cainfo == null && log.isDebugEnabled()) {
@@ -159,7 +161,7 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
             log.trace(">getStatus(), dn:" + issuerDN + ", serno=" + serno.toString(16));
         }
         // First, try to look up in CertificateData
-        final String dn = CertTools.stringToBCDNString(issuerDN);
+        final String dn = DnComponents.stringToBCDNString(issuerDN);
         CertificateStatus status = certificateStoreSession.getStatus(issuerDN, serno);
         if (!canRevokeNonExisting(issuerDN) || status != CertificateStatus.NOT_AVAILABLE) {
             log.trace("<getStatus()");
@@ -191,20 +193,27 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
         }
         // If not found, take most recent certificate from NoConflictCertificateData
         final Collection<NoConflictCertificateData> certDatas = noConflictCertificateDataSession.findByFingerprint(fingerprint);
-        return new CertificateDataWrapper(filterMostRecentCertData(certDatas));
+        final NoConflictCertificateData mostRecent = filterMostRecentCertData(certDatas);
+        if (mostRecent == null) {
+            // Not found in either CertificateData or NoConflictCertificateData.
+            return null;
+        }
+        return new CertificateDataWrapper(mostRecent);
     }
     
     @Override
-    public Collection<RevokedCertInfo> listRevokedCertInfo(String issuerdn, int crlPartitionIndex, long lastbasecrldate) {
+    public Collection<RevokedCertInfo> listRevokedCertInfo(String issuerDN, boolean deltaCrl, int crlPartitionIndex, long lastBaseCrlDate, boolean keepExpiredCertsOnCrl, boolean allowInvalidityDate) {
         if (log.isTraceEnabled()) {
-            log.trace(">listRevokedCertInfo('" + issuerdn + "', " + crlPartitionIndex + ", " + lastbasecrldate + ")");
+            log.trace(">listRevokedCertInfo('" + issuerDN + "', " + deltaCrl + ", " + crlPartitionIndex + ", " + lastBaseCrlDate + ", " + keepExpiredCertsOnCrl + ", "
+                    + allowInvalidityDate + ")");
         }
-        final Collection<RevokedCertInfo> revokedInCertData = certificateStoreSession.listRevokedCertInfo(issuerdn, crlPartitionIndex, lastbasecrldate);
-        final Collection<RevokedCertInfo> revokedInNoConflictData = noConflictCertificateDataSession.getRevokedCertInfosWithDuplicates(issuerdn, crlPartitionIndex, lastbasecrldate);
+        final Collection<RevokedCertInfo> revokedInCertData = certificateStoreSession.listRevokedCertInfo(issuerDN, deltaCrl, crlPartitionIndex, lastBaseCrlDate, allowInvalidityDate);
+        final Collection<RevokedCertInfo> revokedInNoConflictData = noConflictCertificateDataSession.getRevokedCertInfosWithDuplicates(issuerDN, deltaCrl, crlPartitionIndex, 
+                lastBaseCrlDate, keepExpiredCertsOnCrl, allowInvalidityDate);
         if (log.isDebugEnabled()) {
             log.debug("listRevokedCertInfo: Got " + revokedInCertData.size() + " entries from CertificateData and " + revokedInNoConflictData.size() + " entries from NoConflictCertificateData");
         }
-        return RevokedCertInfo.mergeByDateAndStatus(revokedInCertData, revokedInNoConflictData, lastbasecrldate);
+        return RevokedCertInfo.mergeByDateAndStatus(revokedInCertData, revokedInNoConflictData, lastBaseCrlDate);
     }
     
     /**
@@ -223,7 +232,6 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
      * Permanent revocations always take precedence over other updates, the first one wins.
      * Otherwise, the most recent update wins.
      * @param certDatas Collection of NoConflictCertificateData to filter.
-     * @param serno Certificate serial number
      * @return NoConflictCertificateData entry, or null if not found. Entity is append-only, so do not modify it.
      */
     private NoConflictCertificateData filterMostRecentCertData(final Collection<NoConflictCertificateData> certDatas) {
@@ -231,29 +239,46 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
             log.trace("<findMostRecentCertData(): no certificates found");
             return null;
         }
+
+        final int caId = certDatas.stream().findFirst().get().getIssuerDN().hashCode();
+        final CAData cadata = caSession.findById(caId);
+        final boolean allowRevocationReasonChange = cadata != null && cadata.getCA().getCAInfo().isAllowChangingRevocationReason();
+
         NoConflictCertificateData mostRecentData = null;
-        for (final NoConflictCertificateData data : certDatas) {
+        for (final NoConflictCertificateData currentData : certDatas) {
             if (mostRecentData == null) {
-                mostRecentData = data;
+                mostRecentData = currentData;
                 continue;
             }
-            long timestampThis = data.getUpdateTime() != null ? data.getUpdateTime() : 0;
-            long timestampRecent = mostRecentData.getUpdateTime() != null ? mostRecentData.getUpdateTime() : 0;
-            if (RevokedCertInfo.isPermanentlyRevoked(data.getRevocationReason())) {
-                // Permanently revoked certificate always takes precedence over non-permanently revoked one.
-                // Older permanent revocations take precedence over newer ones.
-                if (!RevokedCertInfo.isPermanentlyRevoked(mostRecentData.getRevocationReason()) || timestampRecent > timestampThis) {
-                    mostRecentData = data;
+
+            long updateTimeCurrent = currentData.getUpdateTime() != null ? currentData.getUpdateTime() : 0;
+            long updateTimeMostRecent = mostRecentData.getUpdateTime() != null ? mostRecentData.getUpdateTime() : 0;
+
+            if (RevokedCertInfo.isPermanentlyRevoked(currentData.getRevocationReason())) {
+                // Permanently revoked certificate always takes precedence over non-permanently revoked ones.
+                if (!RevokedCertInfo.isPermanentlyRevoked(mostRecentData.getRevocationReason())) {
+                    mostRecentData = currentData;
                     continue;
+                } else {
+                    // If both permanently revoked... older permanent revocation takes precedences over newer ones,
+                    // unless revocation reason change flag is enabled on CA level. (See relevant epic: ECA-10973)
+
+                    if ((allowRevocationReasonChange && updateTimeCurrent > updateTimeMostRecent) ||
+                        (!allowRevocationReasonChange && updateTimeCurrent < updateTimeMostRecent)) {
+                        mostRecentData = currentData;
+                        continue;
+                    }
                 }
             }
+
             // Permanent revocations take precedence over temporary ones
             if (RevokedCertInfo.isPermanentlyRevoked(mostRecentData.getRevocationReason())) {
                 continue;
             }
+
             // Otherwise, most recent status takes precedence
-            if (timestampThis > timestampRecent) {
-                mostRecentData = data;
+            if (updateTimeCurrent > updateTimeMostRecent) {
+                mostRecentData = currentData;
             }
         }
         return mostRecentData;
@@ -262,14 +287,14 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
     // Only invoked for testing.
     @Override
     @TransactionAttribute(TransactionAttributeType.REQUIRED)
-    public boolean setRevokeStatus(final AuthenticationToken admin, final CertificateDataWrapper cdw, final Date revokedDate, final int reason)
+    public boolean setRevokeStatus(final AuthenticationToken admin, final CertificateDataWrapper cdw, final Date revokedDate, final Date invalidityDate, final int reason)
             throws CertificateRevokeException, AuthorizationDeniedException {
         if (cdw.getBaseCertificateData() instanceof NoConflictCertificateData) {
             if (entityManager.contains(cdw.getBaseCertificateData())) {
                 throw new IllegalStateException("Cannot update existing row in NoConflictCertificateData. It is append-only.");
             }
         }
-        return certificateStoreSession.setRevokeStatus(admin, cdw, revokedDate, reason);
+        return certificateStoreSession.setRevokeStatus(admin, cdw, revokedDate, invalidityDate, reason);
     }
     
     @Override
@@ -277,6 +302,11 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
     public boolean setStatus(final AuthenticationToken admin, final String fingerprint, final int status) throws AuthorizationDeniedException {
         if (!certificateStoreSession.setStatus(admin, fingerprint, status)) {
             // Perhaps stored in NoConflictCertificateData
+
+            // Don't create a redundant entry with status ARCHIVED in NoConflictCertificateData table
+            if (status == CertificateConstants.CERT_ARCHIVED){
+                return true;
+            }
             final List<NoConflictCertificateData> certDatas = noConflictCertificateDataSession.findByFingerprint(fingerprint);
             NoConflictCertificateData certData = filterMostRecentCertData(certDatas);
             if (certData != null) {
@@ -292,7 +322,7 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
         }
 
         // Must be authorized to CA in order to change status is certificates issued by the CA
-        String bcdn = CertTools.stringToBCDNString(certificateData.getIssuerDN());
+        String bcdn = DnComponents.stringToBCDNString(certificateData.getIssuerDN());
         int caid = bcdn.hashCode();
         authorizedToCA(admin, caid);
         
@@ -302,7 +332,7 @@ public class NoConflictCertificateStoreSessionBean implements NoConflictCertific
         entityManager.persist(newCertData);
         
         final String serialNo = certificateData.getSerialNumberHex();
-        final String msg = intres.getLocalizedMessage("store.setstatus", certificateData.getUsername(), certificateData.getFingerprint(), status, certificateData.getSubjectDnNeverNull(), certificateData.getIssuerDN(), serialNo);
+        final String msg = intres.getLocalizedMessage("store.setstatus", certificateData.getUsername(), certificateData.getFingerprint(), status, certificateData.getLogSafeSubjectDn(), certificateData.getIssuerDN(), serialNo);
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", msg);
         logSession.log(EventTypes.CERT_CHANGEDSTATUS, EventStatus.SUCCESS, ModuleTypes.CERTIFICATE, ServiceTypes.CORE, admin.toString(), String.valueOf(caid), serialNo, certificateData.getUsername(), details);

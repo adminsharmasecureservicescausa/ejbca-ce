@@ -24,10 +24,11 @@ import org.cesecore.certificates.ca.X509CAInfo;
 import org.cesecore.certificates.ca.catoken.CAToken;
 import org.cesecore.certificates.ca.catoken.CATokenConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
 
 /**
  * A helper class to create a test CAInfo object using builder pattern.
@@ -95,6 +96,8 @@ public class CaInfoBuilder {
     private String name = TEST_CA_NAME;
     private Date expirationDate;
 
+    private int status;
+
     /**
      * Returns a builder instance for this class.
      *
@@ -143,6 +146,18 @@ public class CaInfoBuilder {
     }
 
     /**
+     * Sets the status of this CAInfo.
+     *
+     * @param status status.
+     *
+     * @return instance of this builder.
+     */
+    public CaInfoBuilder status(final int status) {
+        this.status = status;
+        return this;
+    }
+
+    /**
      * Generates a dummy CAToken instance.
      *
      * @return dummy CAToken instance.
@@ -176,6 +191,7 @@ public class CaInfoBuilder {
                 CAInfo.SELFSIGNED,
                 Collections.singletonList(testCaCertificate),
                 getTestCAToken());
+        x509CaInfo.setStatus(status);
         x509CaInfo.setDescription("JUnit RSA CA");
         x509CaInfo.setCAId(id);
         x509CaInfo.setExpireTime(expirationDate);

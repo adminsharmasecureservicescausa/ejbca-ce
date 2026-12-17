@@ -44,13 +44,16 @@ import org.cesecore.certificates.certificateprofile.CertificateProfileSessionRem
 import org.cesecore.certificates.crl.CrlStoreSessionRemote;
 import org.cesecore.keys.token.CryptoTokenInfo;
 import org.cesecore.keys.token.CryptoTokenManagementSessionRemote;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.core.ejb.authorization.AuthorizationSystemSessionRemote;
+import org.ejbca.core.ejb.crl.CrlCreationParams;
 import org.ejbca.core.ejb.crl.PublishingCrlSessionRemote;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
 import org.ejbca.ui.cli.infrastructure.command.EjbcaCliUserCommandBase;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Base for CA commands, contains common functions for CA operations
@@ -82,7 +85,7 @@ public abstract class BaseCaAdminCommand extends EjbcaCliUserCommandBase {
      */
     protected Collection<Certificate> getCertChain(AuthenticationToken authenticationToken, String caname) {
         log.trace(">getCertChain()");
-        Collection<Certificate> returnval = new ArrayList<Certificate>();
+        Collection<Certificate> returnval = new ArrayList<>();
         try {
             CAInfo cainfo = EjbRemoteHelper.INSTANCE.getRemoteSession(CaSessionRemote.class).getCAInfo(authenticationToken, caname);
             if (cainfo != null) {
@@ -99,7 +102,7 @@ public abstract class BaseCaAdminCommand extends EjbcaCliUserCommandBase {
             InvalidKeyException, SignatureException, OperatorCreationException, PKCSException {
         log.trace(">makeCertRequest: dn='" + dn + "', reqfile='" + reqfile + "'.");
 
-        PKCS10CertificationRequest req = CertTools.genPKCS10CertificationRequest("SHA1WithRSA", CertTools.stringToBcX500Name(dn),
+        PKCS10CertificationRequest req = CertTools.genPKCS10CertificationRequest("SHA1WithRSA", DnComponents.stringToBcX500Name(dn),
                 rsaKeys.getPublic(), new DERSet(), rsaKeys.getPrivate(), null);
 
         /*
@@ -125,11 +128,11 @@ public abstract class BaseCaAdminCommand extends EjbcaCliUserCommandBase {
             return;
         }
 
-        FileOutputStream os1 = new FileOutputStream(reqfile);
-        os1.write("-----BEGIN CERTIFICATE REQUEST-----\n".getBytes());
-        os1.write(Base64.encode(bOut.toByteArray()));
-        os1.write("\n-----END CERTIFICATE REQUEST-----\n".getBytes());
-        os1.close();
+        try (FileOutputStream os1 = new FileOutputStream(reqfile)) {
+            os1.write("-----BEGIN CERTIFICATE REQUEST-----\n".getBytes());
+            os1.write(Base64.encode(bOut.toByteArray()));
+            os1.write("\n-----END CERTIFICATE REQUEST-----\n".getBytes());
+        }
         log.info("CertificationRequest '" + reqfile + "' generated successfully.");
         log.trace("<makeCertRequest: dn='" + dn + "', reqfile='" + reqfile + "'.");
     }
@@ -142,7 +145,7 @@ public abstract class BaseCaAdminCommand extends EjbcaCliUserCommandBase {
                         issuerdn.hashCode());
                 if (!deltaCRL) {
                     EjbRemoteHelper.INSTANCE.getRemoteSession(PublishingCrlSessionRemote.class).forceCRL(getAuthenticationToken(), cainfo.getCAId(),
-                            CertificateConstants.NO_CRL_PARTITION, validFrom);
+                            CertificateConstants.NO_CRL_PARTITION, new CrlCreationParams(validFrom));
                     int number = EjbRemoteHelper.INSTANCE.getRemoteSession(CrlStoreSessionRemote.class).getLastCRLNumber(issuerdn, CertificateConstants.NO_CRL_PARTITION, false);
                     log.info("CRL with number " + number + " generated.");
                 } else {
@@ -179,11 +182,7 @@ public abstract class BaseCaAdminCommand extends EjbcaCliUserCommandBase {
 
     protected void initAuthorizationModule(AuthenticationToken authenticationToken, int caid, String superAdminCN)
             throws AuthorizationDeniedException {
-        if (superAdminCN == null) {
-            log.info("Not initializing authorization module.");
-        } else {
-            log.info("Initalizing authorization module with caid=" + caid + " and superadmin CN '" + superAdminCN + "'.");
-        }
+        log.info("Initalizing authorization module with caid=" + caid + " and superadmin CN '" + superAdminCN + "'.");
         EjbRemoteHelper.INSTANCE.getRemoteSession(AuthorizationSystemSessionRemote.class).initializeAuthorizationModuleWithSuperAdmin(authenticationToken, caid,
                 superAdminCN);
     }

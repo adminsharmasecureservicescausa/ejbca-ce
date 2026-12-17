@@ -17,27 +17,25 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
 
-import javax.persistence.Entity;
-import javax.persistence.EntityManager;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Query;
-import javax.persistence.Table;
-import javax.persistence.Transient;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Query;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 import org.apache.log4j.Logger;
 import org.cesecore.dbprotection.DatabaseProtectionException;
 import org.cesecore.dbprotection.ProtectedData;
 import org.cesecore.dbprotection.ProtectionStringBuilder;
 import org.cesecore.internal.UpgradeableDataHashMap;
-import org.cesecore.legacy.Eca7277CertificateProfileData;
 import org.cesecore.util.QueryResultWrapper;
 
 /**
  * Representation of a certificate profile (template).
  *
- * @version $Id$
  */
 @Entity
 @Table(name = "CertificateProfileData")
@@ -187,7 +185,7 @@ public class CertificateProfileData extends ProtectedData implements Serializabl
     }
 
     /**
-     * @throws javax.persistence.NonUniqueResultException
+     * @throws jakarta.persistence.NonUniqueResultException
      *             if more than one entity with the name exists
      * @return the found entity instance or null if the entity does not exist
      */
@@ -241,33 +239,6 @@ public class CertificateProfileData extends ProtectedData implements Serializabl
     @Override
     protected void verifyData() throws DatabaseProtectionException {
         super.verifyData();
-    }
-
-    /**
-     * Due to an issue with db protection between EJBCA 6.12 and 6.14.1 we need special handling to verify protection
-     * created between those versions. If the initial data verification failed, we should to "patch" the protect string
-     * and verify again. If this fails we behave as usual, i.e. throw the original exception if erroronverify is set,
-     * or if not set just log a warning.
-     *
-     * This code can be removed once we are sure that all installations have performed post-upgrade on EJBCA version
-     * 7.x or later.
-     *
-     * @param possibleTamper an exception raised due to a possible database tamper
-     * @throws DatabaseProtectionException possibleTamper is thrown if the exception was not caused by ECA-7277, i.e
-     * the signature did not verify over the "patched" protect string either.
-     */
-    @Transient
-    @Override
-    @Deprecated
-    protected void onDataVerificationError(final DatabaseProtectionException possibleTamper) throws DatabaseProtectionException {
-        try {
-            // Try to verify again with a mocked CertificateProfileData object returning a "patched"
-            // protect string
-            impl.verifyData(new Eca7277CertificateProfileData(this));
-        } catch (final DatabaseProtectionException e) {
-            // Ignore the new exception and fall back to the default behaviour
-            super.onDataVerificationError(possibleTamper);
-        }
     }
 
     @Override

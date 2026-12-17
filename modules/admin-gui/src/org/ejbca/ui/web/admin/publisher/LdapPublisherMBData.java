@@ -18,16 +18,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.faces.event.AjaxBehaviorEvent;
-import javax.faces.model.SelectItem;
+import jakarta.faces.event.AjaxBehaviorEvent;
+import jakarta.faces.model.SelectItem;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.cesecore.certificates.util.DNFieldExtractor;
-import org.cesecore.certificates.util.DnComponents;
 import org.ejbca.core.model.ca.publisher.LdapPublisher;
 import org.ejbca.core.model.ca.publisher.LdapPublisher.ConnectionSecurity;
 import org.ejbca.ui.web.ParameterException;
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
+
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Class keeping the logic and data for ldap publisher used by EditPublisher managed bean.
@@ -374,7 +376,7 @@ public final class LdapPublisherMBData implements Serializable {
         for (final int fieldId : publisher.getUseFieldInLdapDN()) {
             if (sb.length() != 0) sb.append(',');
             final String component = DNFieldExtractor.getFieldComponent(fieldId, DNFieldExtractor.TYPE_SUBJECTDN);
-            sb.append(StringUtils.removeEnd(component, "="));
+            sb.append(Strings.CS.removeEnd(component, "="));
         }
         return sb.toString();
     }

@@ -1,10 +1,10 @@
 <?xml version='1.0' encoding='UTF-8' ?>
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml"
-    xmlns:f="http://xmlns.jcp.org/jsf/core"
-    xmlns:h="http://xmlns.jcp.org/jsf/html"
-    xmlns:ui="http://xmlns.jcp.org/jsf/facelets"
-    xmlns:fn="http://xmlns.jcp.org/jsp/jstl/functions">
+    xmlns:f="jakarta.faces.core"
+    xmlns:h="jakarta.faces.html"
+    xmlns:ui="jakarta.faces.facelets"
+    xmlns:fn="jakarta.tags.functions">
 <ui:debug />
 <ui:remove>
 	<!--
@@ -20,13 +20,8 @@
      *  See terms of license at gnu.org.                                     *
      *                                                                       *
      *************************************************************************/
-
-     version: $Id$
      -->
 </ui:remove>
-<f:metadata>
-	<f:param name="skipLoginRedirect" value="true"/>
-</f:metadata>
 <ui:composition template="/WEB-INF/include/template.xhtml">
 	<ui:define name="content">
 		<h:panelGroup layout="block" class="header" id="title">
@@ -35,8 +30,8 @@
 			</h1>
 		</h:panelGroup>
 
-		<h:form id="preferencesForm" styleClass="pure-form pure-form-aligned">
-			<h:panelGroup layout="block" id="preferenceContentBody"
+		<h:form id="preferencesForm" styleClass="pure-form pure-form-aligned" rendered="#{!raAuthenticationBean.publicUser}">
+		<h:panelGroup layout="block" id="preferenceContentBody"
 				styleClass="content-body">
 
 				<h:panelGroup layout="block" styleClass="internal-frame">

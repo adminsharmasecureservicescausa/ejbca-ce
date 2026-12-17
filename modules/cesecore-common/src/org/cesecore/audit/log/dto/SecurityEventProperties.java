@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
-import org.apache.commons.collections.MapUtils;
+import org.apache.commons.collections4.MapUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.enums.EventType;
@@ -238,6 +238,12 @@ public class SecurityEventProperties {
             this.error = error;
             return this;
         }
+        
+        public SecurityEventPropertiesBuilder withError(String error, int endEntityProfileId) {
+            // TODO: ECA-11677
+            this.error = error;
+            return this;
+        }
 
         public SecurityEventPropertiesBuilder withMsg(final String msg) {
             this.msg = msg;
@@ -272,5 +278,6 @@ public class SecurityEventProperties {
         public SecurityEventProperties build() {
             return new SecurityEventProperties(certSignKey, crlSignKey, error, msg, oldproperties, oldsequence, properties, sequence, customMap);
         }
+
     }
 }

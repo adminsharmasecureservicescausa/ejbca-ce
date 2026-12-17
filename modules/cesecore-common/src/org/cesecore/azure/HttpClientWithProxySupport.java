@@ -1,10 +1,13 @@
 /*************************************************************************
  *                                                                       *
- *  EJBCA - Proprietary Modules: Enterprise Certificate Authority        *
+ *  EJBCA Community: The OpenSource Certificate Authority                *
  *                                                                       *
- *  Copyright (c), PrimeKey Solutions AB. All rights reserved.           *
- *  The use of the Proprietary Modules are subject to specific           * 
- *  commercial license terms.                                            *
+ *  This software is free software; you can redistribute it and/or       *
+ *  modify it under the terms of the GNU Lesser General Public           *
+ *  License as published by the Free Software Foundation; either         *
+ *  version 2.1 of the License, or any later version.                    *
+ *                                                                       *
+ *  See terms of license at gnu.org.                                     *
  *                                                                       *
  *************************************************************************/
 package org.cesecore.azure;
@@ -39,10 +42,10 @@ public class HttpClientWithProxySupport {
         // and customers can set this on java startup.
     }
 
-    final private String proxyUser;
-    final private String proxyPassword;
-    final private String proxyHost;
-    final private int proxyPort;
+    private final String proxyUser;
+    private final String proxyPassword;
+    private final String proxyHost;
+    private final int proxyPort;
 
     /**
      * This is only public for tests.  Use one of the static constructor methods.

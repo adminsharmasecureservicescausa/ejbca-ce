@@ -22,16 +22,35 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.apache.commons.configuration.CompositeConfiguration;
-import org.apache.commons.configuration.Configuration;
-import org.apache.commons.configuration.ConfigurationException;
-import org.apache.commons.configuration.PropertiesConfiguration;
-import org.apache.commons.configuration.SystemConfiguration;
-import org.apache.commons.configuration.reloading.FileChangedReloadingStrategy;
+import jakarta.enterprise.concurrent.ManagedScheduledExecutorService;
+
+import org.apache.commons.configuration2.CompositeConfiguration;
+import org.apache.commons.configuration2.Configuration;
+import org.apache.commons.configuration2.PropertiesConfiguration;
+import org.apache.commons.configuration2.SystemConfiguration;
+import org.apache.commons.configuration2.builder.ConfigurationBuilderEvent;
+import org.apache.commons.configuration2.builder.ConfigurationBuilderResultCreatedEvent;
+import org.apache.commons.configuration2.builder.FileBasedConfigurationBuilder;
+import org.apache.commons.configuration2.builder.ReloadingFileBasedConfigurationBuilder;
+import org.apache.commons.configuration2.builder.fluent.Parameters;
+import org.apache.commons.configuration2.convert.LegacyListDelimiterHandler;
+import org.apache.commons.configuration2.event.EventListener;
+import org.apache.commons.configuration2.ex.ConfigurationException;
+import org.apache.commons.configuration2.reloading.ReloadingController;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.concurrent.BasicThreadFactory;
 import org.apache.log4j.Logger;
+
+import com.keyfactor.util.crypto.provider.CryptoProviderConfigurationCache;
+import com.keyfactor.util.string.StringConfigurationCache;
 
 /**
  * This is a singleton. Used to configure common-configuration with our sources.
@@ -41,8 +60,6 @@ import org.apache.log4j.Logger;
  * ConfigurationHolder.getExpandedString("my.conf.property.key", "default value"); to be able to parse values containing ${property}
  *
  * See in-line comments below for the sources added to the configuration.
- *
- * @version $Id$
  */
 public final class ConfigurationHolder {
 
@@ -55,7 +72,7 @@ public final class ConfigurationHolder {
 
     /** cesecore.properties must be first in this file, because CONFIGALLOWEXTERNAL is defined in there.
      * NOTE: diff between EJBCA and CESeCore*/
-    private static final String[] CONFIG_FILES = { "cesecore.properties", "extendedkeyusage.properties",
+    private static final String[] CONFIG_FILES = { "cesecore.properties",
             "cache.properties", "database.properties", "databaseprotection.properties", "backup.properties", "va.properties", "ocsp.properties"};
 
     /** Configuration property that enables dynamic reading of properties from the file system. This is not allowed by default for security reasons. */
@@ -73,7 +90,7 @@ public final class ConfigurationHolder {
             defaultValues = new CompositeConfiguration();
             final URL defaultConfigUrl = ConfigurationHolder.class.getResource(DEFAULT_CONFIG_FILE);
             try {
-                defaultValues.addConfiguration(new PropertiesConfiguration(defaultConfigUrl));
+                defaultValues.addConfiguration(loadProperties(defaultConfigUrl));
             } catch (ConfigurationException e) {
                 log.error("Error encountered when loading default properties. Could not load configuration from " + defaultConfigUrl, e);
             }
@@ -83,12 +100,12 @@ public final class ConfigurationHolder {
             try {
                 final URL url = ConfigurationHolder.class.getResource("/conf/"+CONFIG_FILES[0]);
                 if (url != null) {
-                    final PropertiesConfiguration pc = new PropertiesConfiguration(url);
+                    final PropertiesConfiguration pc = loadProperties(url);
                     allowexternal = "true".equalsIgnoreCase(pc.getString(CONFIGALLOWEXTERNAL, "false"));
                     log.info("Allow external re-configuration: " + allowexternal);
                 }
             } catch (ConfigurationException e) {
-                log.error("Error intializing configuration: ", e);
+                log.error("Error initializing configuration: ", e);
             }
             config = new CompositeConfiguration();
 
@@ -98,32 +115,12 @@ public final class ConfigurationHolder {
                 config.addConfiguration(new SystemConfiguration());
                 log.info("Added system properties to configuration source (java -Dfoo.prop=bar).");
 
-                // Override with file in "application server home directory"/conf, this is prio 2
-                for (int i = 0; i < CONFIG_FILES.length; i++) {
-                    File f = null;
-                    try {
-                        f = new File("conf" + File.separator + CONFIG_FILES[i]);
-                        final PropertiesConfiguration pc = new PropertiesConfiguration(f);
-                        pc.setReloadingStrategy(new FileChangedReloadingStrategy());
-                        config.addConfiguration(pc);
-                        log.info("Added file to configuration source: " + f.getAbsolutePath());
-                    } catch (ConfigurationException e) {
-                        log.error("Failed to load configuration from file " + f.getAbsolutePath());
-                    }
-                }
+                // Override with file in "application server home directory"/bin/conf, this is prio 2
+                loadReloadingPropertiesFromExternalDirectory("conf" + File.separator);
+                
                 // Override with file in "/etc/cesecore/conf/, this is prio 3
-                for (int i = 0; i < CONFIG_FILES.length; i++) {
-                    File f = null;
-                    try {
-                        f = new File("/etc/cesecore/conf/" + CONFIG_FILES[i]);
-                        final PropertiesConfiguration pc = new PropertiesConfiguration(f);
-                        pc.setReloadingStrategy(new FileChangedReloadingStrategy());
-                        config.addConfiguration(pc);
-                        log.info("Added file to configuration source: " + f.getAbsolutePath());
-                    } catch (ConfigurationException e) {
-                        log.error("Failed to load configuration from file " + f.getAbsolutePath());
-                    }
-                }
+                loadReloadingPropertiesFromExternalDirectory("/etc/cesecore/conf/");
+
             } // if (allowexternal)
 
             // Default values build into jar file, this is last prio used if no of the other sources override this
@@ -134,8 +131,7 @@ public final class ConfigurationHolder {
             try {
                 final URL url = ConfigurationHolder.class.getResource("/internal.properties");
                 if (url != null) {
-                    final PropertiesConfiguration pc = new PropertiesConfiguration(url);
-                    config.addConfiguration(pc);
+                    config.addConfiguration(loadProperties(url));
                     log.debug("Added url to configuration source: " + url);
                 }
             } catch (ConfigurationException e) {
@@ -143,6 +139,30 @@ public final class ConfigurationHolder {
             }
         }
         return config;
+    }
+    
+    private static void loadReloadingPropertiesFromExternalDirectory(final String directory) {
+        boolean foundAny = false;
+        for (int i = 0; i < CONFIG_FILES.length; i++) {
+            File file = null;
+            try {
+                file = new File(directory + CONFIG_FILES[i]);
+                if (file.exists()) {
+                    if (!file.canRead()) {
+                        log.warn("External configuration file '" + file.getAbsolutePath() + "' is present but cannot be read.");
+                        continue;
+                    }
+                    config.addConfiguration(loadReloadingProperties(file));
+                    log.info("Added file to configuration source: " + file.getAbsolutePath());
+                    foundAny = true;
+                }
+            } catch (ConfigurationException e) {
+                log.error("Failed to load configuration from file " + file.getAbsolutePath() + ": " + e.getMessage());
+            }
+        }
+        if (!foundAny) {
+            log.info("External configuration override is allowed, but no configuration sources were detected in '" + new File(directory).getAbsolutePath()  + "'.");
+        }
     }
     
     private static synchronized void addConfiguration(final PropertiesConfiguration pc) {
@@ -171,9 +191,7 @@ public final class ConfigurationHolder {
         File f = null;
         try {
             f = new File(filename);
-            final PropertiesConfiguration pc = new PropertiesConfiguration(f);
-            pc.setReloadingStrategy(new FileChangedReloadingStrategy());
-            addConfiguration(pc);
+            addConfiguration(loadReloadingProperties(f));
             log.info("Added file to configuration source: " + f.getAbsolutePath());
         } catch (ConfigurationException e) {
             log.error("Failed to load configuration from file " + f.getAbsolutePath());
@@ -192,8 +210,7 @@ public final class ConfigurationHolder {
         try {
             final URL url = ConfigurationHolder.class.getResource(resourcename);
             if (url != null) {
-                final PropertiesConfiguration pc = new PropertiesConfiguration(url);
-                addConfiguration(pc);
+                config.addConfiguration(loadProperties(url));
                 if (log.isDebugEnabled()) {
                     log.debug("Added url to configuration source: " + url);
                 }
@@ -408,4 +425,266 @@ public final class ConfigurationHolder {
         config.setProperty(key, value);
         return true;
     }
+    
+    /**
+     * Loads properties by URL.
+     * 
+     * @param url the URL to the properties file (usually from within the EAB file).
+     * @return the properties configuration for the given file or an empty properties configuration.
+     * 
+     * @throws ConfigurationException if the configuration exists and could not be loaded.
+     */
+    public static final PropertiesConfiguration loadProperties(final URL url) throws ConfigurationException {
+        final FileBasedConfigurationBuilder<PropertiesConfiguration> builder =
+                new FileBasedConfigurationBuilder<PropertiesConfiguration>(PropertiesConfiguration.class)
+                .configure(new Parameters().properties().setURL(url)
+                    .setThrowExceptionOnMissing(false)
+                    .setListDelimiterHandler(new LegacyListDelimiterHandler(','))
+                    .setIncludesAllowed(false));
+        final PropertiesConfiguration config = builder.getConfiguration();
+        return config;
+    }
+    
+    /**
+     * Loads reloading properties by file.
+     * 
+     * @param file the properties file (external file, effective if allow.external-dynamic.configuration=true).
+     * @return the properties configuration for the given file or an empty properties configuration.
+     * 
+     * @throws ConfigurationException if the configuration exists and could not be loaded.
+     */
+    public static final PropertiesConfiguration loadReloadingProperties(final File file) throws ConfigurationException {
+        final ReloadingFileBasedConfigurationBuilder<PropertiesConfiguration> builder = 
+                new ReloadingFileBasedConfigurationBuilder<PropertiesConfiguration>(PropertiesConfiguration.class)
+                .configure(new Parameters().fileBased().setThrowExceptionOnMissing(false)
+                        .setFile(file)
+                        .setListDelimiterHandler(new LegacyListDelimiterHandler(',')));
+        
+        builder.addEventListener(ConfigurationBuilderResultCreatedEvent.RESULT_CREATED,
+            new EventListener<ConfigurationBuilderEvent>() {
+                @SuppressWarnings("unchecked")
+                @Override
+                public void onEvent(ConfigurationBuilderEvent event) {
+                    log.info("Loaded external configuration file: " + ((ReloadingFileBasedConfigurationBuilder<PropertiesConfiguration>) event.getSource()).getFileHandler().getFile().getAbsolutePath());
+                    final ReloadingFileBasedConfigurationBuilder<PropertiesConfiguration> builder = ((ReloadingFileBasedConfigurationBuilder<PropertiesConfiguration>) event.getSource());                         
+                    final String file = builder.getFileHandler().getFile().getAbsolutePath();
+                    try {
+                        final PropertiesConfiguration properties = builder.getConfiguration();
+                        logReloadedConfiguration(properties);
+                        updateCaches(properties);
+                    } catch (ConfigurationException e) {
+                        log.error("Failed to reload external configuration file: '" + file + "'");
+                    }
+                }
+            }
+        );
+        
+        final InternalPeriodicReloadingTrigger trigger = new InternalPeriodicReloadingTrigger(builder, null, 5, TimeUnit.SECONDS);
+        trigger.start();
+        
+        final PropertiesConfiguration config = builder.getConfiguration();
+        return config;
+    }
+    
+    private static void logReloadedConfiguration(final PropertiesConfiguration properties) {
+        if (log.isDebugEnabled()) {
+            final Iterator<String> it = properties.getKeys();
+            while(it.hasNext()) {
+                final String key = it.next();
+                log.debug("Reloaded property '" + key + "' = '" + properties.getString(key) + "'");
+            }
+        }
+    }
+    
+    /**
+     * The method updates cached content which is cached once in the StartupSingletonBean, 
+     * if this content has changed. Those are atm.:
+     * 
+     * StringConfigurationCache:
+     * - password.encryption.key
+     * - password.encryption.count
+     * 
+     * CryptoProviderConfigurationCache:
+     * - pkcs11.disableHashingSignMechanisms
+     * - cryptotoken.keystorecache
+     * 
+     * @param properties the reloaded properties.
+     */
+    private static void updateCaches(final PropertiesConfiguration properties) {
+        final Iterator<String> it = properties.getKeys();
+        final List<String> updated = new ArrayList<>();
+        while(it.hasNext()) {
+            final String key = it.next();
+            final String value = properties.getString(key);
+            if ("password.encryption.key".equals(key) && value != null && !value.toCharArray().equals(StringConfigurationCache.INSTANCE.getEncryptionKey())) {
+                StringConfigurationCache.INSTANCE.setEncryptionKey(value.toCharArray());
+                updated.add(key);
+            } else if ("password.encryption.count".equals(key) && !Integer.toString(StringConfigurationCache.INSTANCE.getPasswordEncryptionCount()).equals(value)) {
+                if (StringUtils.isNumeric(value) && Integer.parseInt(value) > 0) {
+                    final int count = Integer.parseInt(value);
+                    StringConfigurationCache.INSTANCE.setPasswordEncryptionCount(count);
+                    updated.add(key);
+                } else {
+                    log.warn("Failed to updated property password.encryption.count: Value is no positive integer: '" + value + "'.");
+                }
+            } else if ("pkcs11.disableHashingSignMechanisms".equals(key) && !Boolean.valueOf(value).equals(CryptoProviderConfigurationCache.INSTANCE.isP11disableHashingSignMechanisms())) {
+                CryptoProviderConfigurationCache.INSTANCE.setP11disableHashingSignMechanisms(Boolean.parseBoolean(value));
+                updated.add(key);
+            } else if ("cryptotoken.keystorecache".equals(key) && !Boolean.valueOf(value).equals(CryptoProviderConfigurationCache.INSTANCE.isKeystoreCacheEnabled())) {
+                CryptoProviderConfigurationCache.INSTANCE.setKeystoreCacheEnabled(Boolean.parseBoolean(value));
+                updated.add(key);
+            } 
+        }
+        
+        if (log.isTraceEnabled() && updated.size() > 0) {
+            log.trace("Updated cache keys: " + updated);
+        }
+    }
+    
+    private static class InternalPeriodicReloadingTrigger {
+        /** The executor service used by this trigger. */
+        private final ScheduledExecutorService executorService;
+
+        /** The associated reloading controller. */
+        private final ReloadingController controller;
+
+        /** The parameter to be passed to the controller. */
+        private final Object controllerParam;
+
+        /** The period. */
+        private final long period;
+
+        /** The time unit. */
+        private final TimeUnit timeUnit;
+
+        /** Stores the future object for the current trigger task. */
+        private ScheduledFuture<?> triggerTask;
+        
+        /** Reference to the builder. */
+        private ReloadingFileBasedConfigurationBuilder<PropertiesConfiguration> builder;
+
+        /**
+         * Creates a new instance of {@code PeriodicReloadingTrigger} and sets all
+         * parameters.
+         *
+         * @param builder the builder
+         * @param ctrlParam the optional parameter to be passed to the controller
+         *        when doing reloading checks
+         * @param triggerPeriod the period in which the controller is triggered
+         * @param unit the time unit for the period
+         * @param exec the executor service to use (can be <b>null</b>, then a
+         *        default executor service is created
+         * @throws IllegalArgumentException if a required argument is missing
+         */
+        public InternalPeriodicReloadingTrigger(final ReloadingFileBasedConfigurationBuilder<PropertiesConfiguration> builder, final Object ctrlParam,
+                final long triggerPeriod, final TimeUnit unit, final ManagedScheduledExecutorService exec) {
+            if (builder.getReloadingController() == null) {
+                throw new IllegalArgumentException(
+                        "ReloadingController must not be null!");
+            }
+            this.builder = builder;
+            controller = builder.getReloadingController();
+            controllerParam = ctrlParam;
+            period = triggerPeriod;
+            timeUnit = unit;
+            executorService = exec != null ? exec : createDefaultExecutorService();
+        }
+
+        /**
+         * Creates a new instance of {@code PeriodicReloadingTrigger} with a default
+         * executor service.
+         *
+         * @param builder the builder
+         * @param ctrlParam the optional parameter to be passed to the controller
+         *        when doing reloading checks
+         * @param triggerPeriod the period in which the controller is triggered
+         * @param unit the time unit for the period
+         */
+        public InternalPeriodicReloadingTrigger(ReloadingFileBasedConfigurationBuilder<PropertiesConfiguration> builder, final Object ctrlParam,
+                final long triggerPeriod, final TimeUnit unit) {
+            this(builder, ctrlParam, triggerPeriod, unit, null);
+        }
+
+        /**
+         * Starts this trigger. The associated {@code ReloadingController} will be
+         * triggered according to the specified period. The first triggering happens
+         * after a period. If this trigger is already started, this invocation has
+         * no effect.
+         */
+
+        public synchronized void start() {
+            if (!isRunning()) {
+                triggerTask =
+                        getExecutorService().scheduleAtFixedRate(
+                                createTriggerTaskCommand(), period, period,
+                                timeUnit);
+            }
+        }
+        
+        /**
+         * Returns a flag whether this trigger is currently active.
+         *
+         * @return a flag whether this trigger is running
+         */
+        public synchronized boolean isRunning() {
+            return triggerTask != null;
+        }
+
+        /**
+         * Returns the {@code ScheduledExecutorService} used by this object.
+         *
+         * @return the associated {@code ScheduledExecutorService}
+         */
+        ScheduledExecutorService getExecutorService() {
+            return executorService;
+        }
+
+        /**
+         * Creates the task which triggers the reloading controller.
+         *
+         * @return the newly created trigger task
+         */
+        private Runnable createTriggerTaskCommand() {
+            return () -> {
+                final String path = builder.getFileHandler().getFile().getAbsolutePath();
+                final boolean reloadingRequired = controller.getDetector().isReloadingRequired();
+                if(log.isTraceEnabled()) {
+                    log.trace("External configuration '" + path + "' requires reload " + reloadingRequired);
+                }
+                controller.checkForReloading(controllerParam);
+                
+                if (reloadingRequired) {
+                    try {
+                        if(log.isDebugEnabled()) {
+                            // Successful reloading triggers the builders event listener (type RESULT_CREATED).
+                            log.debug("Try to reload external configuration '" + builder.getFileHandler().getFile().getAbsolutePath() + "'.");
+                        }
+                        builder.resetResult();
+                        config.copy(builder.getConfiguration());
+                        builder.getReloadingController().resetReloadingState();
+                    } catch (ConfigurationException e) {
+                        log.error("Failed reloading external configuration '" + path + "': " + e.getMessage());
+                        if(log.isTraceEnabled()) {
+                            log.trace(e);
+                        }
+                    }
+                }
+            };
+        }
+
+        /**
+         * Creates a default executor service. This method is called if no executor
+         * has been passed to the constructor.
+         *
+         * @return the default executor service
+         */
+        private static ScheduledExecutorService createDefaultExecutorService() {
+            final ThreadFactory factory =
+                    BasicThreadFactory.builder()
+                            .namingPattern("ReloadingTrigger-%s").daemon(true)
+                            .build();
+            return Executors.newScheduledThreadPool(2, factory);
+        }
+    }
+   
 }

@@ -16,21 +16,26 @@ package org.ejbca.ui.web.protocol;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.security.cert.X509Certificate;
+import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.servlet.ServletConfig;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
+import jakarta.ejb.EJB;
+import jakarta.servlet.ServletConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.certificate.HashID;
+import org.cesecore.certificates.certificate.internal.CaCertificateCacheLocal;
 import org.cesecore.certificates.crl.CrlStoreSessionLocal;
-import org.cesecore.util.StringTools;
 import org.ejbca.core.protocol.crlstore.CRLCache;
 import org.ejbca.util.HTMLTools;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
 
 /** 
  * Servlet implementing server side of the CRL Store.
@@ -40,7 +45,6 @@ import org.ejbca.util.HTMLTools;
  * Addition to RFC 4387 is the ability to specify a CRL partition number with the parameter "partition=<number>"
  * 
  * 
- * @version  $Id$
  */
 public class CRLStoreServlet extends StoreServletBase {
 
@@ -53,14 +57,15 @@ public class CRLStoreServlet extends StoreServletBase {
 	private static final String PARAM_PARTITION = "partition";
 
 	@EJB
-	private CrlStoreSessionLocal crlSession;
-	
+	private CaCertificateCacheLocal caCertificateCache;
+	@EJB
+	private CrlStoreSessionLocal crlStoreSession;
+	@EJB
 	private CRLCache crlCache;
 
 	@Override
 	public void init(ServletConfig config) throws ServletException {
 		super.init(config);
-		this.crlCache = CRLCache.getInstance(crlSession, certCache);		
 	}
 
 	@Override
@@ -88,13 +93,13 @@ public class CRLStoreServlet extends StoreServletBase {
 	}
 
 	@Override
-	public void printInfo(X509Certificate cert, String indent, PrintWriter pw, String url) {
+	public void printInfo(X509Certificate cert, String indent, PrintWriter pw) {
         // Important to escape output that have an even small chance of coming from untrusted source
 		pw.println(indent+HTMLTools.htmlescape(cert.getSubjectX500Principal().toString()));
-		pw.println(indent+" "+RFC4387URL.iHash.getRef(url, HashID.getFromSubjectDN(cert)));
-		pw.println(indent+" "+RFC4387URL.sKIDHash.getRef(url, HashID.getFromKeyID(cert)));
-		pw.println(indent+" "+RFC4387URL.iHash.getRef(url, HashID.getFromSubjectDN(cert), true));
-		pw.println(indent+" "+RFC4387URL.sKIDHash.getRef(url, HashID.getFromKeyID(cert), true));
+		pw.println(indent+" "+RFC4387URL.iHash.getRef("", HashID.getFromSubjectDN(cert)));
+		pw.println(indent+" "+RFC4387URL.sKIDHash.getRef("", HashID.getFromKeyID(cert)));
+		pw.println(indent+" "+RFC4387URL.iHash.getRef("", HashID.getFromSubjectDN(cert), true));
+		pw.println(indent+" "+RFC4387URL.sKIDHash.getRef("", HashID.getFromKeyID(cert), true));
 	}
 
 	@Override
@@ -122,8 +127,8 @@ public class CRLStoreServlet extends StoreServletBase {
         return CertificateConstants.NO_CRL_PARTITION;
     }
 
-	private void returnCrl( byte crl[], HttpServletResponse resp, String name, final int crlPartitionIndex, boolean isDelta) throws IOException {
-		if ( crl==null || crl.length<1 ) {
+	private void returnCrl(final byte[] crl, HttpServletResponse resp, String name, final int crlPartitionIndex, boolean isDelta) throws IOException {
+		if (ArrayUtils.isEmpty(crl)) {
 		    if (log.isDebugEnabled()) {
 		        log.debug("CRL was not found. Hash=" + name + ", DeltaCRL=" + isDelta + ", Partition=" + crlPartitionIndex);
 		    }
@@ -139,4 +144,25 @@ public class CRLStoreServlet extends StoreServletBase {
 		resp.setContentLength(crl.length);
 		resp.getOutputStream().write(crl);
 	}
+	
+    @Override
+    protected void printInfo(X509Certificate[] certs, String indent, PrintWriter pw, Set<String> consideredSubjectDns) {
+        for (X509Certificate cert : certs) {
+            if (consideredSubjectDns.contains(CertTools.getSubjectDN(cert))) {
+                continue;
+            } else {
+                consideredSubjectDns.add(CertTools.getSubjectDN(cert));
+            }
+            //Verify that there is a CRL to download
+            if (crlStoreSession.crlExistsForCa(CertTools.getSubjectDN(cert))) {
+                printInfo(cert, indent, pw);
+                pw.println();
+            }
+            final X509Certificate[] issuedCerts = caCertificateCache.findLatestByIssuerDN(HashID.getFromSubjectDN(cert));
+            if (ArrayUtils.isEmpty(issuedCerts)) {
+                continue;
+            }
+            printInfo(issuedCerts, SPACE + indent, pw, consideredSubjectDns);
+        }
+    }
 }

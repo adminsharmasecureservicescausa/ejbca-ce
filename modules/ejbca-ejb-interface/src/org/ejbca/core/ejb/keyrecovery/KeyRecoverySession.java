@@ -17,14 +17,16 @@ import java.security.cert.Certificate;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
-import org.cesecore.certificates.certificate.CertificateWrapper;
-import org.cesecore.keys.util.KeyPairWrapper;
+import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
 import org.ejbca.core.model.keyrecovery.KeyRecoveryInformation;
 
+import com.keyfactor.util.certificate.CertificateWrapper;
+import com.keyfactor.util.keys.KeyPairWrapper;
+
 /**
- * @version $Id$
+ *
  */
 public interface KeyRecoverySession {
 
@@ -68,8 +70,9 @@ public interface KeyRecoverySession {
      *
      * @return false if the certificates keyrecovery data already exists.
      * @throws AuthorizationDeniedException if not authorized to administer keys.
+     * @throws CertificateCreateException  throws when key encryption key of the CA is not set
      */
-    boolean addKeyRecoveryData(AuthenticationToken admin, CertificateWrapper certificate, String username, KeyPairWrapper keypair) throws AuthorizationDeniedException;
+    boolean addKeyRecoveryData(AuthenticationToken admin, CertificateWrapper certificate, String username, KeyPairWrapper keypair) throws AuthorizationDeniedException, CertificateCreateException;
 
     /**
      * Removes a certificates keyrecovery data from the database.
@@ -105,7 +108,7 @@ public interface KeyRecoverySession {
      *
      * @param admin the administrator calling the function
      * @param username or the user.
-     * @param the end entity profile of the user, used for access control
+     * @param endEntityProfileId end entity profile of the user, used for access control
      * @return true if operation went successful or false if no certificates could be found for
      *         user, or user already marked.
      *         

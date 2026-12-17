@@ -13,7 +13,7 @@
 
 package org.ejbca.core.ejb;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.cesecore.audit.audit.SecurityEventsAuditorSessionLocal;
 import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
@@ -59,14 +59,14 @@ import org.ejbca.core.ejb.ra.EndEntityAccessSessionLocal;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.AdminPreferenceSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
-import org.ejbca.core.ejb.ra.userdatasource.UserDataSourceSessionLocal;
 import org.ejbca.core.ejb.rest.EjbcaRestHelperSessionLocal;
 import org.ejbca.core.ejb.services.ServiceSessionLocal;
 import org.ejbca.core.ejb.upgrade.UpgradeSessionLocal;
-import org.ejbca.core.ejb.ws.EjbcaWSHelperSessionLocal;
 import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.ejbca.core.model.era.RaMasterApiSessionLocal;
 import org.ejbca.core.protocol.cmp.CmpMessageDispatcherSessionLocal;
+import org.ejbca.core.protocol.scep.ScepKeyRenewalSessionLocal;
+import org.ejbca.core.protocol.scep.ScepRaCertificateIssuerSessionLocal;
 
 /**
  * Due to the lack of standardization in JEE5 there is no way to lookup local interfaces.
@@ -103,7 +103,6 @@ public interface EjbBridgeSessionLocal {
 	CryptoTokenSessionLocal getCryptoTokenSession();
 	EjbcaAuditorSessionLocal getEjbcaAuditorSession();
 	EjbcaRestHelperSessionLocal getEjbcaRestHelperSession();
-	EjbcaWSHelperSessionLocal getEjbcaWSHelperSession();
 	EndEntityAccessSessionLocal getEndEntityAccessSession();
 	EndEntityAuthenticationSessionLocal getEndEntityAuthenticationSession();
 	EndEntityManagementSessionLocal getEndEntityManagementSession();
@@ -129,9 +128,10 @@ public interface EjbBridgeSessionLocal {
     ServiceSessionLocal getServiceSession();
     SignSessionLocal getSignSession();
     UpgradeSessionLocal getUpgradeSession();
-    UserDataSourceSessionLocal getUserDataSourceSession();
     WebAuthenticationProviderSessionLocal getWebAuthenticationProviderSession();
 	SctDataSessionLocal getSctDataSession();
 	OcspDataSessionLocal getOcspDataSession();
 	OcspResponseCleanupSessionLocal getOcspResponseCleanupSession();
+	ScepKeyRenewalSessionLocal getScepKeyRenewalSession();
+    ScepRaCertificateIssuerSessionLocal getScepRaCertificateIssuerSession();
 }

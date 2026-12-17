@@ -20,17 +20,16 @@ import java.util.List;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
-import org.cesecore.util.CertTools;
 import org.ejbca.core.model.approval.ApprovalDataText;
 import org.ejbca.core.model.approval.ApprovalDataVO;
 import org.ejbca.core.model.approval.ApprovalRequest;
 import org.ejbca.core.model.approval.ApprovalRequestExecutionException;
 import org.ejbca.core.model.approval.profile.ApprovalProfile;
 
+import com.keyfactor.util.CertTools;
+
 /**
  * Dummy Approval Request used for testing and demonstration purposes.
- *
- * @version $Id$
  */
 public class DummyApprovalRequest extends ApprovalRequest {
 
@@ -39,6 +38,7 @@ public class DummyApprovalRequest extends ApprovalRequest {
 	private static final int LATEST_VERSION = 1;
 
 	private boolean executable = false;
+	private boolean redactPii = false;
 
     /**
      * Main constructor of an approval request
@@ -54,6 +54,13 @@ public class DummyApprovalRequest extends ApprovalRequest {
 	            boolean executable, final ApprovalProfile approvalProfile) {
         super(requestAdmin, requestSignature, ApprovalRequest.REQUESTTYPE_SIMPLE, cAId, endEntityProfileId, approvalProfile, null);
 		this.executable = executable;
+	}
+
+	public DummyApprovalRequest(AuthenticationToken requestAdmin, String requestSignature, int cAId, int endEntityProfileId,
+								boolean executable, final ApprovalProfile approvalProfile, boolean redactPii) {
+		super(requestAdmin, requestSignature, ApprovalRequest.REQUESTTYPE_SIMPLE, cAId, endEntityProfileId, approvalProfile, null);
+		this.executable = executable;
+		this.redactPii = redactPii;
 	}
 
     /**
@@ -113,6 +120,10 @@ public class DummyApprovalRequest extends ApprovalRequest {
 		ArrayList<ApprovalDataText> newText = new ArrayList<ApprovalDataText>();
 		newText.add(new ApprovalDataText("DUMMYDATAROW1: ", "YES" , false, false));
 		newText.add(new ApprovalDataText("DUMMYDATAROW2: ", "YES" , false, false));
+		newText.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.REDACTPII.name(), Boolean.toString(redactPii), false, false));
+		newText.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.SUBJECTDN.name(), "DUMMY SUBJECT DN", false, false));
+		newText.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.SUBJECTALTNAME.name(), "DUMMY SAN", false, false));
+
 		return newText;
 	}
 
@@ -143,5 +154,23 @@ public class DummyApprovalRequest extends ApprovalRequest {
         if(version == 1){
         	this.executable = in.readBoolean();
         }
+	}
+
+	@Override
+	public boolean equals(Object o) {
+		if (o == null || getClass() != o.getClass() || !super.equals(o)) {
+			return false;
+		}
+		DummyApprovalRequest that = (DummyApprovalRequest) o;
+		return executable == that.executable &&
+				redactPii == that.redactPii;
+	}
+
+	@Override
+	public int hashCode() {
+		int result = super.hashCode();
+		result = 31 * result + Boolean.hashCode(executable);
+		result = 31 * result + Boolean.hashCode(redactPii);
+		return result;
 	}
 }

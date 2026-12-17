@@ -23,12 +23,11 @@ import org.cesecore.internal.CommonCacheBase;
 /**
  * CA object and name to id lookup cache. Configured through CesecoreConfiguration.getCacheCaTimeInCaSession().
  * 
- * @version $Id$
  */
 public enum CaCache implements CommonCache<CACommon> {
     INSTANCE;
 
-    final private CommonCache<CACommon> caCache = new CommonCacheBase<CACommon>() {
+    private final CommonCache<CACommon> caCache = new CommonCacheBase<CACommon>() {
         @Override
         protected long getCacheTime() {
             return CesecoreConfiguration.getCacheCaTimeInCaSession();

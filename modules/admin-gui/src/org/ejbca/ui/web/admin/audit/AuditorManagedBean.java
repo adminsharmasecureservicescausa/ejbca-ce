@@ -26,11 +26,13 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 
-import javax.faces.context.FacesContext;
-import javax.faces.event.ActionEvent;
-import javax.faces.model.SelectItem;
-import javax.servlet.ServletOutputStream;
-import javax.servlet.http.HttpServletResponse;
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.event.ActionEvent;
+import jakarta.faces.model.SelectItem;
+import jakarta.inject.Named;
+import jakarta.servlet.ServletOutputStream;
+import jakarta.servlet.http.HttpServletResponse;
 
 import org.apache.log4j.Logger;
 import org.cesecore.audit.AuditDevicesConfig;
@@ -50,20 +52,18 @@ import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.AuditLogRules;
 import org.cesecore.certificates.ca.CaSessionLocal;
-import org.cesecore.util.StringTools;
 import org.cesecore.util.ValidityDate;
 import org.cesecore.util.XmlSerializer;
 import org.ejbca.core.ejb.audit.enums.EjbcaEventTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaModuleTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaServiceTypes;
-import org.ejbca.core.ejb.ca.caadmin.CAAdminSession;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
-import org.ejbca.core.model.ca.caadmin.extendedcaservices.CmsCAServiceRequest;
-import org.ejbca.core.model.ca.caadmin.extendedcaservices.CmsCAServiceResponse;
 import org.ejbca.core.model.util.EjbLocalHelper;
 import org.ejbca.ui.web.admin.BaseManagedBean;
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
 import org.ejbca.ui.web.jsf.configuration.EjbcaWebBean;
+
+import com.keyfactor.util.StringTools;
 
 /**
  * JSF Backing bean for viewing security audit logs.
@@ -73,6 +73,8 @@ import org.ejbca.ui.web.jsf.configuration.EjbcaWebBean;
  * getConditions() will handle special cases when HTTP GET parameters are passed (e.g. show history for a username).
  * 
  */
+@Named("auditor")
+@SessionScoped
 public class AuditorManagedBean extends BaseManagedBean implements Serializable {
 
 	private static final long serialVersionUID = 1L;
@@ -81,8 +83,8 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
 	private static final boolean ORDER_ASC = true;
 	private static final boolean ORDER_DESC = false;
 	
-	private final SecurityEventsAuditorSessionLocal securityEventsAuditorSession = new EjbLocalHelper().getSecurityEventsAuditorSession();
-	private final CaSessionLocal caSession = new EjbLocalHelper().getCaSession();
+	private transient SecurityEventsAuditorSessionLocal securityEventsAuditorSession;
+	private transient CaSessionLocal caSession;
 	
 	private boolean renderNext = false;
 
@@ -96,7 +98,7 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
 	private final List<SelectItem> columns = new ArrayList<>();
 	private final List<SelectItem> sortOrders = new ArrayList<>();
 	private List<? extends AuditLogEntry> results;
-	private Map<Object, String> caIdToNameMap;
+	private Map<String, String> caIdToNameMap;
 
 	private Map<String, String> columnNameMap = new HashMap<>();
 	private final List<SelectItem> eventStatusOptions = new ArrayList<>();
@@ -108,8 +110,6 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
     private final List<SelectItem> conditionsOptionsExact = new ArrayList<>();
     private final List<SelectItem> conditionsOptionsContains = new ArrayList<>();
     private final List<SelectItem> conditionsOptionsNumber = new ArrayList<>();
-    private final List<SelectItem> cmsSigningCaOptions = new ArrayList<>();
-    private Integer cmsSigningCa = null;
 	private String conditionColumn = AuditLogEntry.FIELD_SEARCHABLE_DETAIL2;
 	private AuditSearchCondition conditionToAdd;
 	private List<AuditSearchCondition> conditions = new ArrayList<>();
@@ -194,12 +194,11 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
 		}
 		// By default, don't show the authorized to resource events
 		conditions.add(new AuditSearchCondition(AuditLogEntry.FIELD_EVENTTYPE, conditionsOptionsExact, eventTypeOptions, Condition.NOT_EQUALS, EventTypes.ACCESS_CONTROL.name()));
-		updateCmsSigningCas();
 	}
 
 	public List<SelectItem> getDevices() {
 		final List<SelectItem> list = new ArrayList<>();
-		for (final String deviceId : securityEventsAuditorSession.getQuerySupportingLogDevices()) {
+		for (final String deviceId : getSecurityEventsAuditorSession().getQuerySupportingLogDevices()) {
 			list.add(new SelectItem(deviceId, deviceId));
 		}
 		return list;
@@ -315,7 +314,7 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
 			setConditionToAdd(new AuditSearchCondition(conditionColumn, conditionsOptions, null, Condition.EQUALS, ""));
 		} else if (AuditLogEntry.FIELD_CUSTOM_ID.equals(conditionColumn)) {
 			List<SelectItem> caIds = new ArrayList<>();
-			for (Entry<Object,String> entry : caIdToNameMap.entrySet()) {
+			for (Entry<String,String> entry : caIdToNameMap.entrySet()) {
 				caIds.add(new SelectItem(entry.getKey(), entry.getValue()));
 			}
 			setConditionToAdd(new AuditSearchCondition(conditionColumn, conditionsOptionsExact, caIds));
@@ -430,25 +429,25 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
             }
             switch (Condition.valueOf(condition.getCondition())) {
             case EQUALS:
-                whereClause.append("a.").append(condition.getColumn()).append(" = ?").append(i); break;
+                whereClause.append("a.").append(condition.getColumn()).append(" = ?").append(i+1); break;
             case NOT_EQUALS:
-                whereClause.append("a.").append(condition.getColumn()).append(" != ?").append(i); break;
+                whereClause.append("a.").append(condition.getColumn()).append(" != ?").append(i+1); break;
             case CONTAINS:
-                whereClause.append("a.").append(condition.getColumn()).append(" LIKE ?").append(i);
+                whereClause.append("a.").append(condition.getColumn()).append(" LIKE ?").append(i+1);
                 conditionValue = "%" + conditionValue + "%";
                 break;
             case ENDS_WITH:
-                whereClause.append("a.").append(condition.getColumn()).append(" LIKE ?").append(i);
+                whereClause.append("a.").append(condition.getColumn()).append(" LIKE ?").append(i+1);
                 conditionValue = "%" + conditionValue;
                 break;
             case STARTS_WITH:
-                whereClause.append("a.").append(condition.getColumn()).append(" LIKE ?").append(i);
+                whereClause.append("a.").append(condition.getColumn()).append(" LIKE ?").append(i+1);
                 conditionValue = conditionValue + "%";
                 break;
             case GREATER_THAN:
-                whereClause.append("a.").append(condition.getColumn()).append(" > ?").append(i); break;
+                whereClause.append("a.").append(condition.getColumn()).append(" > ?").append(i+1); break;
             case LESS_THAN:
-                whereClause.append("a.").append(condition.getColumn()).append(" < ?").append(i); break;
+                whereClause.append("a.").append(condition.getColumn()).append(" < ?").append(i+1); break;
             default:
                 throw new IllegalArgumentException(errorMessage);    
             }
@@ -463,16 +462,16 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
         return new EjbLocalHelper().getEjbcaAuditorSession().selectAuditLog(token, device, firstResult, maxResults, whereClause.toString(), orderClause, parameters);
     }
 	
-	public Map<Object, String> getCaIdToName() {
+	public Map<String, String> getCaIdToName() {
 		return caIdToNameMap;
 	}
 
 	private void updateCaIdToNameMap() {
-		final Map<Integer, String> map = caSession.getCAIdToNameMap();
-		final Map<Object, String> ret = new HashMap<>();
+		final Map<Integer, String> map = getCaSession().getCAIdToNameMap();
+		final Map<String, String> ret = new HashMap<>();
 		final AuthenticationToken authenticationToken = EjbcaJSFHelper.getBean().getEjbcaWebBean().getAdminObject();
 		for (final Entry<Integer,String> entry : map.entrySet()) {
-            if (caSession.authorizedToCANoLogging(authenticationToken, entry.getKey())) {
+            if (getCaSession().authorizedToCANoLogging(authenticationToken, entry.getKey())) {
                 ret.put(entry.getKey().toString(), entry.getValue());
             }
 		}
@@ -527,6 +526,10 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
 	private String getHttpParameter(String key) {
 		return FacesContext.getCurrentInstance().getExternalContext().getRequestParameterMap().get(key);
 	}
+
+	public String timeStampFormatted(Long timeStamp) {
+		return ValidityDate.formatAsISO8601ServerTZ(timeStamp, ValidityDate.TIMEZONE_SERVER);
+	}
 	
 	public void reorderAscByTime() { reorderBy(AuditLogEntry.FIELD_TIMESTAMP, ORDER_ASC); }
 	public void reorderDescByTime() { reorderBy(AuditLogEntry.FIELD_TIMESTAMP, ORDER_DESC); }
@@ -571,7 +574,7 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
 	 * 
 	 * Example: "#{auditor.stringTooLong[(auditLogEntry.mapAdditionalDetails)] > 50}"
 	 * 
-	 * TODO: Use javax.faces.model.DataModel instead
+	 * TODO: Use jakarta.faces.model.DataModel instead
 	 * 
 	 * @return a fake "Map" where the get(Map) returns the length of the output-formatted Map
 	 */
@@ -592,48 +595,6 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
 			@Override public int size() { return 0; }
 			@Override public Collection<Integer> values() { return null; }
 		};
-	}
-
-    private void updateCmsSigningCas() {
-        final Map<Integer, String> map = caSession.getCAIdToNameMap();
-        cmsSigningCaOptions.clear();
-        for (int caid :  caSession.getAuthorizedCaIds(EjbcaJSFHelper.getBean().getEjbcaWebBean().getAdminObject())) {
-            // TODO: Would be nice to check if the CMS signer service is activated here before we add it
-            cmsSigningCaOptions.add(new SelectItem(caid, map.get(caid)));
-        }
-        if (cmsSigningCa == null && !cmsSigningCaOptions.isEmpty()) {
-            cmsSigningCa = (Integer) cmsSigningCaOptions.get(0).getValue();
-        }
-    }
-	public List<SelectItem> getCmsSigningCas() {
-	    return cmsSigningCaOptions;
-	}
-	public Integer getCmsSigningCa() {
-	    return cmsSigningCa;
-	}
-	public void setCmsSigningCa(Integer cmsSigningCa) {
-	    this.cmsSigningCa = cmsSigningCa;
-	}
-	public void downloadResultsCms() {
-        try {
-            if (cmsSigningCa == null) {
-                addErrorMessage("AUDIT_INVALIDCMS");
-            } else {
-                final CmsCAServiceRequest request = new CmsCAServiceRequest(exportToByteArray(), CmsCAServiceRequest.MODE_SIGN);
-                final CAAdminSession caAdminSession = new EjbLocalHelper().getCaAdminSession();
-                final AuthenticationToken authenticationToken = EjbcaJSFHelper.getBean().getAdmin();
-                final CmsCAServiceResponse resp = (CmsCAServiceResponse) caAdminSession.extendedService(authenticationToken, cmsSigningCa, request);
-                try {
-                    downloadResults(resp.getCmsDocument(), "application/octet-stream", "export-"+results.get(0).getTimeStamp()+".p7m");
-                } catch (IOException e) {
-                    log.info("Administration tried to export audit log, but failed. " + e.getMessage());
-                    addNonTranslatedErrorMessage(e);
-                }
-            }
-        } catch (Exception e) {
-            log.info("Administration tried to export audit log, but failed. " + e.getMessage());
-            addNonTranslatedErrorMessage(e);
-        }
 	}
 
     public void downloadResults() {
@@ -657,7 +618,7 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
             }
             
             try {
-                auditExporter = exporterClass.newInstance();
+                auditExporter = exporterClass.getDeclaredConstructor().newInstance();
             } catch (Exception e) {
                 log.warn("AuditExporter for " + getDevice() + " is not configured correctly.", e);
             }
@@ -713,5 +674,17 @@ public class AuditorManagedBean extends BaseManagedBean implements Serializable 
         auditExporter.writeField(AuditLogEntry.FIELD_ADDITIONAL_DETAILS, additionalDetailsEncoded);
         auditExporter.writeField("rowProtection", auditRecordData.getRowProtection());
         auditExporter.writeEndObject();
+    }
+
+    public SecurityEventsAuditorSessionLocal getSecurityEventsAuditorSession() {
+        if (securityEventsAuditorSession == null)
+            securityEventsAuditorSession = new EjbLocalHelper().getSecurityEventsAuditorSession();
+        return securityEventsAuditorSession;
+    }
+
+    public CaSessionLocal getCaSession() {
+        if (caSession == null)
+            caSession = new EjbLocalHelper().getCaSession();
+        return caSession;
     }
 }

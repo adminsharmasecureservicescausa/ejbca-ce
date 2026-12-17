@@ -26,13 +26,7 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-import javax.ejb.EJB;
-import javax.servlet.ServletConfig;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationSessionLocal;
@@ -43,11 +37,18 @@ import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.internal.UpgradeableDataHashMap;
-import org.cesecore.util.StringTools;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.ui.web.admin.cainterface.BaseAdminServlet;
+
+import com.keyfactor.util.StringTools;
+
+import jakarta.ejb.EJB;
+import jakarta.servlet.ServletConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * Servlet used to export certificate profiles and end entity profiles in a downloadable zip file.<br>
@@ -92,8 +93,8 @@ public class ProfilesExportServlet extends BaseAdminServlet {
         final AuthenticationToken admin = getAuthenticationToken(request);
         final String profileId = request.getParameter("profileId");
         final String type = request.getParameter("profileType");
-        final boolean exportCertificateProfiles = StringUtils.equalsIgnoreCase(type, "cp");
-        final boolean exportEndEntityProfiles = StringUtils.equalsIgnoreCase(type, "eep");
+        final boolean exportCertificateProfiles = Strings.CI.equals(type, "cp");
+        final boolean exportEndEntityProfiles = Strings.CI.equals(type, "eep");
         String zipfilename = null;
         int exportedprofiles = 0;
         int totalprofiles = 0;

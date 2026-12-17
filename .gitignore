@@ -1,7 +1,9 @@
 out/
 /p12/
 dist/
-build*/
+build/
+build-*/
+modules/**/bin
 tmp/
 conf/*.properties
 velocity.log
@@ -12,3 +14,14 @@ modules/ra-gui/resources/js/jquery.min.js
 /.DS_Store
 .vscode/
 /.tern-project
+*.iml
+.project
+/.idea
+/.metadata
+/.project
+.gradle
+jacoco.exec
+**/*.log
+modules/ejbca-common/result.ser
+java_*.hprof
+testLicenses

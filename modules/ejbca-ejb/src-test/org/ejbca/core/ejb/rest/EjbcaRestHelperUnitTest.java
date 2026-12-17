@@ -21,6 +21,7 @@ import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1Encodable;
@@ -46,9 +47,7 @@ import org.cesecore.certificates.certificate.certextensions.standard.SubjectDire
 import org.cesecore.certificates.certificateprofile.CertificateProfileDoesNotExistException;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
+import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.easymock.EasyMock;
 import org.easymock.EasyMockRunner;
 import org.easymock.Mock;
@@ -62,6 +61,11 @@ import org.ejbca.core.model.ra.raadmin.EndEntityProfileNotFoundException;
 import org.ejbca.core.protocol.rest.EnrollPkcs10CertificateRequest;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.KeyTools;
 
 import static org.easymock.EasyMock.expect;
 import static org.easymock.EasyMock.replay;
@@ -153,7 +157,7 @@ public class EjbcaRestHelperUnitTest {
         String certificateAuthorityName = "CA1";
         String certificateProfileName = "CP1";
         int certificateProfileId = 1;
-        String subjectDn = CertTools.stringToBCDNString("CN=mydn"); 
+        String subjectDn = DnComponents.stringToBCDNString("CN=mydn"); 
         String name = "test123";
         int status = 20;
         String encodedValidity = "";
@@ -199,7 +203,7 @@ public class EjbcaRestHelperUnitTest {
         String certificateAuthorityName = "CA1";
         String certificateProfileName = "CP1";
         int certificateProfileId = 1;
-        String subjectDn = CertTools.stringToBCDNString("CN=mydn"); 
+        String subjectDn = DnComponents.stringToBCDNString("CN=mydn"); 
         String name = "test123";
         int status = 20;
         String encodedValidity = "";
@@ -255,7 +259,7 @@ public class EjbcaRestHelperUnitTest {
         String altNameString = "dNSName=foo.example.com, iPAddress=10.0.0.1";
         String csrRequest = generateCsrWithSubjectDirectoryAttributesAndSAN(dn, dirAttrString, altNameString);
 
-        String subjectDn = CertTools.stringToBCDNString("CN=mydn");
+        String subjectDn = DnComponents.stringToBCDNString("CN=mydn");
         Collection<Certificate> certificatechain = new ArrayList<>();
         CAToken caToken = EasyMock.mock(CAToken.class);
         CAInfo caInfo = X509CAInfo.getDefaultX509CAInfo(subjectDn, "test123", 20, 9,
@@ -309,7 +313,7 @@ public class EjbcaRestHelperUnitTest {
         ASN1Encodable asn1Encodable = SubjectDirectoryAttributes.getAsn1Encodable(dirAttrString);
         extgen.addExtension(Extension.subjectDirectoryAttributes, false, asn1Encodable);
         // Subject Alternative Name with DNS and IP
-        final GeneralNames san = CertTools.getGeneralNamesFromAltName(altName);
+        final GeneralNames san = DnComponents.getGeneralNamesFromAltName(altName);
         extgen.addExtension(Extension.subjectAlternativeName, false, san);
 
         Extensions exts = extgen.generate();
@@ -330,9 +334,44 @@ public class EjbcaRestHelperUnitTest {
         log.info("request:***" + request + "***");
         return request;
     }
+    
+    @Test
+    public void shouldConvertToCorrectEndEntityInformationWithoutEmail() throws Exception {
+        shouldConvertToCorrectEndEntityInformation(null, false, false);
+    }
+    
+    @Test
+    public void shouldConvertToCorrectEndEntityInformationWithEmail() throws Exception {
+        shouldConvertToCorrectEndEntityInformation("random@random.rand", false, false);
+    }
 
     @Test
-    public void shouldConvertToCorrectEndEntityInformation() throws Exception {
+    public void shouldEndEntityConversionOverwriteSubjectDnAndStartDateAndEndDate() throws Exception {
+        shouldConvertToCorrectEndEntityInformation(null, true, false);
+    }
+
+    @Test
+    public void shouldEndEntityConversionCarryExtensionDataAndCustomData() throws Exception {
+        shouldConvertToCorrectEndEntityInformation(null, false, true);
+    }
+
+    @Test
+    public void shouldParseCorrectDn() {
+        PKCS10CertificationRequest pkcs10CertificateRequest = CertTools.getCertificateRequestFromPem(csr);
+        String actualResult = testClass.getSubjectDn(pkcs10CertificateRequest);
+        String expectedResult = "C=EE,ST=Alabama,L=tallinn,O=naabrivalve,CN=hello123server6";
+        assertEquals("End entiy DN got incorrectly parsed from pkcs10 certificate request", expectedResult, actualResult);
+    }
+
+    @Test
+    public void shouldParseCorrectAn() {
+        PKCS10CertificationRequest pkcs10CertificateRequest = CertTools.getCertificateRequestFromPem(csr);
+        String actualResult = testClass.getSubjectAltName(pkcs10CertificateRequest);
+        String expectedResult = DnComponents.DNS + "=somedns.com, " + DnComponents.IPADDR + "=192.168.1.7, " + DnComponents.DNS+ "=some.other.dns.com, " + DnComponents.DIRECTORYNAME + "=CN=Test\\,L=XX";
+        assertEquals("Subject AN got incorrectly parsed from pkcs10 certificate request", expectedResult, actualResult);
+    }
+
+    public void shouldConvertToCorrectEndEntityInformation(String email, Boolean testOverwrite, Boolean testExtension) throws Exception {
         // given
         String endEntityProfileName = "eep1";
         int endEntityProfileId = 7;
@@ -341,11 +380,19 @@ public class EjbcaRestHelperUnitTest {
         String certificateProfileName = "CP1";
         String username = "testuser";
         int certificateProfileId = 9;
-        String subjectDn = CertTools.stringToBCDNString("CN=mydn"); 
+        String subjectDn = DnComponents.stringToBCDNString("CN=mydn");
+        String overwriteDn = DnComponents.stringToBCDNString("CN=overwrite");
         String name = "test123";
         int status = 20;
         String encodedValidity = "";
         int signedby = 1;
+        String startTime = "2025-04-15 14:30:45";
+        String endTime = "2025-08-15 14:30:45";
+        LinkedHashMap<String, String> extension = new LinkedHashMap<>();
+        extension.put("1.1.1.1", "10101010");
+        String customDataKey = ExtendedInformation.CUSTOMDATA  + "2.2.2.2";
+        LinkedHashMap<String, String> customData = new LinkedHashMap<>(); 
+        customData.put(customDataKey, "01010101");
 
         X509Certificate mockX509Cert = EasyMock.mock(X509Certificate.class);
 
@@ -373,13 +420,30 @@ public class EjbcaRestHelperUnitTest {
         replay(endEntityProfileSessionBean);
         replay(endEntityProfile);
 
-        EnrollPkcs10CertificateRequest request = new EnrollPkcs10CertificateRequest.Builder()
+        EnrollPkcs10CertificateRequest.Builder builder = new EnrollPkcs10CertificateRequest.Builder()
                 .certificateRequest(csr)
                 .certificateProfileName(certificateProfileName)
                 .endEntityProfileName(endEntityProfileName)
                 .certificateAuthorityName(certificateAuthorityName)
-                .username(username)
-                .build();
+                .username(username);
+
+        if(email!=null) {
+            builder.email(email);
+        }
+
+        if(testOverwrite) {
+            builder.subjectDn(overwriteDn)
+                    .startTime(startTime)
+                    .endTime(endTime);
+        }
+
+        if (testExtension) {
+            builder.extendedData(extension);
+            builder.customData(customData);
+        }
+
+        EnrollPkcs10CertificateRequest request = builder.build();
+
 
         // when
         EndEntityInformation endEntityInformation = testClass.convertToEndEntityInformation(authenticationToken, request);
@@ -391,25 +455,34 @@ public class EjbcaRestHelperUnitTest {
         assertEquals("The injected certificate profile id in 'given' section didnt get converted into result properly",
                 certificateProfileId, endEntityInformation.getCertificateProfileId());
 
-        assertEquals("End entiy DN got incorrectly parsed pkcs10 certificate request",
-                "C=EE,ST=Alabama,L=tallinn,O=naabrivalve,CN=hello123server6", endEntityInformation.getDN());
+        if (testOverwrite) {
+            assertEquals("SubjectDn is not overwritten ", overwriteDn, endEntityInformation.getDN());
+            ExtendedInformation extendedInformation = endEntityInformation.getExtendedInformation();
+            String actualStartTime = extendedInformation.getCustomData(ExtendedInformation.CUSTOM_STARTTIME);
+            String actualEndTime = extendedInformation.getCustomData(ExtendedInformation.CUSTOM_ENDTIME);
+            assertEquals("Validity end time is wrong ", startTime, actualStartTime);
+            assertEquals("Validity end time is wrong ", endTime, actualEndTime);
+        } else {
+            assertEquals("End entiy DN got incorrectly parsed pkcs10 certificate request",
+                    "C=EE,ST=Alabama,L=tallinn,O=naabrivalve,CN=hello123server6", endEntityInformation.getDN());
+        }
+
+        if (testExtension) {
+            assertEquals(
+                    "Extension data missing.",
+                    extension.get("1.1.1.1"),
+                    endEntityInformation.getExtendedInformation().getExtensionData("1.1.1.1")
+            );
+
+            assertEquals(
+                    "Custom data missing.",
+                    customData.get(customDataKey),
+                    endEntityInformation.getExtendedInformation().getCustomData("2.2.2.2")
+            );
+        }
+
+        assertEquals("Email was not set during conversion.", email,endEntityInformation.getEmail());
 
         EasyMock.verify();
-    }
-
-    @Test
-    public void shouldParseCorrectDn() {
-        PKCS10CertificationRequest pkcs10CertificateRequest = CertTools.getCertificateRequestFromPem(csr);
-        String actualResult = testClass.getSubjectDn(pkcs10CertificateRequest);
-        String expectedResult = "C=EE,ST=Alabama,L=tallinn,O=naabrivalve,CN=hello123server6";
-        assertEquals("End entiy DN got incorrectly parsed from pkcs10 certificate request", expectedResult, actualResult);
-    }
-
-    @Test
-    public void shouldParseCorrectAn() {
-        PKCS10CertificationRequest pkcs10CertificateRequest = CertTools.getCertificateRequestFromPem(csr);
-        String actualResult = testClass.getSubjectAltName(pkcs10CertificateRequest);
-        String expectedResult = "dNSName=somedns.com, iPAddress=192.168.1.7, dNSName=some.other.dns.com, directoryName=CN=Test\\,L=XX";
-        assertEquals("Subject AN got incorrectly parsed from pkcs10 certificate request", expectedResult, actualResult);
     }
 }

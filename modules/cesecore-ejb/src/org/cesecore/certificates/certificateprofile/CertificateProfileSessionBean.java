@@ -22,12 +22,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 
 import org.apache.log4j.Logger;
 import org.cesecore.audit.enums.EventStatus;
@@ -44,7 +44,6 @@ import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.internal.InternalResources;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.util.ProfileID;
 import org.cesecore.audit.log.dto.SecurityEventProperties;
 
@@ -53,7 +52,7 @@ import org.cesecore.audit.log.dto.SecurityEventProperties;
  *
  * Version moved from EJBCA: CertificateProfileSessionBean.java 11170 2011-01-12 17:08:32Z anatom
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CertificateProfileSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.SUPPORTS)
 public class CertificateProfileSessionBean implements CertificateProfileSessionLocal, CertificateProfileSessionRemote {
 
@@ -245,20 +244,23 @@ public class CertificateProfileSessionBean implements CertificateProfileSessionL
         final boolean rootAccess = authorizationSession.isAuthorizedNoLogging(authenticationToken, StandardRules.ROLE_ROOT.resource());
         for (final Entry<Integer,CertificateProfile> certificateProfileEntry : CertificateProfileCache.INSTANCE.getProfileCache(entityManager).entrySet()) {
             final CertificateProfile profile = certificateProfileEntry.getValue();
-            // Check if all profiles available CAs exists in authorizedcaids.
+
+            // Check if any profiles available CAs exists in authorizedcaids.
             if (certificateProfileType == 0 || certificateProfileType == profile.getType()) {
-                boolean allExists = true;
+                boolean anyExists = false;
                 for (final Integer nextCaId : profile.getAvailableCAs()) {
-                    if (nextCaId == CertificateProfile.ANYCA) {
+                    if (nextCaId == CertificateProfile.ANYCA && authorizedCaIds.contains(CertificateProfile.ANYCA)) {
+                        anyExists = true;
                         break;
                     }
                     // superadmin should be able to access profiles with missing CA Ids
-                    if (!authorizedCaIds.contains(nextCaId) && (!rootAccess || allCaIds.contains(nextCaId))) {
-                        allExists = false;
+                    if (authorizedCaIds.contains(nextCaId) || (rootAccess && !allCaIds.contains(nextCaId))) {
+                        anyExists = true;
                         break;
                     }
+
                 }
-                if (allExists) {
+                if (anyExists) {
                     returnValues.add(certificateProfileEntry.getKey());
                 }
             }

@@ -16,16 +16,20 @@ package org.ejbca.core.model.ca.publisher;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.certificates.certificate.Base64CertData;
@@ -33,7 +37,9 @@ import org.cesecore.certificates.certificate.CertificateData;
 import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.oscp.OcspResponseData;
 import org.cesecore.util.ExternalScriptsAllowlist;
-import org.cesecore.util.StringTools;
+
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.string.StringConfigurationCache;
 
 
 /**
@@ -42,13 +48,20 @@ import org.cesecore.util.StringTools;
  * 
  */
 public class CustomPublisherContainer extends BasePublisher {
+    
 	private static final long serialVersionUID = -7060678968358301488L;
 
     private static final Logger log = Logger.getLogger(CustomPublisherContainer.class);
-
-    private ICustomPublisher custompublisher = null; 
+    
+    /**
+     * This is set to true when custompublisher should be reloaded.
+     * Because custompublisher is transient, we can't use its null-ness
+     * as a trigger.
+     */
+    private boolean resetCustomPublisher = false;
+    private transient ICustomPublisher custompublisher = null; 
 	
-	public static final float LATEST_VERSION = 1;
+	public static final float LATEST_VERSION = 2;
 		
 	// Default Values
     
@@ -57,7 +70,6 @@ public class CustomPublisherContainer extends BasePublisher {
     private static final String PROPERTYDATA_PEERID = "peerId";
 		
     public CustomPublisherContainer() {
-    	super();
     	data.put(TYPE, PublisherConst.TYPE_CUSTOMPUBLISHERCONTAINER);
     	setClassPath("");
     	try {
@@ -104,39 +116,87 @@ public class CustomPublisherContainer extends BasePublisher {
 		return (String) data.get(PROPERTYDATA);
 	}
 
-	/**
-	 *  Sets the propertydata used to configure this custom publisher.
-	 */   
-	public void setPropertyData(String propertydata) throws PublisherException {
-	    if(isCustomUiRenderingSupported()) {
-            CustomPublisherUiSupport publisher = (CustomPublisherUiSupport) getCustomPublisher();
-	        //Check if any fields are passwords, and encrypt those
-	        Properties properties = new Properties();
-	        try {
-	            properties.load(new ByteArrayInputStream(propertydata.getBytes()));
-	        } catch (IOException e) {
-	            throw new IllegalArgumentException("Properties could not be loaded.", e);
-	        }
-	        StringBuilder encryptedProperties = new StringBuilder();
-	        for(Object key : properties.keySet()) {
-	            String value;
-	            int propertyType = publisher.getPropertyType((String)key);
-                if (propertyType == CustomPublisherProperty.UI_TEXTINPUT_PASSWORD) {
-                    //Property is of a type that shouldn't be written in clear text to disk. Encrypt!
-                    value = StringTools.pbeEncryptStringWithSha256Aes192(properties.getProperty((String) key));
-                } else if ((propertyType == CustomPublisherProperty.UI_TEXTINPUT) && "dataSource".equals((String) key)) {
-                    value = properties.getProperty((String) key);
-                    validateDataSource(value);
-                } else {
-                    value = properties.getProperty((String) key);
+    /**
+     *  Sets the propertyData used to configure this custom publisher without validation.
+     */
+    public void setPropertyData(String propertyData) throws PublisherException {
+        setPropertyData(propertyData, false);
+    }
+
+    /**
+     *  Sets the propertyData used to configure this custom publisher with validation.
+     */
+    public void assignPropertyData(String propertyData) throws PublisherException {
+        setPropertyData(propertyData, true);
+    }
+
+    /**
+     *  Sets the propertyData used to configure this custom publisher.
+     */
+    private void setPropertyData(String propertyData, boolean validate) throws PublisherException {
+        final ICustomPublisher publisher = getCustomPublisher();
+
+        if (publisher != null) {
+            final Properties properties = buildProperties(propertyData, "Properties could not be loaded.");
+            final Set<String> propertyNames = properties.keySet().stream().map(Object::toString).collect(Collectors.toSet());
+
+            final Set<String> unsupportedProperties = filterUnsupportedProperties(publisher.getDeclaredPropertyNames(), propertyNames);
+            if (!unsupportedProperties.isEmpty()) {
+                throw new PublisherException("Unsupported properties: " + String.join(", ", unsupportedProperties));
+            }
+
+            if (isCustomUiRenderingSupported()) {
+                final StringBuilder rawPropertyData = new StringBuilder();
+
+                for (String propertyName : propertyNames) {
+                    final int propertyType = ((CustomPublisherUiSupport) publisher).getPropertyType(propertyName);
+                    final String propertyValue = properties.getProperty(propertyName);
+                    final String value = parsePropertyValue(propertyType, propertyName, propertyValue);
+
+                    if (validate) {
+                        validateProperty(propertyName, propertyValue);
+                    }
+
+                    rawPropertyData.append(propertyName).append("=").append(value).append("\n");
                 }
-	            encryptedProperties.append(key).append("=").append(value).append("\n");
-	        }
-	        data.put(PROPERTYDATA, encryptedProperties.toString());  
-	    } else {
-	        data.put(PROPERTYDATA, propertydata);  
-	    }
-	}
+
+                data.put(PROPERTYDATA, rawPropertyData.toString());
+                return;
+            }
+        }
+
+        data.put(PROPERTYDATA, propertyData);
+    }
+
+    private static Properties buildProperties(String propertyData, String errorMessage) {
+        Properties properties = new Properties();
+        if (propertyData != null) try {
+            properties.load(new ByteArrayInputStream(propertyData.getBytes()));
+        } catch (IOException e) {
+            throw new IllegalArgumentException(errorMessage, e);
+        }
+        return properties;
+    }
+
+    private String parsePropertyValue(int propertyType, String propertyName, String propertyValue) throws PublisherException {
+        if (propertyType == CustomPublisherProperty.UI_TEXTINPUT_PASSWORD) {
+            //Property is of a type that shouldn't be written in clear text to disk. Encrypt!
+            final char[] encryptionKey = StringConfigurationCache.INSTANCE.getEncryptionKey();
+            return StringTools.pbeEncryptStringWithSha256Aes192(propertyValue, encryptionKey, StringConfigurationCache.INSTANCE.useLegacyEncryption());
+
+        } else if ((propertyType == CustomPublisherProperty.UI_TEXTINPUT) && "dataSource".equals(propertyName)) {
+            validateDataSource(propertyValue);
+            return propertyValue;
+
+        } else {
+            return propertyValue;
+        }
+    }
+
+    public void validateProperty(String name, String value) throws PublisherException {
+        ICustomPublisher customPublisher = getCustomPublisher();
+        if (customPublisher != null) customPublisher.validateProperty(name, value);
+    }
 
     public boolean isCustomAccessRulesSupported() {
 	    return getCustomPublisher() instanceof CustomPublisherAccessRulesSupport;
@@ -167,16 +227,10 @@ public class CustomPublisherContainer extends BasePublisher {
     }
 	
     public Properties getProperties() {
-        final Properties properties = new Properties();
         final String propertyData = getPropertyData();
         // Re-Factor: Here the strings are escaped: \\ -> \; \n -> new line, etc.
-        if (propertyData != null) {
-            try {
-                properties.load(new ByteArrayInputStream(propertyData.getBytes()));
-            } catch (IOException e) {
-                throw new IllegalStateException("Could not retrieve properties from database", e);
-            }
-        }
+        final Properties properties = buildProperties(propertyData, "Could not retrieve properties from database");
+
         /*
          * The below code is only to be able to handle the change of our EnterpriseValidationAuthorityPublisher from
          * built in to custom type.
@@ -245,7 +299,15 @@ public class CustomPublisherContainer extends BasePublisher {
     public boolean storeCRL(AuthenticationToken admin, byte[] incrl, String cafp, int number, String userDN) throws PublisherException{
 		return this.getCustomPublisher().storeCRL(admin,incrl,cafp,number,userDN);		
 	}
-	
+
+    @Override
+    public void validateInput() throws PublisherException {
+        if (this.getCustomPublisher() == null) {
+            throw new PublisherException("Custom Publisher is null. Initialization may have failed due to faulty configuration.");
+        }
+        this.getCustomPublisher().validateInput();
+    }
+
 	/**
 	 * @throws PublisherConnectionException if the destination couldn't be connected to
 	 * @throws FatalPublisherConnectionException if this CA is unable to publish to internal errors.
@@ -268,7 +330,8 @@ public class CustomPublisherContainer extends BasePublisher {
 	 * @return the custom publisher wrapped by this class, null if none is defined. 
 	 */
 	public ICustomPublisher getCustomPublisher() {
-		if(custompublisher == null){
+		if(resetCustomPublisher || custompublisher == null) {
+		    resetCustomPublisher = false;
 		    final String classPath = getClassPath();
 		    if (classPath==null || classPath.isEmpty()) {
 		        return null;
@@ -276,8 +339,8 @@ public class CustomPublisherContainer extends BasePublisher {
 			try{
 				@SuppressWarnings("unchecked")
                 Class<? extends ICustomPublisher> implClass = (Class<? extends ICustomPublisher>) Class.forName( classPath );
-				this.custompublisher =  implClass.newInstance();
-				this.custompublisher.init(getProperties());				
+				this.custompublisher =  implClass.getDeclaredConstructor().newInstance();
+				this.custompublisher.init(getProperties());
             } catch (ClassNotFoundException e) {
                 // Probably means that we have not built in our custom publisher here in EJBCA, or it's an Enterprise only 
                 // publisher configured (Peer publisher for example)
@@ -287,7 +350,10 @@ public class CustomPublisherContainer extends BasePublisher {
                 log.error("Publisher configured incorrectly, a number in configuration contains illegal characters.");
                 return null;
             } catch (ReflectiveOperationException iae) {
-                throw new IllegalStateException(iae);
+                Throwable throwable = iae instanceof InvocationTargetException
+                        ? ((InvocationTargetException) iae).getTargetException()
+                        : iae;
+                throw new IllegalStateException(throwable);
             } 
 		}
 		
@@ -327,12 +393,13 @@ public class CustomPublisherContainer extends BasePublisher {
 	@Override
     public Object saveData() {
 		this.custompublisher = null;
+		resetCustomPublisher = true;
 		return super.saveData();
 	}
 
     @Override
-    public boolean willPublishCertificate(int status, int revocationReason) {
-        return getCustomPublisher().willPublishCertificate(status, revocationReason);
+    public boolean willPublishCertificate(int status, long revocationDate) {
+        return getCustomPublisher().willPublishCertificate(status, revocationDate);
     }
 
     @Override
@@ -362,5 +429,48 @@ public class CustomPublisherContainer extends BasePublisher {
         // Must be overridden, or we may get a loop
         getCustomPublisher().setExternalScriptsAllowlist(allowList);
     }
+    
+    /**
+     * Filters for unsupported properties (not declared in #getDeclaredPropertyNames()).
+     *  
+     * @param declaredPropertyNames the declared property names.
+     * @param properties the property names to be validated.
+     * @return a set of all unsupported properties or an empty set.
+     */
+    // Static deterministic method made public for unit test.
+    public static Set<String> filterUnsupportedProperties(final Set<String> declaredPropertyNames, final Set<String> properties) {
+        final Set<String> result = new TreeSet<>();
+        for (String property : properties) {
+            boolean found = false;
+            for (String dproperty : declaredPropertyNames) {
+                if (dproperty.contains("*")) {
+                    String tmp = property.replace(dproperty.substring(0, dproperty.indexOf("*")), "");
+                    if (tmp.length() == property.length()) {
+                        continue;
+                    }
+                    Long id = null;
+                    try {
+                        id = Long.valueOf(tmp.replace(dproperty.substring(dproperty.indexOf("*") + 1, dproperty.length()), ""));
+                    } catch(NumberFormatException e) {
+                        log.warn("Failed to parse ID by publisher properties: " + e.getMessage());
+                        continue;
+                    }
+                    if (id != null) {
+                        found = true;
+                        break;
+                    }
+                } else {
+                    if (property.equals(dproperty)) {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found) {
+                result.add(property);
+            }
+        }
+        return result;
+    } 
 
 }

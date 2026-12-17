@@ -13,7 +13,7 @@
 
 package org.ejbca.config;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 
 import java.text.ParseException;
@@ -45,12 +45,19 @@ public final class EjbcaConfiguration {
         }
         return false;
     }
-
+    
     /**
-     * Password used to protect CMS keystores in the database.
+     * Only to be disabled for testing custom header protection during non-production mode.
      */
-    public static String getCaCmsKeyStorePass() {
-        return EjbcaConfigurationHolder.getExpandedString("ca.cmskeystorepass");
+    public static boolean getIsCustomHeaderProtectionEnabled() {
+        if(getIsInProductionMode()) {
+            return true;
+        }
+        final String value = EjbcaConfigurationHolder.getString("ejbca.rest.customheader.protection.enabled");
+        if (TRUE.equalsIgnoreCase(value)) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -282,30 +289,6 @@ public final class EjbcaConfiguration {
         }
     }
 
-    /** @return true if publishers should be invoked in parallel instead of sequentially. */
-    @Deprecated // EJBCA 6.3.0 safety for the new Parallel publishing feature. Remove when default is considered stable.
-    public static boolean isPublishParallelEnabled() {
-        return getBooleanProperty("publish.parallel.enabled", true);
-    }
-
-    /** @return true if TCP keep alive should be used for outgoing peer connections. */
-    @Deprecated // EJBCA 6.3.0 safety for the new PeerConnector feature. Remove when default is considered stable.
-    public static boolean isPeerSoKeepAlive() {
-        return getBooleanProperty("peerconnector.connection.sokeepalive", true);
-    }
-
-    /** @return true if Nagle's algorithm should be disabled for outgoing peer connections. */
-    @Deprecated // EJBCA 6.3.0 safety for the new PeerConnector feature. Remove when default is considered stable.
-    public static boolean isPeerTcpNoDelay() {
-        return getBooleanProperty("peerconnector.connection.tcpnodelay", false);
-    }
-
-    /** @return the socket timeout in milliseconds for outgoing peer connections. */
-    @Deprecated // EJBCA 6.3.0 safety for the new PeerConnector feature. Remove when default is considered stable.
-    public static int getPeerSoTimeoutMillis() {
-        return getIntProperty("peerconnector.connection.sotimeout", 20000);
-    }
-
     /** @return the maximum pool size for outgoing peer connections. */
     @Deprecated // EJBCA 6.3.0 safety for the new PeerConnector feature. Remove when default is considered stable.
     public static int getPeerMaxPoolSize() {
@@ -322,18 +305,6 @@ public final class EjbcaConfiguration {
     @Deprecated // EJBCA 6.3.0 safety for the new PeerConnector feature. Remove when default is considered stable.
     public static int getPeerSyncConcurrency() {
         return getIntProperty("peerconnector.sync.concurrency", 12);
-    }
-
-    /** @return the largest allowed incoming peer message that will be processed. */
-    @Deprecated // EJBCA 6.3.0 safety for the new PeerConnector feature. Remove when default is considered stable.
-    public static int getPeerIncomingMaxMessageSize() {
-        return getIntProperty("peerconnector.incoming.maxmessagesize", 134217728);
-    }
-
-    /** @return how long a peer can be absent in milliseconds before (re-)authentication is triggered. */
-    @Deprecated // EJBCA 6.3.0 safety for the new PeerConnector feature. Remove when default is considered stable.
-    public static long getPeerIncomingAuthCacheTimeMillis() {
-        return Integer.valueOf(getIntProperty("peerconnector.incoming.authcachetime", 60000)).longValue();
     }
 
     public static long getPeerDataCacheTime() {

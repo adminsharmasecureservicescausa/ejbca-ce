@@ -12,6 +12,8 @@
  *************************************************************************/
 package org.ejbca.core.model.ca.publisher.custpubl1;
 
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
 import com.novell.ldap.LDAPAttributeSet;
 import com.novell.ldap.LDAPEntry;
 import org.ejbca.core.model.ca.publisher.PublisherConnectionException;
@@ -29,8 +31,6 @@ import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authentication.tokens.UsernamePrincipal;
 import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
 import org.cesecore.certificates.certificate.CertificateConstants;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -486,8 +486,8 @@ public class CustomerLdapPublisher1UnitTest {
     public void testDoStoreCRL() throws Exception {
         // Precondition
         final X509CRL crl = CertTools.getCRLfromByteArray(CRL_BYTES);
-        if ("CN=TestCA, O=AnaTom, C=SE".equals(crl.getIssuerDN().getName())) {
-            throw new Exception("Test assumes the CRL to have the DN: CN=TestCA, O=AnaTom, C=SE but was: " + crl.getIssuerDN().getName());
+        if ("CN=TestCA, O=AnaTom, C=SE".equals(crl.getIssuerX500Principal().getName())) {
+            throw new Exception("Test assumes the CRL to have the DN: CN=TestCA, O=AnaTom, C=SE but was: " + crl.getIssuerX500Principal().getName());
         }
         
         // Test storage of an new entry

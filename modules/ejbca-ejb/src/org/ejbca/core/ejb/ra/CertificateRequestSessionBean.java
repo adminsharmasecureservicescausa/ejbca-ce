@@ -13,10 +13,34 @@
 
 package org.ejbca.core.ejb.ra;
 
-import org.apache.commons.lang.StringUtils;
+import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.security.InvalidAlgorithmParameterException;
+import java.security.InvalidKeyException;
+import java.security.KeyPair;
+import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
+import java.security.SignatureException;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateEncodingException;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.security.spec.InvalidKeySpecException;
+
+import com.keyfactor.CesecoreException;
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.keys.KeyStoreTools;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.cesecore.CesecoreException;
-import org.cesecore.ErrorCode;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.operator.OperatorCreationException;
+import org.bouncycastle.util.Properties;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
@@ -28,64 +52,62 @@ import org.cesecore.certificates.ca.ExtendedUserDataHandler;
 import org.cesecore.certificates.ca.IllegalNameException;
 import org.cesecore.certificates.ca.SignRequestSignatureException;
 import org.cesecore.certificates.ca.X509CAInfo;
+import org.cesecore.certificates.ca.catoken.CAToken;
+import org.cesecore.certificates.ca.catoken.CATokenConstants;
+import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceNotActiveException;
+import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceRequestException;
+import org.cesecore.certificates.ca.extendedservices.IllegalExtendedCAServiceRequestException;
 import org.cesecore.certificates.certificate.CertificateConstants;
+import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
 import org.cesecore.certificates.certificate.request.CertificateResponseMessage;
+import org.cesecore.certificates.certificate.request.MsKeyArchivalRequestMessage;
 import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificate.request.RequestMessageUtils;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
 import org.cesecore.certificates.certificate.request.X509ResponseMessage;
+import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.util.CertTools;
+import org.cesecore.keys.token.CryptoTokenSessionLocal;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.ejb.ca.auth.EndEntityAuthenticationSessionLocal;
+import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionLocal;
 import org.ejbca.core.ejb.ca.sign.SignSessionLocal;
 import org.ejbca.core.ejb.keyrecovery.KeyRecoverySessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.core.model.ca.WrongTokenTypeException;
+import org.ejbca.core.model.ca.caadmin.extendedcaservices.KeyRecoveryCAServiceRequest;
+import org.ejbca.core.model.ca.caadmin.extendedcaservices.KeyRecoveryCAServiceResponse;
 import org.ejbca.core.model.ra.CustomFieldException;
 import org.ejbca.core.model.ra.NotFoundException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
+import org.ejbca.core.model.ra.raadmin.EndEntityProfileNotFoundException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
+import org.ejbca.core.protocol.ssh.SshRequestMessage;
 import org.ejbca.cvc.exception.ConstructionException;
 import org.ejbca.cvc.exception.ParseException;
 
-import javax.annotation.Resource;
-import javax.ejb.EJB;
-import javax.ejb.SessionContext;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.lang.reflect.InvocationTargetException;
-import java.security.InvalidAlgorithmParameterException;
-import java.security.InvalidKeyException;
-import java.security.KeyStore;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.NoSuchProviderException;
-import java.security.SignatureException;
-import java.security.cert.CertificateEncodingException;
-import java.security.cert.CertificateException;
-import java.security.cert.X509Certificate;
-import java.security.spec.InvalidKeySpecException;
+import jakarta.annotation.Resource;
+import jakarta.ejb.EJB;
+import jakarta.ejb.SessionContext;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 /**
  * Combines EditUser (RA) with CertReq (CA) methods using transactions.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CertificateRequestSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class CertificateRequestSessionBean implements CertificateRequestSessionRemote, CertificateRequestSessionLocal {
 
@@ -97,9 +119,13 @@ public class CertificateRequestSessionBean implements CertificateRequestSessionR
     @EJB
     private AuthorizationSessionLocal authorizationSession;
     @EJB
+    private CAAdminSessionLocal caAdminSession;
+    @EJB
     private CaSessionLocal caSession;
     @EJB
     private CertificateProfileSessionLocal certificateProfileSession;
+    @EJB
+    private CryptoTokenSessionLocal cryptoTokenSessionLocal;
     @EJB
     private EndEntityAuthenticationSessionLocal authenticationSession;
     @EJB
@@ -120,90 +146,169 @@ public class CertificateRequestSessionBean implements CertificateRequestSessionR
     private SessionContext sessionContext;
 
     @Override
-    public byte[] processCertReq(AuthenticationToken admin, EndEntityInformation userdata, String req, int reqType, int responseType) 
+    public byte[] processCertReq(AuthenticationToken admin, EndEntityInformation userdata, String req, int reqType, int responseType)
             throws AuthorizationDeniedException, NotFoundException, InvalidKeyException, NoSuchAlgorithmException,
             InvalidKeySpecException, NoSuchProviderException, SignatureException, IOException, CertificateException,
             EndEntityProfileValidationException, ApprovalException, EjbcaException, CesecoreException, CertificateExtensionException {
         byte[] retval = null;
 
         // Check tokentype
-        if (userdata.getTokenType() != SecConst.TOKEN_SOFT_BROWSERGEN) {
+        if (userdata.getTokenType() != EndEntityConstants.TOKEN_USERGEN) {
             throw new WrongTokenTypeException("Error: Wrong Token Type of user, must be 'USERGENERATED' for PKCS10/SPKAC/CRMF/CVC requests");
         }
-        
+
         String password = userdata.getPassword();
         String username = userdata.getUsername();
         RequestMessage requestMessage;
         try {
             requestMessage = RequestMessageUtils.getRequestMessageFromType(username, password, req, reqType);
-        } catch (InvalidKeyException | SignRequestSignatureException | NoSuchAlgorithmException | NoSuchProviderException | SignatureException
-                | IOException e) {
+        } catch (InvalidKeyException | SignRequestSignatureException | NoSuchAlgorithmException | NoSuchProviderException | SignatureException e) {
             sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
             throw e;
+        } catch (IOException e) {
+            throw LogRedactionUtils.getRedactedException(e);
         } catch (ParseException | ConstructionException | NoSuchFieldException e) {
             sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
-            throw new EjbcaException(ErrorCode.FIELD_VALUE_NOT_VALID, e);
+            throw new EjbcaException(ErrorCode.FIELD_VALUE_NOT_VALID, LogRedactionUtils.getRedactedException(e));
         }
         CAInfo cainfo = caSession.getCAInfoInternal(userdata.getCAId());
-        if(cainfo.getCAType() == CAInfo.CATYPE_X509) {
+        if (cainfo == null) {
+            throw new CADoesntExistsException("CA with id " + userdata.getCAId() + " does not exist.");
+        }
+        if (cainfo.isUseUserStorage() && username != null) {
+            endEntityManagementSession.initializeEndEntityTransaction(username);
+        }
+        if (cainfo.getCAType() == CAInfo.CATYPE_X509) {
             String preProcessorClass = ((X509CAInfo) cainfo).getRequestPreProcessor();
             if (!StringUtils.isEmpty(preProcessorClass)) {
                 try {
                     ExtendedUserDataHandler extendedUserDataHandler = (ExtendedUserDataHandler) Class.forName(preProcessorClass).getDeclaredConstructor().newInstance();
                     requestMessage = extendedUserDataHandler.processRequestMessage(requestMessage, certificateProfileSession.getCertificateProfileName(userdata.getCertificateProfileId()));
-                    userdata.setDN(requestMessage.getRequestX500Name().toString());
+
+                    final X500Name x500NameFromRequest = requestMessage.getRequestX500Name(); 
+                    if (x500NameFromRequest != null && x500NameFromRequest.getRDNs().length > 0) {
+                        userdata.setDN(x500NameFromRequest.toString());
+                    }
                 } catch (InstantiationException | IllegalAccessException | ClassNotFoundException | IllegalArgumentException
                         | InvocationTargetException | NoSuchMethodException | SecurityException e) {
-                    throw new IllegalStateException("Request Preprocessor implementation " + preProcessorClass + " could not be instansiated.");
+                    throw new IllegalStateException("Request Preprocessor implementation " + preProcessorClass + " could not be instantiated.");
                 }
-
             }
         }
-        
+
         EndEntityProfile profile = endEntityProfileSession.getEndEntityProfile(userdata.getEndEntityProfileId());
+        if (profile == null) {
+            throw new EndEntityProfileNotFoundException("End Entity Profile with id " + userdata.getEndEntityProfileId() + " does not exist.");
+        }
         boolean isClearPwd = profile.isClearTextPasswordUsed() && profile.isClearTextPasswordDefault();
 
         // This is the secret sauce, do the end entity handling automagically here before we get the cert
         addOrEditUser(admin, userdata, isClearPwd, true);
         // Process request
         try {
-            
-            if (requestMessage != null) {
-                // If no username is supplied initially and the EEP has autogenerated username,
-                // requestMessage should be updated. RequestMessage is created before
-                // autogenerated username is calculated in addOrEditUser.
-                EndEntityProfile entityProfile = endEntityProfileSession.getEndEntityProfile(userdata.getEndEntityProfileId());
-                if (StringUtils.isEmpty(username) && entityProfile.isAutoGeneratedUsername()) {
-                    requestMessage.setUsername(userdata.getUsername());
-                }
-                // The same goes for password
-                if (StringUtils.isEmpty(password) && entityProfile.useAutoGeneratedPasswd()) {
-                    requestMessage.setPassword(userdata.getPassword());
-                }
-                retval = getCertResponseFromPublicKey(admin, requestMessage, responseType, userdata);
+            if (requestMessage == null) {
+                return retval;
             }
-        } catch (CertificateExtensionException | CertificateException | EjbcaException | CesecoreException e) {
+            KeyPair keyPairToArchive = null;
+            log.debug("reqtype: " + reqType + ", resptype: " + responseType);
+            if (reqType==CertificateConstants.CERT_REQ_TYPE_MS_KEY_ARCHIVAL) {
+                keyPairToArchive = validatePermissionsAndDecryptMsaeKeyPairToArchive(admin, (MsKeyArchivalRequestMessage)requestMessage, userdata);
+                log.info("Verified and retrieved private key for archival");
+            }
+
+            // If no username is supplied initially and the EEP has autogenerated username,
+            // requestMessage should be updated. RequestMessage is created before
+            // autogenerated username is calculated in addOrEditUser.
+            EndEntityProfile entityProfile = endEntityProfileSession.getEndEntityProfile(userdata.getEndEntityProfileId());
+            if (StringUtils.isEmpty(username) && entityProfile.isAutoGeneratedUsername()) {
+                requestMessage.setUsername(userdata.getUsername());
+            }
+            // The same goes for password
+            if (StringUtils.isEmpty(password) && entityProfile.useAutoGeneratedPasswd()) {
+                requestMessage.setPassword(userdata.getPassword());
+            }
+
+            retval = getCertResponseFromPublicKey(admin, requestMessage, responseType, userdata, keyPairToArchive);
+        } catch (CertificateExtensionException e) {
             sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
-            throw e;
-        } 
+            throw LogRedactionUtils.getRedactedException(e);
+        } catch (CertificateException e) {
+            sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
+            throw LogRedactionUtils.getRedactedException(e);
+        } catch (EjbcaException e) {
+            sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
+            throw LogRedactionUtils.getRedactedException(e);
+        } catch (CesecoreException e) {
+            sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
+            throw LogRedactionUtils.getRedactedException(e);
+        } finally {
+            /* BC property may be overriden by {@link validateAndGetMsaeKeyPairToArchive}, make sure to always remove*/
+            Properties.removeThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS);
+        }
         return retval;
+    }
+
+    /**
+     * Performs checks that the admin is authorized for key recovery and that Key Recovery is enabled in the EEP and system config setting.
+     * If the checks pass the KeyRecoveryCAService is called to decrypt the encrypted private key from the MS Key Archival request.
+     * @return the KeyPair, including the decrypted private key from the MS Key Archival request
+     */
+    private KeyPair validatePermissionsAndDecryptMsaeKeyPairToArchive(final AuthenticationToken admin, final MsKeyArchivalRequestMessage requestMessage,
+            final EndEntityInformation userData)
+            throws CertificateCreateException {
+        try {
+            if (!keyRecoverySession.authorizedToKeyRecover(admin, userData.getEndEntityProfileId())) {
+                throw new AuthorizationDeniedException("Admin not authorized for key recovery");
+            }
+            final boolean keyRecoveryEnabledInEndEntityProfile =
+                    endEntityProfileSession.getEndEntityProfile(userData.getEndEntityProfileId()).isKeyRecoverableUsed();
+            final boolean keyRecoveryEnabledInSystemConfig =
+                    ((GlobalConfiguration) globalConfigurationSession
+                    .getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID)).getEnableKeyRecovery();
+            if (!keyRecoveryEnabledInEndEntityProfile  || !keyRecoveryEnabledInSystemConfig) {
+                throw new CertificateCreateException("MS Key Archival request was received but key recovery needs to be enabled " +
+                        "in the System Configuration and for the End Entity Profile");
+            }
+            final CAToken caToken = caSession.getCA(admin, userData.getCAId()).getCAToken();
+            final KeyRecoveryCAServiceRequest decryptMsPrivateKeyRequest =
+                    new KeyRecoveryCAServiceRequest(KeyRecoveryCAServiceRequest.COMMAND_DECRYPT_MS_KEY_ARCHIVAL_PRIVKEY, requestMessage,
+                    caSession.getCA(admin, userData.getCAId()).getCAToken().getCryptoTokenId(),
+                    caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+            log.info("decrypting private key for archival");
+            Properties.setThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS, true);
+            final KeyRecoveryCAServiceResponse response = (KeyRecoveryCAServiceResponse) caAdminSession.extendedService(admin, userData.getCAId(),
+                    decryptMsPrivateKeyRequest);
+            return response.getKeyPair();
+        } catch (AuthorizationDeniedException | CADoesntExistsException | CertificateException | OperatorCreationException
+                | CryptoTokenOfflineException | ExtendedCAServiceRequestException | IllegalExtendedCAServiceRequestException
+                | ExtendedCAServiceNotActiveException e) {
+            throw new CertificateCreateException(e);
+        }
     }
 
     @Override
     public ResponseMessage processCertReq(AuthenticationToken admin, EndEntityInformation userdata, RequestMessage req, Class<? extends CertificateResponseMessage> responseClass)
             throws EndEntityExistsException, AuthorizationDeniedException, EndEntityProfileValidationException, EjbcaException, CesecoreException, CertificateExtensionException {
         // Check tokentype
-        if (userdata.getTokenType() != SecConst.TOKEN_SOFT_BROWSERGEN) {
+        if (userdata.getTokenType() != EndEntityConstants.TOKEN_USERGEN) {
             throw new WrongTokenTypeException("Error: Wrong Token Type of user, must be 'USERGENERATED' for PKCS10/SPKAC/CRMF/CVC requests");
         }
         CAInfo cainfo = caSession.getCAInfoInternal(userdata.getCAId());
+        if (cainfo.isUseUserStorage() && userdata.getUsername() != null) {
+            endEntityManagementSession.initializeEndEntityTransaction(userdata.getUsername());
+        }
         if(cainfo.getCAType() == CAInfo.CATYPE_X509) {
             String preProcessorClass = ((X509CAInfo) cainfo).getRequestPreProcessor();
             if (!StringUtils.isEmpty(preProcessorClass)) {
                 try {
                     ExtendedUserDataHandler extendedUserDataHandler = (ExtendedUserDataHandler) Class.forName(preProcessorClass).getDeclaredConstructor().newInstance();
                     req = extendedUserDataHandler.processRequestMessage(req, certificateProfileSession.getCertificateProfileName(userdata.getCertificateProfileId()));
-                    userdata.setDN(req.getRequestX500Name().toString());
+
+                    final X500Name x500NameFromRequest = req.getRequestX500Name(); 
+                    if (x500NameFromRequest != null && x500NameFromRequest.getRDNs().length > 0) {
+                        userdata.setDN(x500NameFromRequest.toString());
+                    }
+
                 } catch (InstantiationException | IllegalAccessException | ClassNotFoundException | IllegalArgumentException
                         | InvocationTargetException | NoSuchMethodException | SecurityException e) {
                     throw new IllegalStateException("Request Preprocessor implementation " + preProcessorClass + " could not be instansiated.");
@@ -211,7 +316,16 @@ public class CertificateRequestSessionBean implements CertificateRequestSessionR
 
             }
         }
-        
+
+        if(req instanceof SshRequestMessage) {
+            CertificateProfile cerificateProfile =
+                    certificateProfileSession.getCertificateProfile(userdata.getCertificateProfileId());
+            if(cerificateProfile!=null) {
+                // otherwise, properly logged exception will thrown later
+                ((SshRequestMessage) req).populateEndEntityData(userdata, cerificateProfile);
+            }
+        }
+
         // This is the secret sauce, do the end entity handling automagically here before we get the cert
         addOrEditUser(admin, userdata, false, true);
         ResponseMessage retval = null;
@@ -219,7 +333,7 @@ public class CertificateRequestSessionBean implements CertificateRequestSessionR
             retval = signSession.createCertificate(admin, req, responseClass, userdata);
         } catch (EjbcaException e) {
             sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
-            throw e;
+            throw LogRedactionUtils.getRedactedException(e);
         } catch (CertificateExtensionException e) {
             sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
             throw e;
@@ -287,20 +401,35 @@ public class CertificateRequestSessionBean implements CertificateRequestSessionR
      * @throws CertificateExtensionException if the request message contained invalid extensions
      */
     private byte[] getCertResponseFromPublicKey(AuthenticationToken admin, RequestMessage msg, int responseType,
-            EndEntityInformation userData) throws EjbcaException, CesecoreException, CertificateEncodingException, CertificateException,
+            EndEntityInformation userData, KeyPair keyPairToArchive) throws EjbcaException, CesecoreException, CertificateEncodingException, CertificateException,
             AuthorizationDeniedException, CertificateExtensionException {
         byte[] retval = null;
         Class<X509ResponseMessage> respClass = X509ResponseMessage.class;
         ResponseMessage resp = signSession.createCertificate(admin, msg, respClass, userData);
-        X509Certificate cert = CertTools.getCertfromByteArray(resp.getResponseMessage(), X509Certificate.class);
+        // TODO: in case of exception need to send a signed response with different cMCStatus
+        Certificate cert = CertTools.getCertfromByteArray(resp.getResponseMessage(), Certificate.class);
         if (responseType == CertificateConstants.CERT_RES_TYPE_CERTIFICATE) {
             retval = cert.getEncoded();
         }
+        if (keyPairToArchive!=null) {
+            // archive the MSAE keypair
+            // see KeyStoreCreateSessionBean.finishProcessingAndStoreKeys
+            keyRecoverySession.addKeyRecoveryData(admin, EJBTools.wrap(cert), userData.getUsername(), EJBTools.wrap(keyPairToArchive));
+        }
+        if (!"X.509".equals(cert.getType()) && (responseType == CertificateConstants.CERT_RES_TYPE_PKCS7 ||
+                responseType == CertificateConstants.CERT_RES_TYPE_PKCS7WITHCHAIN ||
+                responseType == CertificateConstants.CERT_RES_TYPE_CMCFULLPKI)) {
+            log.info("Certificate response type PKCS7/PKCS7withChain/CMC can only be used with X.509 certificates, not " + cert.getType());
+        }
+        if (responseType == CertificateConstants.CERT_RES_TYPE_CMCFULLPKI) {
+            retval = signSession.createCmcFullPkiResponse(admin, userData.getCAId(), (X509Certificate)cert,
+                                                                                (MsKeyArchivalRequestMessage) msg);
+        }
         if (responseType == CertificateConstants.CERT_RES_TYPE_PKCS7) {
-            retval = signSession.createPKCS7(admin, cert, false);
+            retval = signSession.createPKCS7(admin, (X509Certificate)cert, false, userData.getEndEntityProfileId());
         }
         if (responseType == CertificateConstants.CERT_RES_TYPE_PKCS7WITHCHAIN) {
-            retval = signSession.createPKCS7(admin, cert, true);
+            retval = signSession.createPKCS7(admin, (X509Certificate)cert, true, userData.getEndEntityProfileId());
         }
         return retval;
     }
@@ -342,31 +471,20 @@ public class CertificateRequestSessionBean implements CertificateRequestSessionR
             String username = userdata.getUsername();
             int caid = userdata.getCAId();
             KeyStore keyStore = keyStoreCreateSession.generateOrKeyRecoverToken(admin, username, password, caid, keyspec, keyalg, null, null,
-                    createJKS ? SecConst.TOKEN_SOFT_JKS : SecConst.TOKEN_SOFT_P12, loadkeys, savekeys,
+                    createJKS ? EndEntityConstants.TOKEN_SOFT_JKS : EndEntityConstants.TOKEN_SOFT_P12, loadkeys, savekeys,
                     reusecertificate, endEntityProfileId);
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            keyStore.store(baos, password.toCharArray());
-            ret = baos.toByteArray();
-        } catch (NoSuchAlgorithmException e) {
+            ret = KeyStoreTools.getAsByteArray(keyStore, password);
+        } catch (NoSuchAlgorithmException | InvalidKeySpecException | InvalidAlgorithmParameterException e) {
             sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
             throw e;
-        } catch (InvalidKeySpecException e) {
-            sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
-            throw e;
-        } catch (IOException e) {
-            sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
-            throw new IllegalStateException(e);
         } catch (CertificateException e) {
             sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
-            throw e;
-        } catch (InvalidAlgorithmParameterException e) {
-            sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
-            throw e;
+            throw LogRedactionUtils.getRedactedException(e);
         } catch (RuntimeException e) {
-            throw e;
+            throw new RuntimeException(LogRedactionUtils.getRedactedException(e));
         } catch (Exception e) {
             sessionContext.setRollbackOnly(); // This is an application exception so it wont trigger a roll-back automatically
-            throw new KeyStoreException(e);
+            throw new KeyStoreException(LogRedactionUtils.getRedactedException(e));
         }
         return ret;
     }

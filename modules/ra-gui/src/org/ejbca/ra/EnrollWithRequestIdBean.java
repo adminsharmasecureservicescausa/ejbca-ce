@@ -14,7 +14,6 @@ package org.ejbca.ra;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.Serializable;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
@@ -23,36 +22,20 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Set;
 
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.faces.application.FacesMessage;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ManagedProperty;
-import javax.faces.bean.ViewScoped;
-import javax.faces.component.UIComponent;
-import javax.faces.context.ExternalContext;
-import javax.faces.context.FacesContext;
-import javax.faces.model.SelectItem;
-import javax.faces.validator.ValidatorException;
-import javax.servlet.http.HttpServletRequest;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.cms.CMSException;
-import org.cesecore.ErrorCode;
+import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.IllegalNameException;
+import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
 import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificate.request.RequestMessageUtils;
@@ -60,14 +43,11 @@ import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.ExtendedInformation;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.config.CesecoreConfiguration;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+import org.cesecore.roles.management.RoleSessionLocal;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.EjbcaException;
+import org.ejbca.core.ejb.authorization.AuthorizationSystemSession;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.approval.ApprovalDataVO;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.ApprovalRequest;
@@ -84,10 +64,27 @@ import org.ejbca.core.model.ra.CustomFieldException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
 
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.component.UIComponent;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.validator.ValidatorException;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
+import jakarta.servlet.http.HttpServletRequest;
+
 /**
  * Managed bean that backs up the enrollwithrequestid.xhtml page
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class EnrollWithRequestIdBean implements Serializable {
 
@@ -98,15 +95,17 @@ public class EnrollWithRequestIdBean implements Serializable {
     
     @EJB
     private RaMasterApiProxyBeanLocal raMasterApiProxyBean;
+    @EJB
+    private RoleSessionLocal roleSession;
 
-    @ManagedProperty(value = "#{raAuthenticationBean}")
+    @Inject
     private RaAuthenticationBean raAuthenticationBean;
 
     public void setRaAuthenticationBean(final RaAuthenticationBean raAuthenticationBean) {
         this.raAuthenticationBean = raAuthenticationBean;
     }
 
-    @ManagedProperty(value = "#{raLocaleBean}")
+    @Inject
     protected RaLocaleBean raLocaleBean;
 
     public void setRaLocaleBean(final RaLocaleBean raLocaleBean) {
@@ -116,6 +115,8 @@ public class EnrollWithRequestIdBean implements Serializable {
     private CertificateProfile certificateProfile;
     private String requestUsername;
     private String selectedAlgorithm;
+    private String selectedAlgorithmUiRepresentation;
+    private String alternativeAlgorithmFromCsrUiRepresentation = "";
     private String certificateRequest;
     private int requestStatus;
     private EndEntityInformation endEntityInformation;
@@ -124,6 +125,9 @@ public class EnrollWithRequestIdBean implements Serializable {
     protected IdNameHashMap<EndEntityProfile> authorizedEndEntityProfiles = new IdNameHashMap<>();
     private boolean isCsrChanged;
     private boolean isKeyRecovery;
+    private boolean statusAllowsEnrollment;
+    private boolean deletePublicAccessRole = true;
+    private boolean deletePublicAccessRoleRendered;
 
     @PostConstruct
     protected void postConstruct() {
@@ -171,14 +175,15 @@ public class EnrollWithRequestIdBean implements Serializable {
                 } else {
                     requestUsername = raApprovalRequestInfo.getEditableData().getUsername();
                 }
-                endEntityInformation = raMasterApiProxyBean.searchUserWithoutViewEndEntityAccessRule(raAuthenticationBean.getAuthenticationToken(), requestUsername);
-                if (endEntityInformation == null) {
+                final EndEntityInformation eei = raMasterApiProxyBean.searchUserWithoutViewEndEntityAccessRule(raAuthenticationBean.getAuthenticationToken(), requestUsername);
+                if (eei == null) {
                     log.error("Could not find endEntity for the username='" + requestUsername + "'");
-                }else if(endEntityInformation.getStatus() == EndEntityConstants.STATUS_GENERATED){
+                } else if (eei.getStatus() == EndEntityConstants.STATUS_GENERATED) {
                     raLocaleBean.addMessageInfo("enrollwithrequestid_enrollment_with_request_id_has_already_been_finalized", Integer.parseInt(requestId));
-                }else{
+                } else {
                     raLocaleBean.addMessageInfo("enrollwithrequestid_request_with_request_id_has_been_approved", Integer.parseInt(requestId));
                 }
+                setEndEntityInformation(eei);
                 break;
             case ApprovalDataVO.STATUS_EXPIRED:
             case ApprovalDataVO.STATUS_EXPIREDANDNOTIFIED:
@@ -195,8 +200,8 @@ public class EnrollWithRequestIdBean implements Serializable {
     }
 
     public boolean isFinalizeEnrollmentRendered() {
-        return (requestStatus == ApprovalDataVO.STATUS_APPROVED || requestStatus == ApprovalDataVO.STATUS_EXECUTED) && endEntityInformation != null &&
-                (endEntityInformation.getStatus() == EndEntityConstants.STATUS_NEW || endEntityInformation.getStatus() == EndEntityConstants.STATUS_KEYRECOVERY);
+        return (requestStatus == ApprovalDataVO.STATUS_APPROVED || requestStatus == ApprovalDataVO.STATUS_EXECUTED) &&
+                statusAllowsEnrollment;
     }
 
     public void generateCertificatePem() {
@@ -204,7 +209,7 @@ public class EnrollWithRequestIdBean implements Serializable {
         if (generatedToken != null) {
             try {
                 Certificate certificate = CertTools.getCertfromByteArray(generatedToken, Certificate.class);
-                byte[] pemToDownload = CertTools.getPemFromCertificateChain(Arrays.asList(certificate));
+                byte[] pemToDownload = CertTools.getPemFromCertificateChain(List.of(certificate));
                 downloadToken(pemToDownload, "application/octet-stream", ".pem");
             } catch (CertificateParsingException | CertificateEncodingException e) {
                 log.info(e);
@@ -268,6 +273,21 @@ public class EnrollWithRequestIdBean implements Serializable {
             raLocaleBean.addMessageInfo("enroll_unauthorized_operation", e.getMessage());
             log.info(raAuthenticationBean.getAuthenticationToken() + " is not authorized to execute this operation", e);
         } catch (EjbcaException e) {
+            
+            // Show Validator exception
+            // EjbcaException -> CertificateCreateException -> ValidationException
+            if (e.getCause()!=null && 
+                    e.getCause().getClass().equals(CertificateCreateException.class) &&
+                    e.getCause().getCause()!=null && 
+                    e.getCause().getCause().getClass().equals(
+                                org.cesecore.keys.validation.ValidationException.class)) {
+                String validationErrorOutMessage = e.getCause().getCause().getMessage();
+                String[] validationErrorOutLines = validationErrorOutMessage.split("ERROUT:");
+                raLocaleBean.addMessageError("enroll_keystore_could_not_be_generated", getEndEntityInformation().getUsername(), 
+                        Arrays.asList(validationErrorOutLines));
+                return;
+            }
+            
             ErrorCode errorCode = EjbcaException.getErrorCode(e);
             if (errorCode != null) {
                 if (errorCode.equals(ErrorCode.LOGIN_ERROR)) {
@@ -305,6 +325,19 @@ public class EnrollWithRequestIdBean implements Serializable {
             getEndEntityInformation().getExtendedInformation().setCertificateRequest(binaryReqBytes);
         }
         generateCertificateAfterCheck();
+        removePublicRoleIfNeeded();
+    }
+
+    private void removePublicRoleIfNeeded() {
+        if (generatedToken != null && isDeletePublicAccessRoleRendered() && isDeletePublicAccessRole()) {
+            try {
+                final AlwaysAllowLocalAuthenticationToken adminToken = new AlwaysAllowLocalAuthenticationToken("DeleteRoleAfterSuperadminEnrollment");
+                roleSession.deleteRoleIdempotent(adminToken, null, AuthorizationSystemSession.PUBLIC_ACCESS_ROLE);
+            } catch (AuthorizationDeniedException e) {
+                raLocaleBean.addMessageError("enrolle_failed_delete_role");
+                log.error("Not authorized to create CA: " + e.getMessage());
+            }
+        }
     }
 
     public void generateKeyStoreJks() {
@@ -453,7 +486,7 @@ public class EnrollWithRequestIdBean implements Serializable {
                     log.info("Keystore could not be generated for user " + endEntityInformation.getUsername()+": "+e.getMessage()+", "+errorCode);
                 } else {
                     raLocaleBean.addMessageError(errorCode);
-                    log.info("Exception generating keystore. Error Code: " + errorCode, e);
+                    log.info("Exception generating keystore. Error Code: " + errorCode, LogRedactionUtils.getRedactedThrowable(e));
                 }
             } else {
                 raLocaleBean.addMessageError("enroll_keystore_could_not_be_generated", endEntityInformation.getUsername(), e.getMessage());
@@ -461,13 +494,15 @@ public class EnrollWithRequestIdBean implements Serializable {
             }
             return;
         } catch (Exception e){
-            raLocaleBean.addMessageError("enroll_keystore_could_not_be_generated", endEntityInformation.getUsername(), e.getMessage());
+            raLocaleBean.addMessageError("enroll_keystore_could_not_be_generated", endEntityInformation.getUsername(),  e.getMessage());
             log.info("Keystore could not be generated for user " + endEntityInformation.getUsername());
         }
+        
+        removePublicRoleIfNeeded();
     }
 
     public boolean isRenderGenerateCertificate(){
-        if (isUserGeneratedToken()) {
+        if (isUserGeneratedToken() && endEntityInformation.getStatus() != EndEntityConstants.STATUS_KEYRECOVERY) {
             // If CSR is already uploaded, load its key algorithm and display it to end user
             if (isCsrPreSet() && !isCsrChanged) {
                 selectKeyAlgorithmFromCsr();
@@ -497,11 +532,12 @@ public class EnrollWithRequestIdBean implements Serializable {
             return false;
         }
         final String availableKeyStores = endEntityProfile.getValue(EndEntityProfile.AVAILKEYSTORE, 0);
-        return availableKeyStores != null && availableKeyStores.contains(String.valueOf(SecConst.TOKEN_SOFT_JKS));
+        return availableKeyStores != null && availableKeyStores.contains(String.valueOf(EndEntityConstants.TOKEN_SOFT_JKS));
     }
 
     public boolean isRenderGenerateKeyStorePkcs12(){
-        if (endEntityInformation.getTokenType() == EndEntityConstants.TOKEN_USERGEN){
+        if (endEntityInformation.getTokenType() == EndEntityConstants.TOKEN_USERGEN  && 
+                endEntityInformation.getStatus() != EndEntityConstants.STATUS_KEYRECOVERY){
             return false;
         }
         KeyToValueHolder<EndEntityProfile> holder = authorizedEndEntityProfiles.get(endEntityInformation.getEndEntityProfileId());
@@ -513,7 +549,7 @@ public class EnrollWithRequestIdBean implements Serializable {
             return false;
         }
         String availableKeyStores = endEntityProfile.getValue(EndEntityProfile.AVAILKEYSTORE, 0);
-        return availableKeyStores != null && availableKeyStores.contains(String.valueOf(SecConst.TOKEN_SOFT_P12));
+        return availableKeyStores != null && availableKeyStores.contains(String.valueOf(EndEntityConstants.TOKEN_SOFT_P12));
     }
 
     public boolean isRenderGenerateKeyStoreBcfks() {
@@ -529,7 +565,7 @@ public class EnrollWithRequestIdBean implements Serializable {
             return false;
         }
         String availableKeyStores = endEntityProfile.getValue(EndEntityProfile.AVAILKEYSTORE, 0);
-        return availableKeyStores != null && availableKeyStores.contains(String.valueOf(SecConst.TOKEN_SOFT_BCFKS));
+        return availableKeyStores != null && availableKeyStores.contains(String.valueOf(EndEntityConstants.TOKEN_SOFT_BCFKS));
     }
 
     public boolean isRenderGenerateKeyStorePem(){
@@ -545,7 +581,7 @@ public class EnrollWithRequestIdBean implements Serializable {
             return false;
         }
         String availableKeyStores = endEntityProfile.getValue(EndEntityProfile.AVAILKEYSTORE, 0);
-        return availableKeyStores != null && availableKeyStores.contains(String.valueOf(SecConst.TOKEN_SOFT_PEM));
+        return availableKeyStores != null && availableKeyStores.contains(String.valueOf(EndEntityConstants.TOKEN_SOFT_PEM));
     }
 
     /**
@@ -566,6 +602,10 @@ public class EnrollWithRequestIdBean implements Serializable {
                endEntityInformation.getExtendedInformation().getKeyStoreAlgorithmType() != null &&
                endEntityInformation.getStatus() != EndEntityConstants.STATUS_KEYRECOVERY;
     }
+    
+    public boolean isKeyRecoveryOperation() {
+        return getEndEntityInformation().getStatus() == EndEntityConstants.STATUS_KEYRECOVERY;
+    }
 
     /**
      * Checks if a CSR has been uploaded in an earlier stage (before the finalize enrollment stage)
@@ -575,30 +615,31 @@ public class EnrollWithRequestIdBean implements Serializable {
         return endEntityInformation.getExtendedInformation() != null && endEntityInformation.getExtendedInformation().getCertificateRequest() != null;
     }
 
-    private final void downloadToken(byte[] token, String responseContentType, String fileExtension) {
+    protected final void downloadToken(byte[] token, String responseContentType, String fileExtension) {
         if (token == null) {
             return;
         }
-        //Download the token
-        FacesContext fc = FacesContext.getCurrentInstance();
-        ExternalContext ec = fc.getExternalContext();
-        ec.responseReset(); // Some JSF component library or some Filter might have set some headers in the buffer beforehand. We want to get rid of them, else it may collide.
-        ec.setResponseContentType(responseContentType);
-        ec.setResponseContentLength(token.length);
-        String fileName = CertTools.getPartFromDN(endEntityInformation.getDN(), "CN");
+        // Download the token
+        String fileName = DnComponents.getPartFromDN(endEntityInformation.getDN(), "CN");
         if(fileName == null){
-            fileName = "certificatetoken";
+            //If there was no Common Name, see if there's a dnsName
+            String subjectAltName = endEntityInformation.getSubjectAltName();
+            if(StringUtils.isNotEmpty(subjectAltName)) {
+                final List<String> dnsNames = DnComponents.getPartsFromDN(subjectAltName, "dNSName");
+                if(!dnsNames.isEmpty()) {
+                    fileName = dnsNames.get(0);   
+                }
+            }
+            if(fileName == null){
+                //Otherwise default to "certificatetoken"
+                fileName = "certificatetoken";
+            }       
         }
-
-        final String filename = StringTools.stripFilename(fileName + fileExtension);
-        ec.setResponseHeader("Content-Disposition", "attachment; filename=\"" + filename + "\""); // The Save As popup magic is done here. You can give it any file name you want, this only won't work in MSIE, it will use current request URL as file name instead.
-        try (final OutputStream output = ec.getResponseOutputStream()) {
-            output.write(token);
-            output.flush();
-            fc.responseComplete(); // Important! Otherwise JSF will attempt to render the response which obviously will fail since it's already written with a file and closed.
+        try {
+            DownloadHelper.sendFile(token, responseContentType, fileName + fileExtension);
         } catch (IOException e) {
-            log.info("Token " + filename + " could not be downloaded", e);
-            raLocaleBean.addMessageError("enroll_token_could_not_be_downloaded", filename);
+            log.info("Token " + fileName + " could not be downloaded", e);
+            raLocaleBean.addMessageError("enroll_token_could_not_be_downloaded", fileName);
         }
     }
 
@@ -642,6 +683,7 @@ public class EnrollWithRequestIdBean implements Serializable {
                 final String keySpecification = AlgorithmTools.getKeySpecification(certRequest.getRequestPublicKey());
                 final String keyAlgorithm = AlgorithmTools.getKeyAlgorithm(certRequest.getRequestPublicKey());
                 selectedAlgorithm = keyAlgorithm + " " + keySpecification; // Save for later use
+                setAlgorithmUiRepresentationString(keyAlgorithm, keySpecification);
             } catch (InvalidKeyException | NoSuchAlgorithmException e) {
                 throw new ValidatorException(new FacesMessage(raLocaleBean.getMessage("enroll_unknown_key_algorithm")));
             } catch (NoSuchProviderException e) {
@@ -649,42 +691,21 @@ public class EnrollWithRequestIdBean implements Serializable {
             }
         }
     }
+    
+    protected void setAlgorithmUiRepresentationString(String alg, String spec ) {
+        selectedAlgorithmUiRepresentation = alg.equals(spec)? alg : alg + " " + spec;
+    }
 
+    protected void setAlternativeAlgorithmUiRepresentation(String alg, String spec) {
+        if (alg == null && spec == null) {
+            alternativeAlgorithmFromCsrUiRepresentation = null;
+        } else {
+            alternativeAlgorithmFromCsrUiRepresentation = alg.equals(spec) ? alg : alg + " " + spec;
+        }
+    }
     /** Validate an uploaded CSR and store the extracted key algorithm and CSR for later use. */
     public void validateCsr(FacesContext context, UIComponent component, Object value) throws ValidatorException {
-        selectedAlgorithm = null;
-        final String valueStr = value.toString();
-        if (valueStr != null && valueStr.length() > EnrollMakeNewRequestBean.MAX_CSR_LENGTH) {
-            log.info("CSR uploaded was too large: "+valueStr.length());
-            throw new ValidatorException(new FacesMessage(raLocaleBean.getMessage("enroll_invalid_certificate_request")));
-        }
-        RequestMessage certificateRequestMessage = RequestMessageUtils.parseRequestMessage(valueStr.getBytes());
-        if (certificateRequestMessage == null) {
-            throw new ValidatorException(new FacesMessage(raLocaleBean.getMessage("enroll_invalid_certificate_request")));
-        }
-        //Get public key algorithm from CSR and check if it's allowed in certificate profile
-        try {
-            final String keySpecification = AlgorithmTools.getKeySpecification(certificateRequestMessage.getRequestPublicKey());
-            final String keyAlgorithm = AlgorithmTools.getKeyAlgorithm(certificateRequestMessage.getRequestPublicKey());
-            // If we have an End Entity, use this to verify that the algorithm and keyspec are allowed
-            final CertificateProfile certificateProfile = getCertificateProfile();
-            if (certificateProfile != null) {
-                if (!certificateProfile.isKeyTypeAllowed(keyAlgorithm, keySpecification)) {
-                    throw new ValidatorException(new FacesMessage(raLocaleBean.getMessage("enroll_key_algorithm_is_not_available", keyAlgorithm + "_" + keySpecification)));
-                }
-            } else {
-                if (log.isDebugEnabled()) {
-                    log.debug("Ignoring algorithm validation on CSR because we can not find a Certificate Profile for request with ID: " + requestId);
-                }
-            }
-            selectedAlgorithm = keyAlgorithm + " " + keySpecification; // Save for later use
-            // For yet unknown reasons, the setter is never when invoked during AJAX request
-            certificateRequest = value.toString();
-        } catch (InvalidKeyException | NoSuchAlgorithmException e) {
-            throw new ValidatorException(new FacesMessage(raLocaleBean.getMessage("enroll_unknown_key_algorithm")));
-        } catch (NoSuchProviderException e) {
-            throw new RuntimeException(e.getMessage());
-        }
+        RaCsrTools.validateCsr(value, this, raLocaleBean, getCertificateProfile(), requestId, false);
     }
 
     public boolean isRenderPassword() {
@@ -704,83 +725,32 @@ public class EnrollWithRequestIdBean implements Serializable {
 
     /** @return the current availableAlgorithms as determined by state of dependencies */
     public List<SelectItem> getAvailableAlgorithmSelectItems() {
-        final List<SelectItem> availableAlgorithmSelectItems = new ArrayList<>();
-        final CertificateProfile certificateProfile = getCertificateProfile();
-        if (certificateProfile!=null) {
-            final List<String> availableKeyAlgorithms = certificateProfile.getAvailableKeyAlgorithmsAsList();
-            final List<Integer> availableBitLengths = certificateProfile.getAvailableBitLengthsAsList();
-            if (availableKeyAlgorithms.contains(AlgorithmConstants.KEYALGORITHM_DSA)) {
-                for (final int availableBitLength : availableBitLengths) {
-                    if (availableBitLength == 1024) {
-                        availableAlgorithmSelectItems.add(new SelectItem(AlgorithmConstants.KEYALGORITHM_DSA + "_" + availableBitLength,
-                                AlgorithmConstants.KEYALGORITHM_DSA + " " + availableBitLength + " bits"));
-                    }
+        final List<SelectItem> availableAlgorithmSelectItems = RaAvailableAlgorithmsTool
+                .getAvailableAlgorithmSelectItems(getCertificateProfile(), raLocaleBean.getMessage("enroll_select_ka_nochoice"));
+        availableAlgorithmSelectItems.sort(EnrollMakeNewRequestBean.selectItemComparator);
+        return availableAlgorithmSelectItems;
+    }
+
+    public boolean canEndEntityEnroll(final EndEntityInformation endEntity) {
+        // raMasterApiProxyBean.isAllowedToEnrollByStatus is not available if the CA runs an
+        // older version than 7.10.0, so only call it if needed.
+        if (endEntity == null) {
+            return false;
+        }
+        int status = endEntity.getStatus();
+        if (status == EndEntityConstants.STATUS_NEW || status == EndEntityConstants.STATUS_FAILED ||
+            status == EndEntityConstants.STATUS_INPROCESS || status == EndEntityConstants.STATUS_KEYRECOVERY) {
+            return true;
+        } else {
+            if (raMasterApiProxyBean.canEndEntityEnroll(raAuthenticationBean.getAuthenticationToken(), endEntity.getUsername())) {
+                return true;
+            } else {
+                if (log.isDebugEnabled()) {
+                    log.debug("Wrong End Entity status for the username='" + endEntity.getUsername() + "', "+endEntity.getStatus());
                 }
-            }
-            if (availableKeyAlgorithms.contains(AlgorithmConstants.KEYALGORITHM_RSA)) {
-                for (final int availableBitLength : availableBitLengths) {
-                    if (availableBitLength >= 1024) {
-                        availableAlgorithmSelectItems.add(new SelectItem(AlgorithmConstants.KEYALGORITHM_RSA + "_" + availableBitLength,
-                                AlgorithmConstants.KEYALGORITHM_RSA + " " + availableBitLength + " bits"));
-                    }
-                }
-            }
-            if (availableKeyAlgorithms.contains(AlgorithmConstants.KEYALGORITHM_ED25519)) {
-                availableAlgorithmSelectItems.add(new SelectItem(AlgorithmConstants.KEYALGORITHM_ED25519,
-                        AlgorithmConstants.KEYALGORITHM_ED25519));
-            }
-            if (availableKeyAlgorithms.contains(AlgorithmConstants.KEYALGORITHM_ED448)) {
-                availableAlgorithmSelectItems.add(new SelectItem(AlgorithmConstants.KEYALGORITHM_ED448,
-                        AlgorithmConstants.KEYALGORITHM_ED448));
-            }
-            if (availableKeyAlgorithms.contains(AlgorithmConstants.KEYALGORITHM_ECDSA)) {
-                final Set<String> ecChoices = new HashSet<>();
-                if (certificateProfile.getAvailableEcCurvesAsList().contains(CertificateProfile.ANY_EC_CURVE)) {
-                    for (final String ecNamedCurve : AlgorithmTools.getNamedEcCurvesMap(false).keySet()) {
-                        if (CertificateProfile.ANY_EC_CURVE.equals(ecNamedCurve)) {
-                            continue;
-                        }
-                        final int bitLength = AlgorithmTools.getNamedEcCurveBitLength(ecNamedCurve);
-                        if (availableBitLengths.contains(Integer.valueOf(bitLength))) {
-                            ecChoices.add(ecNamedCurve);
-                        }
-                    }
-                }
-                ecChoices.addAll(certificateProfile.getAvailableEcCurvesAsList());
-                ecChoices.remove(CertificateProfile.ANY_EC_CURVE);
-                final List<String> ecChoicesList = new ArrayList<>(ecChoices);
-                Collections.sort(ecChoicesList);
-                for (final String ecNamedCurve : ecChoicesList) {
-                    if (!AlgorithmTools.isKnownAlias(ecNamedCurve)) {
-                        log.warn("Ignoring unknown curve " + ecNamedCurve + " from being displayed in the RA web.");
-                        continue;
-                    }
-                    availableAlgorithmSelectItems.add(new SelectItem(AlgorithmConstants.KEYALGORITHM_ECDSA + "_" + ecNamedCurve, AlgorithmConstants.KEYALGORITHM_ECDSA + " "
-                                    + StringTools.getAsStringWithSeparator(" / ", AlgorithmTools.getAllCurveAliasesFromAlias(ecNamedCurve))));
-                }
-            }
-            for (final String algName : CesecoreConfiguration.getExtraAlgs()) {
-                if (availableKeyAlgorithms.contains(CesecoreConfiguration.getExtraAlgTitle(algName))) {
-                    for (final String subAlg : CesecoreConfiguration.getExtraAlgSubAlgs(algName)) {
-                        final String name = CesecoreConfiguration.getExtraAlgSubAlgName(algName, subAlg);
-                        final int bitLength = AlgorithmTools.getNamedEcCurveBitLength(name);
-                        if (availableBitLengths.contains(Integer.valueOf(bitLength))) {
-                            availableAlgorithmSelectItems.add(new SelectItem(CesecoreConfiguration.getExtraAlgTitle(algName) + "_" + name,
-                                    CesecoreConfiguration.getExtraAlgSubAlgTitle(algName, subAlg)));
-                        } else {
-                            if (log.isTraceEnabled()) {
-                                log.trace("Excluding " + name + " from enrollment options since bit length " + bitLength + " is not available.");
-                            }
-                        }
-                    }
-                }
-            }
-            if (availableAlgorithmSelectItems.size() < 1) {
-                availableAlgorithmSelectItems.add(new SelectItem(null, raLocaleBean.getMessage("enroll_select_ka_nochoice"), raLocaleBean.getMessage("enroll_select_ka_nochoice"), true));
+                return false;
             }
         }
-        EnrollMakeNewRequestBean.sortSelectItemsByLabel(availableAlgorithmSelectItems);
-        return availableAlgorithmSelectItems;
     }
 
     //-----------------------------------------------------------------
@@ -794,6 +764,11 @@ public class EnrollWithRequestIdBean implements Serializable {
     /** @param endEntityInformation EEI to be set*/
     public void setEndEntityInformation(EndEntityInformation endEntityInformation) {
         this.endEntityInformation = endEntityInformation;
+        statusAllowsEnrollment = canEndEntityEnroll(endEntityInformation);
+    }
+
+    public boolean isStatusAllowsEnrollment() {
+        return statusAllowsEnrollment;
     }
 
      /** @return the requestId */
@@ -820,6 +795,21 @@ public class EnrollWithRequestIdBean implements Serializable {
     public String getSelectedAlgorithm() {
         return selectedAlgorithm;
     }
+    
+    public String getSelectedAlgorithmUiRepresentation() {
+        return selectedAlgorithmUiRepresentation;
+    }
+    
+    /**
+     * @return the current alternative key algorithm as UI representation
+     */
+    public String getAlternativeAlgorithmUiRepresentation() {
+        return alternativeAlgorithmFromCsrUiRepresentation;
+    }
+    
+    public boolean isHybrid() {
+        return StringUtils.isNotEmpty(alternativeAlgorithmFromCsrUiRepresentation);
+    }
 
     /** @param selectedAlgorithm sets the algorithm and key size to be used for keystore / certificate enrollment. Format: 'algorithm keysize'*/
     public void setSelectedAlgorithm(String selectedAlgorithm) {
@@ -839,6 +829,9 @@ public class EnrollWithRequestIdBean implements Serializable {
     }
 
     public String getPreSetKeyAlgorithm() {
+        if (endEntityInformation.getExtendedInformation() == null) {
+            return null;
+        }
         final String subType = endEntityInformation.getExtendedInformation().getKeyStoreAlgorithmSubType(); // can be null, but that's ok
         return endEntityInformation.getExtendedInformation().getKeyStoreAlgorithmType() + (subType != null ? (" " + subType) : "");
     }
@@ -877,5 +870,21 @@ public class EnrollWithRequestIdBean implements Serializable {
             }
         }
         return result;
+    }
+
+    public boolean isDeletePublicAccessRole() {
+        return deletePublicAccessRole;
+    }
+
+    public void setDeletePublicAccessRole(boolean deletePublicAccessRole) {
+        this.deletePublicAccessRole = deletePublicAccessRole;
+    }
+
+    public boolean isDeletePublicAccessRoleRendered(){
+        return deletePublicAccessRoleRendered;
+    }
+
+    public void setDeletePublicAccessRoleRendered(boolean deletePublicAccessRoleRendered) {
+        this.deletePublicAccessRoleRendered = deletePublicAccessRoleRendered;
     }
 }

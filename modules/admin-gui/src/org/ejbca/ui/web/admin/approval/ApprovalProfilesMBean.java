@@ -14,26 +14,23 @@ package org.ejbca.ui.web.admin.approval;
 
 import java.io.Serializable;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.SessionScoped;
-import javax.faces.model.ListDataModel;
+import jakarta.ejb.EJB;
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.model.ListDataModel;
+import jakarta.inject.Named;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
-import org.cesecore.util.StringTools;
 import org.ejbca.core.ejb.approval.ApprovalProfileDoesNotExistException;
 import org.ejbca.core.ejb.approval.ApprovalProfileExistsException;
 import org.ejbca.core.ejb.approval.ApprovalProfileSessionLocal;
@@ -42,17 +39,20 @@ import org.ejbca.core.model.approval.profile.ApprovalProfile;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.ui.web.admin.BaseManagedBean;
 
+import com.keyfactor.util.StringTools;
+
 /**
  * JSF MBean backing the approval profiles page.
  *
  */
 @SessionScoped
-@ManagedBean(name="approvalProfilesMBean")
+@Named("approvalProfilesMBean")
 public class ApprovalProfilesMBean extends BaseManagedBean implements Serializable {
 
     private static final long serialVersionUID = -2452049885728885525L;
         
-    public class ApprovalProfileGuiInfo {
+    public class ApprovalProfileGuiInfo implements Serializable {
+        private static final long serialVersionUID = 1L;
         private final int id;
         private final String name;
         public ApprovalProfileGuiInfo(final int id, final String name) {
@@ -74,7 +74,8 @@ public class ApprovalProfilesMBean extends BaseManagedBean implements Serializab
     private boolean renameInProgress = false;
     private boolean deleteInProgress = false;
     private boolean addFromTemplateInProgress = false;
-    private ListDataModel<ApprovalProfileGuiInfo> approvalProfilesList = null;
+    private transient ListDataModel<ApprovalProfileGuiInfo> approvalProfilesList = null;
+    private ArrayList<ApprovalProfileGuiInfo> approvalProfiles = null;
     private String approvalProfileName = "";
     private Integer selectedApprovalProfileId = null;
     private boolean viewOnly = true;
@@ -112,38 +113,34 @@ public class ApprovalProfilesMBean extends BaseManagedBean implements Serializab
     }
     
     public void selectCurrentRowData() {
-        if (approvalProfilesList == null) {
-            getApprovalProfiles();
-        }
-        final ApprovalProfileGuiInfo approvalProfileItem = approvalProfilesList.getRowData();
+        final ApprovalProfileGuiInfo approvalProfileItem = getApprovalProfiles().getRowData();
         selectedApprovalProfileId = approvalProfileItem.getId();
     }
 
     public ListDataModel<ApprovalProfileGuiInfo> getApprovalProfiles() {
+        // create the approval profiles GUI list and, if necessary, the backing list as well
         if (approvalProfilesList == null) {
-            final List<ApprovalProfileGuiInfo> items = new ArrayList<>();
-            final List<Integer> authorizedProfileIds = new ArrayList<>();
+            if (approvalProfiles == null) {
+                approvalProfiles = new ArrayList<>();
+                final List<Integer> authorizedProfileIds = new ArrayList<>();
 
-            authorizedProfileIds.addAll(approvalProfileSession.getAuthorizedApprovalProfileIds(getAdmin()));
-            final Map<Integer, String> idToNameMap = approvalProfileSession.getApprovalProfileIdToNameMap();
-            for (Integer profileId : authorizedProfileIds) {
-                final String name = idToNameMap.get(profileId);
-                items.add(new ApprovalProfileGuiInfo(profileId, name));
-            }
-            // Sort list by name
-            Collections.sort(items, new Comparator<ApprovalProfileGuiInfo>() {
-                @Override
-                public int compare(final ApprovalProfileGuiInfo a, final ApprovalProfileGuiInfo b) {
-                    return a.getName().compareToIgnoreCase(b.getName());
+                authorizedProfileIds.addAll(approvalProfileSession.getAuthorizedApprovalProfileIds(getAdmin()));
+                final Map<Integer, String> idToNameMap = approvalProfileSession.getApprovalProfileIdToNameMap();
+                for (Integer profileId : authorizedProfileIds) {
+                    final String name = idToNameMap.get(profileId);
+                    approvalProfiles.add(new ApprovalProfileGuiInfo(profileId, name));
                 }
-            });
-            approvalProfilesList = new ListDataModel<>(items);
+                // Sort list by name
+                approvalProfiles.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+            }
+            approvalProfilesList = new ListDataModel<>(approvalProfiles);
         }
         return approvalProfilesList;
     }
     
     public String getResetApprovalProfilesTrigger() {
         approvalProfilesList = null;
+        approvalProfiles = null;
         return "";
     }
     
@@ -189,6 +186,7 @@ public class ApprovalProfilesMBean extends BaseManagedBean implements Serializab
         deleteInProgress = false;
         renameInProgress = false;
         approvalProfilesList = null;
+        approvalProfiles = null;
         selectedApprovalProfileId = null;
         approvalProfileName = null;
     }
@@ -266,7 +264,7 @@ public class ApprovalProfilesMBean extends BaseManagedBean implements Serializab
     private String getAsCommaSeparatedString(final List<String> list) {
         final StringBuilder sb = new StringBuilder();
         for (final String entry : list) {
-            if (sb.length() > 0) {
+            if (!sb.isEmpty()) {
                 sb.append(", ");
             }
             sb.append(entry);
@@ -282,18 +280,20 @@ public class ApprovalProfilesMBean extends BaseManagedBean implements Serializab
     }
 
     public void actionRenameConfirm() {
-        final String approvalProfileName = getApprovalProfileName();
-        if (StringUtils.isNotEmpty(approvalProfileName)) {
-            if (!StringTools.checkFieldForLegalChars(approvalProfileName)) {
+        final String profileName = getApprovalProfileName();
+        if (StringUtils.isNotEmpty(profileName)) {
+            if (!StringTools.checkFieldForLegalChars(profileName)) {
                 addErrorMessage("ONLYCHARACTERS");
             } else {
                 try {
                     approvalProfileSession.renameApprovalProfile(getAdmin(), approvalProfileSession.getApprovalProfile(getSelectedApprovalProfileId()),
-                            approvalProfileName);
+                            profileName);
                     setApprovalProfileName("");
-                } catch (ApprovalProfileExistsException | ApprovalProfileDoesNotExistException e) {
+                } catch (ApprovalProfileExistsException e) {
+                    addErrorMessage("APPROVAL_PROFILE_ALREADY_EXISTS");
+                } catch (ApprovalProfileDoesNotExistException e) {
                     addNonTranslatedErrorMessage(e);
-                } catch (AuthorizationDeniedException e) {
+				} catch (AuthorizationDeniedException e) {
                     addNonTranslatedErrorMessage("Not authorized to rename certificate profile.");
                 }
                 actionCancel();
@@ -334,17 +334,17 @@ public class ApprovalProfilesMBean extends BaseManagedBean implements Serializab
 
     public void actionAdd() {
 
-        final String approvalProfileName = getApprovalProfileName();
-        if (StringUtils.isNotEmpty(approvalProfileName)) {
-            if (!StringTools.checkFieldForLegalChars(approvalProfileName)) {
+        final String profileName = getApprovalProfileName();
+        if (StringUtils.isNotEmpty(profileName)) {
+            if (!StringTools.checkFieldForLegalChars(profileName)) {
                 addErrorMessage("ONLYCHARACTERS");
             } else {
                 try {
-                    if (!approvalProfileSession.findByApprovalProfileName(approvalProfileName).isEmpty()) {
+                    if (!approvalProfileSession.findByApprovalProfileName(profileName).isEmpty()) {
                         //Handle this below
-                        throw new ApprovalProfileExistsException("Approval profile of name " + approvalProfileName + " already exists");
+                        throw new ApprovalProfileExistsException("Approval profile of name " + profileName + " already exists");
                     }
-                    final ApprovalProfile approvalProfile = new AccumulativeApprovalProfile(approvalProfileName);
+                    final ApprovalProfile approvalProfile = new AccumulativeApprovalProfile(profileName);
                     approvalProfileSession.addApprovalProfile(getAdmin(), approvalProfile);
                     setApprovalProfileName("");
                 } catch (ApprovalProfileExistsException e) {
@@ -353,8 +353,8 @@ public class ApprovalProfilesMBean extends BaseManagedBean implements Serializab
                     addNonTranslatedErrorMessage("Not authorized to add approval profile.");
                 }
             }
+            approvalProfiles = null;
             approvalProfilesList = null;
         }
     }
-    
 }

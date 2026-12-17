@@ -19,17 +19,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
 
-import javax.faces.model.SelectItem;
+import jakarta.faces.model.SelectItem;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authentication.tokens.PublicAccessAuthenticationToken;
-import org.cesecore.authentication.tokens.PublicWebPrincipal;
 import org.cesecore.authentication.tokens.UsernamePrincipal;
 import org.cesecore.authentication.tokens.X509CertificateAuthenticationToken;
+import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.util.CertTools;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.util.ValidityDate;
 import org.cesecore.util.ui.DynamicUiProperty;
 import org.ejbca.core.model.approval.Approval;
@@ -45,7 +45,11 @@ import org.ejbca.core.model.approval.profile.ApprovalStep;
 import org.ejbca.core.model.era.RaApprovalRequestInfo;
 import org.ejbca.core.model.era.RaApprovalStepInfo;
 import org.ejbca.core.model.era.RaEditableRequestData;
+import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Keeps localized information about an approval request.
@@ -54,7 +58,8 @@ public class ApprovalRequestGUIInfo implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Logger log = Logger.getLogger(ApprovalRequestGUIInfo.class);
     
-    public static final class ApprovalGuiObject {
+    public static final class ApprovalGuiObject implements Serializable {
+        private static final long serialVersionUID = 1L;
         private Approval approval;
         
         public ApprovalGuiObject(Approval approval) {
@@ -264,10 +269,13 @@ public class ApprovalRequestGUIInfo implements Serializable {
     private boolean canEdit;
     private boolean canView;
     private final boolean authorizedToRequestType;
+    private final RaMasterApiProxyBeanLocal raMasterApi;
     
-    public ApprovalRequestGUIInfo(final RaApprovalRequestInfo request, final RaLocaleBean raLocaleBean, final RaAccessBean raAccessBean) {
+    public ApprovalRequestGUIInfo(final RaApprovalRequestInfo request, final RaLocaleBean raLocaleBean, final RaAccessBean raAccessBean,
+            final RaMasterApiProxyBeanLocal raMasterApi) {
         this.request = request;
         approvalData = request.getApprovalData();
+        this.raMasterApi = raMasterApi;
         
         // Determine what parts of the approval request are editable
         final EndEntityInformation endEntityInformation = getEndEntityInformation(); // editable
@@ -311,10 +319,10 @@ public class ApprovalRequestGUIInfo implements Serializable {
         requestDate = ValidityDate.formatAsISO8601ServerTZ(approvalData.getRequestDate().getTime(), TimeZone.getDefault());
         requestExpireDate = ValidityDate.formatAsISO8601ServerTZ(approvalData.getExpireDate().getTime(), TimeZone.getDefault());
         // These must be added last, so the "Extend" button appears under the Expiration Date field.
-        requestData.add(new RequestDataRow(raLocaleBean, new ApprovalDataText("REQUESTDATE", getRequestDate(), true, false), false, null));
-        requestData.add(new RequestDataRow(raLocaleBean, new ApprovalDataText("REQUESTEXPIRATIONDATE", getRequestExpireDate(), true, false), false, null));
+        requestData.add(new RequestDataRow(raLocaleBean, new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.REQUESTDATE.name(), getRequestDate(), true, false), false, null));
+        requestData.add(new RequestDataRow(raLocaleBean, new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.REQUESTEXPIRATIONDATE.name(), getRequestExpireDate(), true, false), false, null));
         
-        if (approvalData.getCAId() == ApprovalDataVO.ANY_CA) {
+        if (approvalData.getCAId() == CAConstants.ALLCAS) {
             caName = raLocaleBean.getMessage("manage_requests_no_ca");
         } else if (request.getCaName() == null) {
             caName = "Missing CA id " + approvalData.getCAId();
@@ -325,6 +333,7 @@ public class ApprovalRequestGUIInfo implements Serializable {
         if (endEntityInformation != null) {
             final EndEntityProfile endEntityProfile = request.getEndEntityProfile();
             final RaEndEntityDetails.Callbacks callbacks = new RaEndEntityDetails.Callbacks() {
+                private static final long serialVersionUID = 1L;
                 @Override
                 public RaLocaleBean getRaLocaleBean() { return raLocaleBean; }
                 @Override
@@ -390,7 +399,8 @@ public class ApprovalRequestGUIInfo implements Serializable {
             editLogEntries.add(raLocaleBean.getMessage("view_request_page_edit_log_entry", editDate, adminName));
         }
         
-        if (endEntityInformation != null || approvalData.getApprovalType() == ApprovalDataVO.APPROVALTYPE_REVOKECERTIFICATE || approvalData.getApprovalType() == ApprovalDataVO.APPROVALTYPE_KEYRECOVERY) {
+        if (endEntityInformation != null || approvalData.getApprovalType() == ApprovalDataVO.APPROVALTYPE_REVOKECERTIFICATE
+                || approvalData.getApprovalType() == ApprovalDataVO.APPROVALTYPE_REVOKEANDDELETEENDENTITY || approvalData.getApprovalType() == ApprovalDataVO.APPROVALTYPE_KEYRECOVERY) {
             authorizedToRequestType = raAccessBean.isAuthorizedToApproveEndEntityRequests();
         } else {
             authorizedToRequestType = raAccessBean.isAuthorizedToApproveCARequests();
@@ -441,11 +451,6 @@ public class ApprovalRequestGUIInfo implements Serializable {
                             final String ipAddress = principal.toString();
                             retval = raLocaleBean.getMessage("manage_requests_page_colhead_requester_raweb") + ": " + ipAddress;
                             break;
-                        } else if (principal instanceof PublicWebPrincipal) {
-                            // Mostly self-registration in the Public Web
-                            final String ipAddress = ((PublicWebPrincipal) principal).getClientIPAddress();
-                            retval = raLocaleBean.getMessage("manage_requests_page_colhead_requester_publicweb") + ": " + ipAddress;
-                            break;
                         } else if (principal instanceof UsernamePrincipal) {
                             final String username = principal.toString();
                             retval = raLocaleBean.getMessage("manage_requests_page_colhead_requester_cli") + ": " + username;
@@ -470,7 +475,7 @@ public class ApprovalRequestGUIInfo implements Serializable {
     }
     
     private String getCNOrFallback(final String subjectDN, final String fallback) {
-        final String cn = CertTools.getPartFromDN(subjectDN, "CN");
+        final String cn = DnComponents.getPartFromDN(subjectDN, "CN");
         if (cn != null) {
             return cn;
         } else if (fallback != null) {
@@ -492,10 +497,10 @@ public class ApprovalRequestGUIInfo implements Serializable {
     
     public EndEntityInformation getEndEntityInformation() {
         final ApprovalRequest approvalRequest = request.getApprovalRequest();
-        if (approvalRequest instanceof AddEndEntityApprovalRequest) {
-            return ((AddEndEntityApprovalRequest)approvalRequest).getEndEntityInformation();
-        } else if (approvalRequest instanceof EditEndEntityApprovalRequest) {
-            return ((EditEndEntityApprovalRequest)approvalRequest).getNewEndEntityInformation();
+        if (approvalRequest instanceof AddEndEntityApprovalRequest addEndEntityApprovalRequestrequest) {
+            return addEndEntityApprovalRequestrequest.getEndEntityInformation();
+        } else if (approvalRequest instanceof EditEndEntityApprovalRequest editEndEntityApprovalRequest) {
+            return editEndEntityApprovalRequest.getNewEndEntityInformation();
         } else {
             return null;
         }
@@ -516,13 +521,19 @@ public class ApprovalRequestGUIInfo implements Serializable {
     public boolean isEditedByMe() { return request.isEditedByMe(); }
     public boolean isRequestedByMe() { return request.isRequestedByMe(); }
     public boolean isApprovedByMe() { return request.isApprovedByMe(); }
-    public boolean isPending(final AuthenticationToken admin) { return request.isPending(admin); }
+    public boolean isPending(final AuthenticationToken admin) { 
+        List<RoleDataDto> roles = raMasterApi.getRolesAuthenticationTokenIsMemberOfV2(admin);
+        return request.isPending(roles); 
+    }
     public boolean isPendingExecution() { return request.getStatus() == ApprovalDataVO.STATUS_APPROVED; /* = approved but not executed */ }
     public boolean isExecuted() { return request.getStatus() == ApprovalDataVO.STATUS_EXECUTED; }
     public boolean isSuccessful() { return isExecuted() || isPendingExecution(); }
     public boolean isUnsuccessful() { return !isWaitingForApproval() && !isSuccessful(); }
     public boolean isExecutionFailed() { return request.getStatus() == ApprovalDataVO.STATUS_EXECUTIONFAILED; }
-    public boolean isWaitingForMe(final AuthenticationToken admin) { return request.isWaitingForMe(admin); }
+    public boolean isWaitingForMe(final AuthenticationToken admin) {
+        List<RoleDataDto> roles = raMasterApi.getRolesAuthenticationTokenIsMemberOfV2(admin);
+        return request.isWaitingForMe(roles); 
+    }
     public boolean isWaitingForApproval() { return request.getStatus() == ApprovalDataVO.STATUS_WAITINGFORAPPROVAL; }
     public boolean isExpired() { return request.getStatus() == ApprovalDataVO.STATUS_EXPIRED || request.getStatus() == ApprovalDataVO.STATUS_EXPIREDANDNOTIFIED; }
     public boolean hasNextApprovalStep() { return request.getNextApprovalStep() != null; }

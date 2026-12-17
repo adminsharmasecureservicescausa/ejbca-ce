@@ -24,13 +24,14 @@ import org.cesecore.certificates.certificate.CertificateRevokeException;
 import org.cesecore.certificates.certificate.IllegalKeyException;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
 import org.cesecore.certificates.certificate.exception.CustomCertificateSerialNumberException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.model.CertificateSignatureException;
 import org.ejbca.core.model.ca.AuthLoginException;
 import org.ejbca.core.model.ca.AuthStatusException;
 import org.ejbca.core.model.ra.NotFoundException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
+
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyStore;
@@ -75,7 +76,7 @@ public interface KeyStoreCreateSession {
      * @param username the unique username.
      * @param password the password sent with editUser call.
      * @param keySpecification that the generated key should have, examples are 2048 for RSA or secp256r1 for ECDSA.
-     * @param keyAlgorithm that the generated key should have, RSA, ECDSA. Use one of the constants in {@link org.cesecore.certificates.util.AlgorithmConstants}.KEYALGORITHM_...
+     * @param keyAlgorithm that the generated key should have, RSA, ECDSA. Use one of the constants in {@link com.keyfactor.util.crypto.algorithm.AlgorithmConstants}.KEYALGORITHM_...
      * @return the generated or reused key store as byte array.
      * @throws CADoesntExistsException if a referenced CA does not exist.
      * @throws AuthorizationDeniedException if client isn't authorized to request.
@@ -93,7 +94,7 @@ public interface KeyStoreCreateSession {
      * @param password password for user
      * @param caid caid of the CA the user is registered for
      * @param keyspec name of ECDSA key or length of RSA and DSA keys (endEntityInformation.extendedInformation.keyStoreAlgorithmSubType has priority over this value)
-     * @param keyalg AlgorithmConstants.KEYALGORITHM_RSA, AlgorithmConstants.KEYALGORITHM_DSA or AlgorithmConstants.KEYALGORITHM_ECDSA (endEntityInformation.extendedInformation.keyStoreAlgorithmType has priority over this value)
+     * @param keyalg AlgorithmConstants.KEYALGORITHM_* (endEntityInformation.extendedInformation.keyStoreAlgorithmType has priority over this value)
      * @param notBefore The date at which the private key starts to be valid, or null
      * @param notAfter The date at which the private key should be considered expired, or null
      * @param keystoreType a constant from {@link org.ejbca.core.model.SecConst} specifying the type of keystore to create
@@ -149,7 +150,7 @@ public interface KeyStoreCreateSession {
      * @param password password for user
      * @param caid caid of the CA the user is registered for
      * @param keyspec name of ECDSA key or length of RSA and DSA keys (endEntityInformation.extendedInformation.keyStoreAlgorithmSubType has priority over this value)
-     * @param keyalg AlgorithmConstants.KEYALGORITHM_RSA, AlgorithmConstants.KEYALGORITHM_DSA or AlgorithmConstants.KEYALGORITHM_ECDSA (endEntityInformation.extendedInformation.keyStoreAlgorithmType has priority over this value)
+     * @param keyalg AlgorithmConstants.KEYALGORITHM_* (endEntityInformation.extendedInformation.keyStoreAlgorithmType has priority over this value)
      * @param notBefore The date at which the private key starts to be valid, or null
      * @param notAfter The date at which the private key should be considered expired, or null
      * @param keystoreType a constant from {@link org.ejbca.core.model.SecConst} specifying the type of keystore to create
@@ -192,6 +193,36 @@ public interface KeyStoreCreateSession {
             throws AuthorizationDeniedException, KeyStoreException, InvalidAlgorithmParameterException, CADoesntExistsException, IllegalKeyException,
             CertificateCreateException, IllegalNameException, CertificateRevokeException, CertificateSerialNumberException,
             CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
+            CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException,
+            NoSuchEndEntityException, CertificateSignatureException, CertificateEncodingException, CertificateException, NoSuchAlgorithmException,
+            InvalidKeySpecException;
+
+    byte[] generateOrKeyRecoverTokenAsByteArray(AuthenticationToken authenticationToken, String username, String password, String keySpecification,
+            String keyAlgorithm, String alternativeKeySpecification, String alternativeKeyAlgorithm) throws CADoesntExistsException, AuthorizationDeniedException, EjbcaException;
+
+    KeyStore generateOrKeyRecoverTokenWithoutViewEndEntityAccessRule(AuthenticationToken administrator, String username, String password, int caid,
+            String keyspec, String keyalg, String alternativeKeySpec, String alternativeKeyalg, Date notBefore, Date notAfter, int keystoreType, boolean loadkeys,
+            boolean savekeys, boolean reusecertificate, int endEntityProfileId)
+            throws AuthorizationDeniedException, KeyStoreException, InvalidAlgorithmParameterException, CADoesntExistsException, IllegalKeyException,
+            CertificateCreateException, IllegalNameException, CertificateRevokeException, CertificateSerialNumberException,
+            CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
+            CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException,
+            NoSuchEndEntityException, CertificateSignatureException, CertificateException, NoSuchAlgorithmException, InvalidKeySpecException;
+
+    KeyStore generateOrKeyRecoverToken(AuthenticationToken administrator, String username, String password, int caid, String keyspec, String keyalg,
+            String altKeyspec, String altKeyalg, Date notBefore, Date notAfter, int keystoreType, boolean loadkeys, boolean savekeys, boolean reusecertificate,
+            int endEntityProfileId) throws AuthorizationDeniedException, KeyStoreException, InvalidAlgorithmParameterException,
+            CADoesntExistsException, IllegalKeyException, CertificateCreateException, IllegalNameException, CertificateRevokeException,
+            CertificateSerialNumberException, CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
+            CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException,
+            NoSuchEndEntityException, CertificateSignatureException, CertificateEncodingException, CertificateException, NoSuchAlgorithmException,
+            InvalidKeySpecException;
+
+    byte[] generateOrKeyRecoverTokenAsByteArray(AuthenticationToken administrator, String username, String password, int caid, String keyspec,
+            String keyalg, String alternativeKeySpec, String alternativeKeyalg, int keystoreType, boolean loadkeys, boolean savekeys, boolean reusecertificate,
+            int endEntityProfileId) throws AuthorizationDeniedException, KeyStoreException, InvalidAlgorithmParameterException,
+            CADoesntExistsException, IllegalKeyException, CertificateCreateException, IllegalNameException, CertificateRevokeException,
+            CertificateSerialNumberException, CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
             CustomCertificateSerialNumberException, AuthStatusException, AuthLoginException, EndEntityProfileValidationException,
             NoSuchEndEntityException, CertificateSignatureException, CertificateEncodingException, CertificateException, NoSuchAlgorithmException,
             InvalidKeySpecException;

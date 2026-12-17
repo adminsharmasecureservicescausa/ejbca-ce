@@ -18,29 +18,32 @@ import java.util.Date;
 import java.util.List;
 import java.util.Set;
 
-import javax.ejb.Local;
-
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.IllegalNameException;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
-import org.cesecore.certificates.certificate.CertificateWrapper;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.configuration.ConfigurationBase;
 import org.ejbca.core.EjbcaException;
-import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
+import org.ejbca.core.ejb.ra.NoSuchEndEntityException;  
 import org.ejbca.core.model.approval.ApprovalException;
+import org.ejbca.core.model.approval.ApprovalRequestExpiredException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
 import org.ejbca.core.model.era.IdNameHashMap;
+import org.ejbca.core.model.era.RaApprovalRequestInfo;
 import org.ejbca.core.model.ra.AlreadyRevokedException;
 import org.ejbca.core.model.ra.CustomFieldException;
 import org.ejbca.core.model.ra.RevokeBackDateNotAllowedForProfileException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
+
+import com.keyfactor.util.certificate.CertificateWrapper;
+
+import jakarta.ejb.Local;
 /**
  * Proxy for identifying all calls that are needed in the RaMasterApi to fully support ACME.
  *
@@ -55,6 +58,9 @@ public interface AcmeRaMasterApiSessionLocal {
     
     /** @see org.ejbca.core.model.era.RaMasterApi#searchForCertificate(AuthenticationToken, String) */
     CertificateDataWrapper searchForCertificate(AuthenticationToken authenticationToken, String fingerprint);
+
+    /** @see org.ejbca.core.model.era.RaMasterApi#searchForCertificateByIssuerAndSerial(AuthenticationToken, String, String) */
+    CertificateDataWrapper searchForCertificateByIssuerAndSerial(AuthenticationToken authenticationToken, String issuerDN, String serialNumber);
 
     List<CertificateWrapper> searchForCertificateChain(AuthenticationToken authenticationToken, String fingerprint);
 
@@ -72,6 +78,9 @@ public interface AcmeRaMasterApiSessionLocal {
 
     /** @see org.ejbca.ui.web.protocol.acme.storage.AcmeOrderDataSessionBean#getAcmeOrderById(String) */
     AcmeOrder getAcmeOrder(String orderId);
+
+    /** @see org.ejbca.ui.web.protocol.acme.storage.AcmeOrderDataSessionBean#getIfReadyAcmeOrder(String) */
+    AcmeOrder getIfReadyAcmeOrder(String orderId);
 
     /** @see org.ejbca.ui.web.protocol.acme.storage.AcmeOrderDataSessionBean#getAcmeOrdersByAccountId(String) */
     Set<AcmeOrder> getAcmeOrdersByAccountId(String accountId);
@@ -99,6 +108,9 @@ public interface AcmeRaMasterApiSessionLocal {
 
     /** @see  org.ejbca.core.protocol.acme.AcmeAuthorizationDataSessionBean#getAcmeAuthorizationsByAccountId(String) */
     List<AcmeAuthorization> getAcmeAuthorizationsByAccountId(String accountId);
+    
+    /** @see  org.ejbca.core.protocol.acme.AcmeAuthorizationDataSessionBean#getAcmePreAuthorizationsByAccountIdAndIdentifiers(String, List<AcmeAuthorization>) */
+    List<AcmeAuthorization> getAcmePreAuthorizationsByAccountIdAndIdentifiers(String accountId, List<AcmeIdentifier> identifiers);
 
     /** @see org.ejbca.core.protocol.acme.AcmeAuthorizationDataSessionBean#createOrUpdate(AcmeAuthorization) */
     String persistAcmeAuthorizationData(AcmeAuthorization acmeAuthorization);
@@ -130,6 +142,9 @@ public interface AcmeRaMasterApiSessionLocal {
     /** @see org.ejbca.core.model.era.RaMasterApi#getAuthorizedCAInfos(AuthenticationToken) */
     IdNameHashMap<CAInfo> getAuthorizedCAInfos(AuthenticationToken authenticationToken);
 
+    /** @see org.ejbca.core.model.era.RaMasterApi#isAuthorizedNoLogging(AuthenticationToken, String...) */
+    boolean isAuthorizedNoLogging(AuthenticationToken authenticationToken, String...resources);
+
     /** @see org.ejbca.core.model.era.RaMasterApi#searchUser(AuthenticationToken, String) */
     EndEntityInformation searchUser(AuthenticationToken authenticationToken, String username);
     
@@ -154,5 +169,19 @@ public interface AcmeRaMasterApiSessionLocal {
     <T extends ConfigurationBase> T getGlobalConfiguration(Class<T> type);
     
     boolean isPeerAuthorizedAcme();
+
+    List<CertificateWrapper> searchForCertificateChain(AuthenticationToken authenticationToken, String fingerprint, String rootSubjectDnHash);
+    
+    /** @see org.ejbca.core.model.era.RaMasterApi#createApprovalRequest(AuthenticationToken authenticationToken, int approvalType, int approvalProfileId, int endEntityProfileId, String accountId) */
+    Integer createApprovalRequest(AuthenticationToken authenticationToken, int approvalType, int approvalProfileId, int endEntityProfileId, String acmeAccountId) throws AuthorizationDeniedException, ApprovalException;
+    
+    /** @see org.ejbca.core.model.era.RaMasterApi#getRemainingNumberOfApprovals(AuthenticationToken authenticationToken, int requestId) */
+    Integer getRemainingNumberOfApprovals(AuthenticationToken authenticationToken, int requestId) throws AuthorizationDeniedException, ApprovalException, ApprovalRequestExpiredException;
+    
+    /** @see org.ejbca.core.model.era.RaMasterApi#getApprovalRequest(AuthenticationToken authenticationToken, int requestId) */
+    RaApprovalRequestInfo getApprovalRequest(AuthenticationToken authenticationToken, int requestId);
+    
+    /** @see org.ejbca.core.model.era.RaMasterApi#extendApprovalRequest(AuthenticationToken authenticationToken, int requestId, long extendForMillis) */
+    void extendApprovalRequest(AuthenticationToken authenticationToken, int requestId, long extendForMillis) throws AuthorizationDeniedException;
 
 }

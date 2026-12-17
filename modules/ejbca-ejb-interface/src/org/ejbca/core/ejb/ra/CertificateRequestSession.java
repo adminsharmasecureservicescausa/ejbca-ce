@@ -22,7 +22,6 @@ import java.security.SignatureException;
 import java.security.cert.CertificateException;
 import java.security.spec.InvalidKeySpecException;
 
-import org.cesecore.CesecoreException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
@@ -38,6 +37,8 @@ import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.ra.CustomFieldException;
 import org.ejbca.core.model.ra.NotFoundException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
+
+import com.keyfactor.CesecoreException;
 
 /**
  */
@@ -87,7 +88,7 @@ public interface CertificateRequestSession {
 	 * @param admin is the requesting administrator
 	 * @param userdata contains information about the user that is about to get a keystore
      * @param keyspec name of ECDSA key or length of RSA and DSA keys  
-     * @param keyalg AlgorithmConstants.KEYALGORITHM_RSA, AlgorithmConstants.KEYALGORITHM_DSA or AlgorithmConstants.KEYALGORITHM_ECDSA
+     * @param keyalg AlgorithmConstants.KEYALGORITHM_*
      * @param createJKS true to create a JKS, false to create a PKCS12
      * @return an encoded keystore of the type specified
 	 * @throws EndEntityProfileValidationException if the certificate does not match the profiles.

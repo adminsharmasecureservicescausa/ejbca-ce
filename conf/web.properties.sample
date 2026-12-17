@@ -31,7 +31,7 @@ superadmin.dn=CN=${superadmin.cn}
 # Choose a good password here.
 superadmin.password=ejbca
 
-# Set this to false if you want to fetch the certificate from the EJBCA public web pages, instead of
+# Set this to false if you want to enroll the certificate from the EJBCA RA GUI pages, instead of
 # importing the P12-keystore. This can be used to put the initial superadmin-certificate on a smart card.
 superadmin.batch=true
 
@@ -56,6 +56,9 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 # Default: set automatically, so no need to change this property unless you want something specific.
 #httpsserver.an=dnsName=${httpsserver.hostname}
 
+# Desired token type for the SSL server certificate:  P12, JKS. default value is P12
+httpsserver.tokentype=P12
+
 # END: Installation settings.
 
 # The public port JBoss will listen to http on
@@ -69,11 +72,6 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 # The private port JBoss will listen to https on, client cert required
 # Default 8443
 #httpserver.privhttps=8443
-
-# The private port exposed externally, i.e. if you run an Apache proxy in front of JBoss
-# the port may be 443 instead.
-# Default same as httpserver.privhttps
-#httpserver.external.privhttps=443
  
 # The fully qualified domain name (FQDN) of the front-end, e.g. an Apache proxy
 #   In order to build absolute URL, the server name is got from the web client request.
@@ -86,19 +84,6 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 #httpserver.external.fqdn=
 #httpserver.external.fqdn=${httpsserver.hostname}
  
-# Defines the available languages by ISO 639-1 language codes separated with a comma (example: en,fr).
-# If you are not sure that you know how to add a new language (languagefile.xx.properties, etc.), 
-# we suggest you stick with the default the first time you install if you wan't to add your own language.
-# Note: Some available languages are incompletely translated (<50%); before adding them, check completeness with the following command:
-#       modules/admin-gui/resources/languages/language-tool.sh -s
-# When adding languages to this do _NOT_ change the order as this affects the already configured languages for admins, i.e. it's based on index in this list.
-# Default: en,bs,cs,de,fr,ja,pt,sv,uk,zh,vi
-#web.availablelanguages=en,bs,cs,de,fr,ja,pt,sv,uk,zh,vi
-
-# Default content encoding used to display JSP pages, for example ISO-8859-1, UTF-8 or GBK.
-# Default: UTF-8
-#web.contentencoding=UTF-8
-
 # The language configuration that should be used internally for logging, exceptions and approval
 # notifications has been moved to cesecore.properties from EJBCA 5.
 
@@ -122,29 +107,6 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 # Default: true
 #(Read the warning!)web.reqauth=true
 
-# Allow users to self-register on public web, by entering their information.
-# This creates an approval request for the admin.
-# Default = false
-#web.selfreg.enabled=false
-
-# Certificate types to make available for the user
-#web.selfreg.defaultcerttype=1
-#web.selfreg.certtypes.1.description=User certificate
-#web.selfreg.certtypes.1.eeprofile=SOMEPROFILE
-#web.selfreg.certtypes.1.certprofile=ENDUSER
-
-# Optional: Instead of asking the user for a username, EJBCA can generate
-# the username from a field in the subject DN
-#web.selfreg.certtypes.1.usernamemapping=CN
-
-# Optional: Prefix to add before the username
-#web.selfreg.certtypes.1.usernameprefix=Example_
-
-# Deploy the request browser certificate renewal web application and show a 
-# link to it from the EJBCA public web.
-# Default = false
-#web.renewalenabled=false
-
 # Whether it should be possible to manually specify a custom class name in
 # the admin web (e.g. for a custom Publisher or Service), or if the choice
 # of class should be constrained to auto-detected classes only.
@@ -152,17 +114,6 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 # this option, or wrap them in a "service" JAR file (see the Admin Guide).
 # Default = false
 #web.manualclasspathsenabled=true
-
-# Presentation of the an exception on the web error page.
-#
-# General error message to be presented to the user when an exception occur.
-# Note: If you specify this message (not using default) your message will be used as is, and not localized.
-# Default: a localized text of "An exception has occurred."
-#web.errorpage.notification=An exception has occurred.
-#
-# Print the stacktrace of the exception back to the web browser
-# Default: false
-#web.errorpage.stacktrace=false
 
 # Custom Servlet filter for emulation of client certificate authentication to the Admin GUI
 # using a Tomcat Valve or similar proxy.
@@ -190,20 +141,31 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 # Default: false
 #web.log.adminforwardedip=true
 
+# Allows to provide an alternative Content-Security-Policy header's value
+#web.header.content_security_policy=default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; img-src 'self'; frame-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; reflected-xss block
+
 # Available PKCS#11 CryptoToken libraries and their display names
 # If a library file's presence is not detected it will not show up in the Admin GUI.
 # Default values (see src/java/defaultvalues.properties for most up to date values):
-#cryptotoken.p11.lib.10.name=SafeNet ProtectServer Gold Emulator
+#cryptotoken.p11.lib.10.name=Thales ProtectServer 2 Emulator
 #cryptotoken.p11.lib.10.file=/opt/ETcpsdk/lib/linux-x86_64/libctsw.so
-#cryptotoken.p11.lib.11.name=SafeNet ProtectServer Gold
+#cryptotoken.p11.lib.11.name=Thales ProtectServer 2
 #cryptotoken.p11.lib.11.file=/opt/ETcpsdk/lib/linux-x86_64/libcryptoki.so
-#cryptotoken.p11.lib.20.name=SafeNet Luna SA
+#cryptotoken.p11.lib.12.name=Thales ProtectServer 2 Emulator
+#cryptotoken.p11.lib.12.file=/opt/safenet/protecttoolkit5/ptk/lib/libctsw.so
+#cryptotoken.p11.lib.13.name=Thales ProtectServer 2
+#cryptotoken.p11.lib.13.file=/opt/safenet/protecttoolkit5/ptk/lib/libcryptoki.so
+#cryptotoken.p11.lib.14.name=Thales ProtectServer 3 Emulator
+#cryptotoken.p11.lib.14.file=/opt/safenet/protecttoolkit7/ptk/lib/libctsw.so
+#cryptotoken.p11.lib.15.name=Thales ProtectServer 3
+#cryptotoken.p11.lib.15.file=/opt/safenet/protecttoolkit7/ptk/lib/libcryptoki.so
+#cryptotoken.p11.lib.20.name=Thales Luna SA
 #cryptotoken.p11.lib.20.file=/usr/lunasa/lib/libCryptoki2_64.so
-#cryptotoken.p11.lib.21.name=SafeNet Luna PCI
+#cryptotoken.p11.lib.21.name=Thales Luna PCI
 #cryptotoken.p11.lib.21.file=/usr/lunapci/lib/libCryptoki2_64.so
-#cryptotoken.p11.lib.22.name=SafeNet Luna PCI
+#cryptotoken.p11.lib.22.name=Thales Luna PCI
 #cryptotoken.p11.lib.22.file=/Program Files/LunaPCI/cryptoki.dll
-#cryptotoken.p11.lib.23.name=SafeNet Luna Client
+#cryptotoken.p11.lib.23.name=Thales Luna Client
 #cryptotoken.p11.lib.23.file=/usr/safenet/lunaclient/lib/libCryptoki2_64.so
 #cryptotoken.p11.lib.24.name=Thales DPoD
 #cryptotoken.p11.lib.24.file=/opt/thales/dpodclient/libs/64/libCryptoki2.so
@@ -215,6 +177,12 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 #cryptotoken.p11.lib.32.file=/etc/utimaco/libcs2_pkcs11.so
 #cryptotoken.p11.lib.33.name=Utimaco
 #cryptotoken.p11.lib.33.file=C:/Program Files/Utimaco/SafeGuard CryptoServer/Lib/cs2_pkcs11.dll
+#cryptotoken.p11.lib.34.name=Utimaco R3
+#cryptotoken.p11.lib.34.file=/opt/utimaco/p11/libcs_pkcs11_R3.so
+#cryptotoken.p11.lib.35.name=Utimaco R3
+#cryptotoken.p11.lib.35.file=/opt/Utimaco/Linux/x86_64/Crypto_APIs/PKCS11_R3/lib/libcs_pkcs11_R3.so
+#cryptotoken.p11.lib.36.name=Utimaco R3
+#cryptotoken.p11.lib.36.file=/etc/utimaco/libcs_pkcs11_R3.so
 #cryptotoken.p11.lib.40.name=nCipher
 #cryptotoken.p11.lib.40.file=/opt/nfast/toolkits/pkcs11/libcknfast.so
 #cryptotoken.p11.lib.50.name=ARX CoSign
@@ -247,6 +215,8 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 #cryptotoken.p11.lib.90.file=/usr/lib/softhsm/libsofthsm.so
 #cryptotoken.p11.lib.91.name=SoftHSM
 #cryptotoken.p11.lib.91.file=/usr/lib64/softhsm/libsofthsm.so
+#cryptotoken.p11.lib.95.name=SmartCard-HSM
+#cryptotoken.p11.lib.95.file=/usr/lib64/pkcs11/libsc-hsm-pkcs11.so
 #cryptotoken.p11.lib.100.name=PKCS11 Spy
 #cryptotoken.p11.lib.100.file=/usr/lib/x86_64-linux-gnu/pkcs11-spy.so
 #cryptotoken.p11.lib.101.name=PKCS11 Spy
@@ -259,10 +229,10 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 #cryptotoken.p11.lib.112.file=/etc/utimaco/libcs_pkcs11_R2.so
 #cryptotoken.p11.lib.113.name=Cavium Nitrox III
 #cryptotoken.p11.lib.113.file=/home/liquidsec_bin/lib/libliquidsec_pkcs11.so
-#cryptotoken.p11.lib.114.name=AWS CloudHSM PrimeKey
-#cryptotoken.p11.lib.114.file=/opt/PrimeKey/cloudhsm/lib/libliquidsec_pkcs11.so
 #cryptotoken.p11.lib.115.name=AWS CloudHSM
 #cryptotoken.p11.lib.115.file=/opt/cloudhsm/lib/libcloudhsm_pkcs11.so
+#cryptotoken.p11.lib.116.name=Utimaco R3
+#cryptotoken.p11.lib.116.file=/opt/utimaco/lib/libcs_pkcs11_R3.so
 #cryptotoken.p11.lib.120.name=YubiHSM2
 #cryptotoken.p11.lib.120.file=/usr/lib/x86_64-linux-gnu/pkcs11/yubihsm_pkcs11.so
 #cryptotoken.p11.lib.130.name=Trident HSM
@@ -273,8 +243,18 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 #cryptotoken.p11.lib.132.file=/usr/local/primus/lib/libprimusP11.so
 #cryptotoken.p11.lib.133.name=Primus HSM
 #cryptotoken.p11.lib.133.file=/opt/primus/lib/libprimusP11.so
-
-
+#cryptotoken.p11.lib.135.name=GCP KMS P11
+#cryptotoken.p11.lib.135.file=/opt/gcp/libkmsp11-1.1-linux-amd64/libkmsp11.so
+#cryptotoken.p11.lib.140.name=IBM HPCS P11
+#cryptotoken.p11.lib.140.file=/opt/grep11/pkcs11-grep11-amd64.so
+#cryptotoken.p11.lib.145.name=IronCap ICC
+#cryptotoken.p11.lib.145.file=/opt/ironcap/lib/libsofthsm2.so
+#cryptotoken.p11.lib.150.name=FutureX
+#cryptotoken.p11.lib.150.file=/opt/fxpkcs11/x64/OpenSSL-3.x/libfxpkcs11.so
+#cryptotoken.p11.lib.155.name=Crypto4A QxHSM
+#cryptotoken.p11.lib.155.file=/usr/local/share/lib/c4a-pkcs11/libpkcs11rest.so
+#cryptotoken.p11.lib.156.name=Crypto4A QxHSM
+#cryptotoken.p11.lib.156.file=C:/Windows/System32/Pkcs11REST.dll
 
 #
 # You can add your own values with an available number, or override numbers from defaults...
@@ -292,8 +272,8 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 # If you would like to restrict the capabilities, you can use the following property:
 # (for a capability that is disabled you have the chance to specify a message that may be displayed in the GUI)
 # canGenerateKey can be used to disable key generation in the Web UI, if this does not work properly (typically due to limited p11 support)
-#cryptotoken.p11.lib.114.canGenerateKey=false
-#cryptotoken.p11.lib.114.canGenerateKeyMsg=ClientToolBox must be used to generate keys on AWS CloudHSM PrimeKey
+#cryptotoken.p11.lib.135.canGenerateKey=false
+#cryptotoken.p11.lib.135.canGenerateKeyMsg=The GCP Console must be used to generate keys on GCP Cloud KMS
 
 # Available PKCS#11 CryptoToken attribute files and their display names
 # Use if the default PKCS#11 attributes are not good for the PKCS#11 module and if needs specific attributes 
@@ -303,19 +283,34 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 #cryptotoken.p11.attr.255.name=
 #cryptotoken.p11.attr.255.file=
 
+# PQC algorithms can be enabled in the Admin UI
+# Only for testing until officially standardized
+# Default: true (enabled)
+#cryptotoken.pqc.enabled=true
+
 #
 # Enable usage of Azure Key Vault Crypto Token in the Admin UI
-# Default: false (not enabled)
+# Default: true (enabled)
 #keyvault.cryptotoken.enabled=true
 
 #
 # Enable usage of AWS KMS Crypto Token in the Admin UI
-# Default: false (not enabled)
+# Default: true (enabled)
 #awskms.cryptotoken.enabled=true
 
 #
+# Enable usage of Fortanix DSM Crypto Token in the Admin UI
+# Default: true  (enabled)
+#fortanix.cryptotoken.enabled=true
+
+#
+# Enable usage of Securosys Primus REST API Crypto Token in the Admin UI
+# Default: true  (enabled)
+#securosys.cryptotoken.enabled=true
+
+#
 # Enable usage of P11NG Crypto Token in the Admin UI
-# Default: false (not enabled)
+# Default: true (enabled)
 #p11ng.cryptotoken.enabled=true
 
 #
@@ -325,11 +320,3 @@ httpsserver.dn=CN=${httpsserver.hostname},O=EJBCA Sample,C=SE
 # Enable usage of SunP11 Crypto Token in the Admin UI
 # Default: true (enabled)
 #sunp11.cryptotoken.enabled=false
-
-#
-# Enable usage of legacy RA API for EST. Only needed if this is a CA that
-# accepts EST requests from an RA older than version 7.4.1.1, 7.4.3 or 7.5.0.
-# This legacy API does not check the access rules of the peer connector, i.e.
-# domain security restrictions (such as restricted CAs) of the RA peer are not enforced.
-# Default: false (not enabled)
-#raapi.legacyest.enabled=true

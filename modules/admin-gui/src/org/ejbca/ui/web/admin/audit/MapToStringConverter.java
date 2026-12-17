@@ -14,14 +14,15 @@ package org.ejbca.ui.web.admin.audit;
 
 import java.util.Map;
 
-import javax.faces.component.UIComponent;
-import javax.faces.context.FacesContext;
-import javax.faces.convert.Converter;
+import jakarta.faces.component.UIComponent;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.convert.Converter;
+import jakarta.faces.convert.FacesConverter;
 
 /**
  * One way converter from Map<Object,Object> to String.
- * @version $Id$
  */
+@FacesConverter("mapToStringConverter")
 public class MapToStringConverter implements Converter<Object> {
 
 	@Override

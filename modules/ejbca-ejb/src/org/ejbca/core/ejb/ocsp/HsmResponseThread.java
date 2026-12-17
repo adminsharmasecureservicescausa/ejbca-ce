@@ -27,7 +27,9 @@ import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.cesecore.certificates.ocsp.exception.OcspFailureException;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
+
+import com.keyfactor.util.CertTools;
 
 /**
  * This internal class exists for the sole purpose of catching deadlocks in the HSM hardware.
@@ -55,7 +57,7 @@ public class HsmResponseThread implements Callable<BasicOCSPResp> {
         try {
             this.chain = CertTools.convertToX509CertificateHolder(chain);
         } catch (CertificateEncodingException e) {
-            throw new OcspFailureException(e);
+            throw new OcspFailureException(LogRedactionUtils.getRedactedException(e));
         }
     }
 

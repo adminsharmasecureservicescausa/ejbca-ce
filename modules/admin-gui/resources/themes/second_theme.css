@@ -15,14 +15,17 @@
 * {
 	font-family: Verdana, Arial, Helvetica, Geneva, sans-serif;
 }
+html, body {
+    /* push down footer to bottom of page when there is too little content. */
+    height: 100%;
+    font-size: 11pt;
+}
 body {
 	margin: 0;
 	padding: 0;
 	background-color: #FFF;
 	color: #000;
 	font-size: 11pt;
-	/* push down footer to bottom of page when there is too little content. */
-	height: 100%;
 }
 code, code *, pre, pre *, .monospace {
 	font-family: "DejaVu Sans Mono", "Liberation Mono", Consolas, "Courier New", Courier, monospace;
@@ -49,25 +52,25 @@ p.help, .helpNormal {
 #messagesAndContent {
     min-height: 100%;
     padding-left: 30px;
-    padding-right: 15px;
+    padding-right: 30px;
 }
 #contentBlock {
-    padding-top: 7px;
-    padding-bottom: 40px;
+    padding-top: 10px;
+    padding-bottom: 10px;
 }
 #footerBlock {
     position: relative;
-    margin-top: -47px;
-    height: 40px;
-    padding-left: 30px;
-    padding-right: 15px;
-    clear: both;
-    text-align: center;
+    bottom: 2.5rem;
+    height: 2.5rem;
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
 }
 #footerInner {
-    line-height: 40px;
+    line-height: 2rem;
     vertical-align: middle;
-    height: 40px;
+    height: 2rem;
 }
 #modalBlock {
     position: fixed;
@@ -115,11 +118,11 @@ body#menu {
 #navigation {
 	margin: 0em;
 	padding: .75em .75em .75em 1.25em;
+	box-sizing: content-box;
 	font-family: Verdana, Arial, Helvetica, Geneva, sans-serif;
 	font-size: 9pt;
 	font-weight: bold;
-	
-	width: 17em;
+	width: 18em;
 	float: left;
 }
 
@@ -213,8 +216,8 @@ body#header {
 	-webkit-text-shadow: .04em .04em 0em rgba(0,0,0,.1);
 }
 #header div#banner img {
-	max-height: 84px;
-	margin-top: 0px;
+	max-height: 60px;
+	margin: 10px;
 }
 #header div#banner span {
 	vertical-align: 5px;
@@ -241,13 +244,19 @@ div#footer {
 
 /*--------------------------------------------------------------------------*/
 /* CONTENT */
+#page-content-wrapper {
+    min-height: 100vh;
+    padding-bottom: 2.5rem; /* footer height */
+    overflow: auto;
+}
+
 .main-wrapper {
-	margin: .5em 1em .5em 18em;
+	margin: 1em auto;
 }
 
 h1 {
-	margin-top: 0em;
-	margin-bottom: .2em;
+	margin-top: 0;
+	margin-bottom: 1em;
 	text-align: left;
 	font-size: 2em;
 	color: #686868;
@@ -278,18 +287,22 @@ h4 {
 	font-size: 1em;
 	color: #000;
 }
+h4.margin-bottom {
+	margin:0 0 .5em 0;
+}
 a {
+	color:#000000;
 	background-color: transparent;
 	text-decoration: none;
 }
 a:link,
 a:visited {
-	color: #00A;
+	color:#000000;
 }
 a:hover,
 a:focus,
 a:active {
-	color: #A00;
+	color: #284E81;
 }
 input,
 textarea,
@@ -337,7 +350,7 @@ input.selectButton.disabled {
 }
 input.selectButton.selected {
 	border: 2px solid #666;
-	padding: 0px 4px;
+	padding: .5rem .5rem;
 	background: #66c;
 	color: #fff;
 	/* Parsed if supported by the browser */
@@ -355,7 +368,7 @@ input.selectButton.enabled:hover {
 	color: HighlightText;
 }
 input[type=number] {
-	height: 1em;
+	height: 1.6em;
 }
 div.message {
 	margin-top: 1.0em;
@@ -372,8 +385,7 @@ table {
 table th,
 table td {
 	margin: 0px;
-	padding: 2px 3px;
-	border: none;
+	padding: 1rem 1rem;
 	vertical-align: top;
 }
 table h3 {
@@ -440,12 +452,19 @@ table p.help {
 	margin: .2em .1em;
 }
 table span.help {
+	font-weight:normal;
 }
 /* Add End-Entity */
 table#addendentity .help {
 	font-size: .8em;
 }
-
+table .warning {
+    line-height: 1.40em;
+    white-space: normal;
+/*  font-size: .9em;    /* Smaller font size */
+    color: #E15E66;     /* Keep it, for old web browsers */
+    color: rgba(224,0,0,.6);
+}
 
 /* --- Forms: Grid */
 
@@ -519,8 +538,8 @@ table.edit-top tr td,
 table.edit-ctnd tr td,
 table.edit-bottom tr td,
 table.edit tr td {
-	padding: .25em .5em;
-	line-height: 1.60em;
+	border: 1px solid rgba(0, 0, 0, .08);
+	padding: 1rem 1rem;
 }
 /* Columns */
 .editColumn-eeProfile1 {
@@ -541,10 +560,38 @@ table.edit tr td {
 .editColumn1 {
 	width: 35%;
 	text-align: right;
+	font-weight: 700;
+}
+.editColumnEE1 {
+	width: 45%;
+	font-weight: 700;
+	text-align: right;
+	word-wrap: break-word;
+	word-break: break-all;
+}
+.editColumnEE2 {
+	width: 55%;
+	text-align: left;
+	word-wrap: break-word;
+	word-break: break-all;
+}
+.viewEeColumn1 {
+	width: 50%;
+	font-weight: 700;
+	text-align: right;
+	word-wrap: break-word;
+	word-break: break-all;
+}
+.viewEeColumn2 {
+	width: 50%;
+	text-align: left;
+	word-wrap: break-word;
+	word-break: break-all;
 }
 .editColumnSystem1 {
 	width: 35%;
-	text-align: left;
+	text-align: right;
+	font-weight: 700;
 }
 .editColumn2 {
 	width: 65%;
@@ -619,9 +666,9 @@ table.edit-top tr:first-child td,
 table.edit tr:first-child td,
 table.edit-bottom tr.section td,
 table.edit tr.section td {
-	background-color: #FEEECD;
-	border-top: 3px solid #FEDD9A;
-	color: #A00;
+	background-color: #f8f9fa;
+	border: 1px solid #e9ecef;
+	color: #284E81;
 }
 table.edit-top tr:first-child td.field,		/* For JSF */
 table.edit tr:first-child td.field {
@@ -629,9 +676,9 @@ table.edit tr:first-child td.field {
 }
 table.edit-bottom tr:last-child td,
 table.edit tr:last-child td {
-	background-color: #FEEECD;
-	border-bottom: 3px solid #FEDD9A;
-	color: #A00;
+	background-color: #f8f9fa;
+	border: 1px solid #e9ecef;
+	color: #495057;
 }
 /* Titles */
 table.edit-top tr.title td,
@@ -796,16 +843,29 @@ table.results table.actions tbody tr:active {
 /* CONTENT > PAGES */
 
 /* --- Page: Home */
-h3#welcome {
+h2#welcome {
 	color: #555;
 	text-shadow: .1em .1em .15em rgba(0,0,0,.1);
 	-o-text-shadow: .1em .1em .15em #DDD;
 	-moz-text-shadow: .1em .1em .15em rgba(0,0,0,.1);
 	-khtml-text-shadow: .1em .1em .15em #DDD;
 	-webkit-text-shadow: .1em .1em .15em rgba(0,0,0,.1);
+    margin-top: 0;
 }
 div#information {
 	margin-top: .5em;
+}
+#information > table > tbody > tr > td {
+    padding: 0.3rem 1rem 0.3rem 0;
+    line-height: 1.5rem;
+}
+/* Aligns icons with the text */
+#information > table > tbody > tr > td img {
+    vertical-align: middle;
+    margin-right: 0.2rem;
+}
+#information .warning {
+	color: #FF0000;
 }
 div#home {
 	margin-top: 1.5em;
@@ -815,21 +875,15 @@ div#home {
 	padding: 0em;
 }
 div.status {
-	margin: 0em 1em 0em 0em;
+	margin: 0;
 }
 div.status h4 {
-	margin: 0px;
-	padding: 3px 4px;
-	background: #DDD none;
-	border: 1px solid #6F9AD3;
-	border-bottom: 0px none;
-	border-radius: .8em .8em 0em 0em;
-	-o-border-radius: .8em .8em 0em 0em;
-	-moz-border-radius: .8em .8em 0em 0em;
-	-khtml-border-radius: .8em .8em 0em 0em;
-	-webkit-border-radius: .8em .8em 0em 0em;
-	color: #000;
-	font-size: small;
+	font-weight: 700;
+	vertical-align: middle;
+	margin: 0;
+	padding: 1rem 1rem;
+	background: #fb4c2f none;
+	color: #FFFFFF;
 }
 div.status h4 a:link,
 div.status h4 a:visited,
@@ -841,11 +895,13 @@ div.status h4 a:active {
 }
 div.status table {
 	width: 100%;
+	border: 1px solid #e9ecef;
 }
 div.status h4,
 div.status table th,
 div.status table td {
 	white-space: nowrap;
+	border: 0;
 }
 div.status table td.ca-status,
 div.status table td.crl-status,
@@ -858,12 +914,11 @@ div.status table td img {
 	margin-top: .1em;
 }
 
-/* --- Page: CA > CryptoTokens */
-form#cryptotokens table {
-	border-collapse: collapse;
-	right: auto; /* ??? */
-	left: auto;
+div.status table.grid tbody tr td {
+	padding: 1em;
 }
+
+/* --- Page: CA > CryptoTokens */
 form#cryptotokens img.statusIcon {
 	border-width: 0;
 }
@@ -1085,6 +1140,17 @@ table#config tr td:first-child {
 	vertical-align: top;
 }
 
+.protocolStatus {
+	white-space: nowrap;
+}
+
+.protocolStatus img {
+	width: 16px;
+	height: 16px;
+	border-width: 0;
+	margin: 0 0.2em 0.1em 0.2em;
+	vertical-align: middle;
+}
 
 /* --- Login page */
 .loginPage {
@@ -1105,11 +1171,16 @@ table#config tr td:first-child {
 	margin-top: 3ex;
 }
 
+/* --- Publisher Queue page */
+.publisherQueueTable input {
+	margin-right: .5em;
+}
+
 /*--------------------------------------------------------------------------*/
 /* TABLES */
 
-.Row0, #Row0 { color: black; font-size: 9pt; background-color: #F7F9FF; }
-.Row1, #Row1 { color: black; font-size: 9pt; background-color: #E5ECFF; }
+.Row0, #Row0 { color: #495057; font-size: 1em; background-color: #fbfcfc; }
+.Row1, #Row1 { color: #495057; font-size: 1em; background-color: #FFFFFF; }
 
 .label { vertical-align: top; text-align: right; }
 .field { vertical-align: top; text-align: left; }
@@ -1262,8 +1333,12 @@ body.popup {
 
 /*--------------------------------------------------------------------------*/
 
-.alert, .errorMessage { color: red; font-size: 11pt; font-weight: bold; background-color: white; }
-.info { color: black; font-size: 11pt; font-weight: bold; background-color: white; }
+.alert, .errorMessage { color: red; font-size: 11pt; font-weight: bold; background-color: white; white-space: pre-line; }
+.info { color: black; font-size: 11pt; font-weight: bold; background-color: white; white-space: pre-line; }
+
+.mandatory {
+	border:2px solid #D32F2F !important;
+}
 
 .commandLink { font-size: 9pt; font-weight: bold; text-decoration: none; text-align: right; margin-left: .5em; margin-right: .5em; }
 .commandButton { font-size: 9pt; vertical-align: bottom; margin-left: .5em; margin-right: .5em; }
@@ -1333,13 +1408,6 @@ a.button:active {
 	position: relative;
 	top: 1px;
 }
-.infoMessage {
-	font-style: italic;
-	padding: 0.5em;
-	border-radius: 0.3em;
-	background: #fcfcfc;
-	margin-bottom: 1em;
-}
 .propertyTable {
 	border: 0px;
 	right: auto;
@@ -1408,6 +1476,288 @@ a.button:active {
 .card.prio-info { background-color: #b3ecff; }
 .card.prio-warn { background-color: #ffcc00; }
 .card.prio-error { background-color: #ff8566; }
+
+/* Set on document.documentElement */
+.waiting { cursor: wait; opacity: 0.5; }
+.waiting input { cursor: wait; }
+
+/* PrimeFaces class adjustments: START */
+
+/* Restore vertical centering of row content in PrimeFaces DataTables */
+.ui-datatable table td {
+    vertical-align: middle;
+}
+
+.ui-datatable table td img.status {
+	vertical-align: text-bottom;
+	margin-right: 0.5rem;
+}
+
+.ui-datatable table td a, .ui-panelgrid-cell a {
+	color: #000000;
+}
+
+.ui-datatable table td a:hover, .ui-panelgrid-cell a:hover{
+	text-decoration: underline;
+}
+
+.no-header thead {
+	display: none;
+}
+
+/* Remove cell focus borders */
+.ui-datatable-data td[role="gridcell"]:focus {
+    outline: none;
+    outline-offset: 0;
+    border: 1px solid rgba(0,0,0,.08);
+}
+
+.ui-datatable .ui-datatable-data tr td.custom-padding {
+	padding: 0.5em;
+}
+
+body .ui-panelgrid .ui-panelgrid-cell {
+	padding: 0.5em 0.5em 0.5em 0;
+}
+
+/* Match the file upload button style to the plain PrimeFaces buttons  */
+input[type="file"] {
+    color: #495057;
+    background: #fff;
+    border: 1px solid #ced4da;
+    outline: none;
+    font-size: 1rem;
+    border-radius: 4px;
+}
+
+input[type="file"]:hover {
+    border-color: #2196f3;
+}
+
+input[type="file"]::file-selector-button {
+    background-color: #fff;
+    color: #495057;
+    border: none;
+    border-right: 1px solid #ced4da;
+    height: 100%;
+    padding: calc(0.5rem + 0.5px);
+}
+
+input[type="file"]::file-selector-button:hover {
+    background-color: #f5f5f5;
+}
+
+/* Make sure old-styled elements are shown as disabled */
+input[type="button"]:disabled:not(.ui-state-disabled),
+input[type="text"]:disabled:not(.ui-state-disabled),
+input[type="password"]:disabled:not(.ui-state-disabled),
+select:disabled:not(.ui-state-disabled),
+textarea:disabled:not(.ui-state-disabled) {
+    opacity: 0.6;
+    border: 1px solid rgba(0,0,0,0.3);
+}
+
+/* Add some margins to checkboxes */
+
+.ui-chkbox {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    margin: 0 5px 0 0 !important;
+    width: auto;
+    height: auto
+}
+
+.ui-selectbooleancheckbox + label .ui-outputlabel-label {
+    vertical-align: middle;
+}
+
+.no-summary > span.ui-message-info-summary {
+    margin: 0;
+}
+
+#infoMessage .ui-messages-info-icon,
+#warnMessage .ui-messages-warn-icon,
+#errorMessage .ui-messages-error-icon {
+    margin-top: -0.2rem !important;
+}
+
+.ui-messages-error:has(ul li:nth-child(2)) .ui-messages-error-icon {
+	display: none;
+}
+
+.ui-messages-error:has(ul li:nth-child(2)) ul {
+	list-style-type: disc;
+	padding-left: 1rem;
+}
+
+.ui-datatable table td.verticalAlignTop {
+	vertical-align: top;
+}
+
+.display-block {
+	display:block;
+}
+
+/* PrimeFaces class adjustments: END */
+
+.table-layout-auto {
+    display: table;
+}
+
+.table-layout-auto table {
+    table-layout: auto !important;
+}
+
+.table-title-column {
+    font-weight: bold;
+    max-width: 35vw;
+    min-width: 3rem;
+    word-break: break-word;
+}
+
+.vertical-padding-1 {
+    padding-top: 1rem;
+    padding-bottom: 1rem;
+}
+
+.left-padding-1 {
+	padding-left: 1rem !important;
+}
+
+.text-align-center {
+    text-align: center !important;
+}
+
+.text-align-left {
+	text-align: left !important;
+}
+
+.text-align-right {
+	text-align: right !important;
+}
+
+.action-buttons {
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+}
+
+.action-buttons input[type="submit"] {
+    flex: 0 0 auto;
+    max-width: unset;
+    box-sizing: border-box;
+    white-space: nowrap;
+}
+
+.action-buttons input[type="submit"]:disabled {
+	background-color: rgba(239, 239, 239, 0.3);
+	color: lightgray;
+}
+
+.no-border,
+.no-border table {
+    border: none;
+    border-collapse: collapse;
+}
+
+.no-padding,
+.no-padding table tr td,
+table.no-padding tr td  {
+    padding: 0;
+}
+
+table.no-left-padding-1st-column td:nth-child(1),
+table.no-left-padding-1st-column th:nth-child(1) {
+    padding-left: 0;
+}
+
+.no-margin {
+    margin: 0;
+}
+
+.padding-bottom-1-rem,
+.row-padding-bottom-1-rem,
+.row-padding-bottom-1-rem table tr td,
+table.row-padding-bottom-1-rem tr td {
+    padding-bottom: 1rem;
+}
+
+.padding-top-1-rem {
+    padding-top: 1rem;
+}
+
+.margin-top-1-rem {
+    margin-top: 1rem;
+}
+
+.margin-top-half-rem {
+	margin-top: .5rem;
+}
+
+.margin-left-half-rem {
+	margin-left: .5rem;
+}
+
+.margin-right-half-rem {
+	margin-right: .5rem;
+}
+
+.cell-padding-right-1-rem,
+.cell-padding-right-1-rem table tr td {
+    padding-right: 1rem;
+}
+
+label.break-line {
+    display: block;
+}
+
+.inline-block {
+    display: inline-block;
+}
+
+.align-checkboxes {
+    text-align: left;
+    padding-left: 1rem;
+    padding-right: 1rem;
+}
+
+label.align-label > span.ui-outputlabel-label {
+    display: flex;
+    align-items: center;
+    height: 100%;
+}
+
+.form-vertical-align {
+	table-layout: auto !important;
+}
+
+.form-vertical-align td {
+	vertical-align: middle !important;
+	padding: .5rem .5rem .5rem 0 !important;
+}
+
+.form-vertical-align td:first-child {
+	vertical-align: middle !important;
+}
+
+.form-label-col {
+	width: 1%;
+	white-space: nowrap;
+}
+
+.form-label-col label {
+	font-size: 1rem;
+}
+
+p.compositeText {
+	line-height:1.8rem;
+}
+
+.compositeKeyColor {
+	color:#284E81;
+}
 
 /*--------------------------------------------------------------------------*/
 /* EOF */

@@ -14,7 +14,6 @@ package org.ejbca.config;
 
 import java.io.Serializable;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -25,10 +24,14 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.SerializationUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
+import org.cesecore.config.InvalidConfigurationException;
 import org.cesecore.config.MSAutoEnrollmentSettingsTemplate;
 import org.cesecore.configuration.ConfigurationBase;
+import org.ejbca.core.model.InternalEjbcaResources;
 
 /**
  * Configuration for the Microsoft Auto Enrollment
@@ -39,39 +42,61 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
 
     private static final Logger log = Logger.getLogger(MSAutoEnrollmentConfiguration.class);
     
+    protected static final InternalEjbcaResources intres = InternalEjbcaResources.getInstance();
+
     // Aliases 
-    private final String ALIAS_LIST = "aliaslist";
+    private static final String ALIAS_LIST = "aliaslist";
     private static final Set<String> DEFAULT_ALIAS_LIST      = new LinkedHashSet<>();
     
     // MSAE Kerberos
     private static final String MSAE_FOREST_ROOT = "msaeForestRoot";
     private static final String MSAE_DOMAIN = "msaeDomain";
     private static final String MSAE_KEYTAB_FILENAME = "msaeKeyTabFilename";
-    private static final String MSAE_KEYTAB_BYTES = "msaeKeyTabBytes";
+    public static final String MSAE_KEYTAB_BYTES = "msaeKeyTabBytes";
     private static final String POLICY_NAME = "policyName";
     private static final String POLICY_UID = "policyUid";
     private static final String SPN = "servicePrincipalName";
-
     
     // MSAE Krb5Conf
-    private static final Object MSAE_KRB5_CONF_BYTES = "msaeKrb5ConfBytes";
+    public static final Object MSAE_KRB5_CONF_BYTES = "msaeKrb5ConfBytes";
     private static final Object MSAE_KRB5_CONF_FILENAME = "msaeKrb5ConfFilename";
 
     // MSAE Settings
     private static final String IS_USE_SSL = "isUseSSL";
+    private static final String IS_FOLLOW_LDAP_REFERRAL = "isFollowLdapReferral";
     private static final String AD_CONNECTION_PORT = "adConnectionPort";
+    private static final String LDAP_READ_TIMEOUT = "ldapReadTimeout";
+    private static final String LDAP_CONNECT_TIMEOUT = "ldapConnectTimeout";
     private static final String AD_LOGIN_DN = "adLoginDN";
     private static final String AD_LOGIN_PASSWORD = "adLoginPassword";
     private static final String AUTH_KEY_BINDING = "authKeyBinding";
+    private static final String POLICY_UPDATE_INTERVAL = "policyUpdateInterval";
+    private static final String CERTIFICATE_TEMPLATE_CACHE_LIFETIME = "certificateTemplateCacheLifetime";
+
+    // Trust Manager Type Settings
+    private static final String TRUST_MANAGER_TYPE = "trustManagerType";
+    public static final String TRUST_MANAGER_LOCAL_TRUST_STORE = "LOCAL_TRUST_STORE";
+    public static final String TRUST_MANAGER_IMPORTED_CA = "IMPORTED_CA";
+    public static final String TRUST_MANAGER_KEY_BINDING = "KEY_BINDING";
+    public static final String DEFAULT_TRUST_MANAGER = TRUST_MANAGER_LOCAL_TRUST_STORE;
+
 
     // MS Enrollment Servlet Settings
     private static final String CA_NAME = "caName";
+    
+    private static final String KEY_EXCHANGE_CERT_PROFILE_NAME = "keyExchangeCertProfileName";
 
     // Template to Settings
-    private static final String MS_TEMPLATE_SETTINGS = "msTemplateSettings";
+    public static final String MS_TEMPLATE_SETTINGS = "msTemplateSettings";
 
-
-    private static int DEFAULT_AD_CONNECTION_PORT = 389;
+    public static final int DEFAULT_POLICY_UPDATE_INTERVAL = 8; // In hours
+    public static final int DEFAULT_AD_CONNECTION_PORT = 389;
+    public static final int DEFAULT_LDAP_READ_TIMEOUT = 5000; // In milliseconds    
+    public static final int DEFAULT_LDAP_CONNECT_TIMEOUT = 5000; // In milliseconds
+    public static final int DEFAULT_CERTIFICATE_TEMPLATE_CACHE_LIFETIME = 60; // In seconds
+    
+    private static final int MINIMUM_POLICY_UPDATE_INTERVAL = 1; // In hours
+    private static final int MAXIMUM_POLICY_UPDATE_INTERVAL = 2147483647; // In hours
 
     public MSAutoEnrollmentConfiguration() {
         super();
@@ -88,7 +113,7 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
      */
     public MSAutoEnrollmentConfiguration(MSAutoEnrollmentConfiguration autoenrollmentConfiguration) {
         super();
-        setAliasList(new LinkedHashSet<String>());
+        setAliasList(new LinkedHashSet<>());
         for(String alias : autoenrollmentConfiguration.getAliasList()) {
             addAlias(alias);
             for(String key : getAllAliasKeys(alias)) {
@@ -98,24 +123,33 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         }
     }
 
-    private void initWithDefaults(String alias) {
-        if(StringUtils.isNotEmpty(alias)) {
+    // Not effective in AdminWeb - create MSAE configuration, since alias is null.
+    public void initWithDefaults(String alias) {
+        if (StringUtils.isNotEmpty(alias)) {
             alias = alias + ".";
             data.put(alias + MSAE_FOREST_ROOT, "");
             data.put(alias + MSAE_DOMAIN, "");
             data.put(alias + MSAE_KEYTAB_FILENAME, "");
             data.put(alias + MSAE_KEYTAB_BYTES, null);
             data.put(alias + POLICY_NAME, "");
+            data.put(alias + POLICY_UPDATE_INTERVAL, String.valueOf(DEFAULT_POLICY_UPDATE_INTERVAL));
             data.put(alias + SPN, "");
             data.put(alias + MSAE_KRB5_CONF_BYTES, null);
             data.put(alias + MSAE_KRB5_CONF_FILENAME, "");
             data.put(alias + IS_USE_SSL, "false");
+            data.put(alias + TRUST_MANAGER_TYPE, "");
+            data.put(alias + IS_FOLLOW_LDAP_REFERRAL, "false");
             data.put(alias + AD_CONNECTION_PORT, String.valueOf(DEFAULT_AD_CONNECTION_PORT));
+            data.put(alias + LDAP_READ_TIMEOUT, String.valueOf(DEFAULT_LDAP_READ_TIMEOUT));
+            data.put(alias + LDAP_CONNECT_TIMEOUT, String.valueOf(DEFAULT_LDAP_CONNECT_TIMEOUT));
             data.put(alias + AD_LOGIN_DN, "");
             data.put(alias + AD_LOGIN_PASSWORD, "");
             data.put(alias + AUTH_KEY_BINDING, null);
             data.put(alias + CA_NAME, "");
+            data.put(alias + KEY_EXCHANGE_CERT_PROFILE_NAME, "");
             data.put(alias + MS_TEMPLATE_SETTINGS, new ArrayList<>());
+            data.put(alias + POLICY_UPDATE_INTERVAL, String.valueOf(DEFAULT_POLICY_UPDATE_INTERVAL));
+            data.put(alias + CERTIFICATE_TEMPLATE_CACHE_LIFETIME, String.valueOf(DEFAULT_CERTIFICATE_TEMPLATE_CACHE_LIFETIME));
         } else {
             log.debug("No alias found");
         }
@@ -134,12 +168,19 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         keys.add(alias + MSAE_KRB5_CONF_BYTES);
         keys.add(alias + MSAE_KRB5_CONF_FILENAME);
         keys.add(alias + IS_USE_SSL);
+        keys.add(alias + TRUST_MANAGER_TYPE);
+        keys.add(alias + IS_FOLLOW_LDAP_REFERRAL);
         keys.add(alias + AD_CONNECTION_PORT);
         keys.add(alias + AD_LOGIN_DN);
         keys.add(alias + AD_LOGIN_PASSWORD);
         keys.add(alias + AUTH_KEY_BINDING);
         keys.add(alias + CA_NAME);
+        keys.add(alias + KEY_EXCHANGE_CERT_PROFILE_NAME);
         keys.add(alias + MS_TEMPLATE_SETTINGS);
+        keys.add(alias + LDAP_CONNECT_TIMEOUT);
+        keys.add(alias + LDAP_READ_TIMEOUT);
+        keys.add(alias + POLICY_UPDATE_INTERVAL);
+        keys.add(alias + CERTIFICATE_TEMPLATE_CACHE_LIFETIME);
         return keys;
     }
     
@@ -187,6 +228,20 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         setValue(key, policyName, alias);
     }
     
+    public int getPolicyUpdateInterval(String alias) {
+        String key = alias + "." + POLICY_UPDATE_INTERVAL;
+        String value = getValue(key, alias);
+        return value == null ? DEFAULT_POLICY_UPDATE_INTERVAL : Integer.valueOf(value);
+    }
+
+    public void setPolicyUpdateInterval(String alias, final int policyUpdateInterval) throws InvalidConfigurationException {
+        if (policyUpdateInterval > MAXIMUM_POLICY_UPDATE_INTERVAL || policyUpdateInterval < MINIMUM_POLICY_UPDATE_INTERVAL) {
+            throw new InvalidConfigurationException(intres.getLocalizedMessage("msae.invalidpolicyupdateinterval"));
+        }
+        String key = alias + "." + POLICY_UPDATE_INTERVAL;
+        setValue(key, String.valueOf(policyUpdateInterval), alias);
+    }
+    
     public String getSpn(String alias) {
         String key = alias + "." + SPN;
         return getValue(key, alias);
@@ -230,7 +285,7 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         String key = alias + "." + MSAE_KEYTAB_BYTES;
         setValueBytes(key, msaeKeyTabBytes, alias);
     }
-    
+
     // MSAE Krb5 Conf
     public String getMsaeKrb5ConfFilename(String alias) {
         String key = alias + "." + MSAE_KRB5_CONF_FILENAME;
@@ -251,13 +306,12 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         String key = alias + "." + MSAE_KRB5_CONF_BYTES;
         setValueBytes(key, msaeKrb5ConfBytes, alias);
     }
-    
 
     // MSAE Settings
     public boolean isUseSSL(String alias) {
         String key = alias + "." + IS_USE_SSL;
         String value = getValue(key, alias);
-        return StringUtils.equals(value, "true") ? true : false;
+        return Strings.CS.equals(value, "true");
     }
 
     public void setIsUseSsl(String alias, final boolean isUseSsl) {
@@ -265,15 +319,59 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         setValue(key, isUseSsl ? "true" : "false", alias);
     }
 
+    public String getTrustManagerType(String alias) {
+        String key = alias + "." + TRUST_MANAGER_TYPE;
+        String value = getValue(key, alias);
+        return value;
+    }
+
+    public void setTrustManagerType(String alias, String trustManagerType) {
+        String key = alias + "." + TRUST_MANAGER_TYPE;
+        setValue(key, trustManagerType, alias);
+    }
+
+    public boolean isFollowLdapReferral(String alias) {
+        String key = alias + "." + IS_FOLLOW_LDAP_REFERRAL;
+        String value = getValue(key, alias);
+        return Strings.CS.equals(value, "true");
+    }
+
+    public void setFollowLdapReferral(String alias, final boolean followLdapReferral) {
+        String key = alias + "." + IS_FOLLOW_LDAP_REFERRAL;
+        setValue(key, followLdapReferral ? "true" : "false", alias);
+    }
+
     public int getADConnectionPort(String alias) {
         String key = alias + "." + AD_CONNECTION_PORT;
         String value = getValue(key, alias);
-        return value == null ? DEFAULT_AD_CONNECTION_PORT : Integer.valueOf(value);
+        return value == null ? DEFAULT_AD_CONNECTION_PORT : Integer.parseInt(value);
     }
 
     public void setAdConnectionPort(String alias, final int port) {
         String key = alias + "." + AD_CONNECTION_PORT;
         setValue(key, String.valueOf(port), alias);
+    }
+    
+    public int getLdapReadTimeout(String alias) {
+        String key = alias + "." + LDAP_READ_TIMEOUT;
+        String value = getValue(key, alias);
+        return value == null ? DEFAULT_LDAP_READ_TIMEOUT : Integer.parseInt(value);
+    }
+
+    public void setLdapReadTimeout(String alias, final int ldapReadTimeout) {
+        String key = alias + "." + LDAP_READ_TIMEOUT;
+        setValue(key, String.valueOf(ldapReadTimeout), alias);
+    }
+    
+    public int getLdapConnectTimeout(String alias) {
+        String key = alias + "." + LDAP_CONNECT_TIMEOUT;
+        String value = getValue(key, alias);
+        return value == null ? DEFAULT_LDAP_CONNECT_TIMEOUT : Integer.parseInt(value);
+    }
+
+    public void setLdapConnectTimeout(String alias, final int ldapConnectTimeout) {
+        String key = alias + "." + LDAP_CONNECT_TIMEOUT;
+        setValue(key, String.valueOf(ldapConnectTimeout), alias);
     }
 
     public String getAdLoginDN(String alias) {
@@ -317,9 +415,19 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         return getValue(key, alias);
     }
     
-    public void setCaName(String alias, final String caName) {
+    public void setCaName(final String alias, final String caName) {
         String key = alias + "." + CA_NAME;
         setValue(key, caName, alias);
+    }
+    
+    public String getKeyExchangeCertProfileName(final String alias) {
+        String key = alias + "." + KEY_EXCHANGE_CERT_PROFILE_NAME;
+        return getValue(key, alias);
+    }
+    
+    public void setKeyExchangeCertProfileName(final String alias, final String keyExchangeCertProfileName) {
+        String key = alias + "." + KEY_EXCHANGE_CERT_PROFILE_NAME;
+        setValue(key, keyExchangeCertProfileName, alias);
     }
 
     // MS Template Settings
@@ -333,8 +441,17 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         String key = alias + "." + MS_TEMPLATE_SETTINGS;
         data.put(key, msTemplateSettings);
     }
-    
-    
+
+    public int getCertificateTemplateCacheLifetime(String alias) {
+        String key = alias + "." + CERTIFICATE_TEMPLATE_CACHE_LIFETIME;
+        String value = getValue(key, alias);
+        return value == null ? DEFAULT_CERTIFICATE_TEMPLATE_CACHE_LIFETIME : Integer.parseInt(value);
+    }
+
+    public void setCertificateTemplateCacheLifetime(String alias, final int certificateTemplateCacheLifetime) {
+        String key = alias + "." + CERTIFICATE_TEMPLATE_CACHE_LIFETIME;
+        setValue(key, String.valueOf(certificateTemplateCacheLifetime), alias);
+    }
     
     // Aliases
     
@@ -361,7 +478,7 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         } else {
             log.info("Autoenrollment alias '" + alias + "' does not exist");
         }
-        return null;
+        return new byte[0];
     }
 
     public void setValueBytes(String key, byte[] value, String alias) {
@@ -413,7 +530,7 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
 
     public List<String> getSortedAliasList() {
         List<String> result = new ArrayList<>(getAliasList());
-        Collections.sort(result, new Comparator<String>() {
+        result.sort(new Comparator<String>() {
             @Override
             public int compare(String o1, String o2) {
                 return o1.compareToIgnoreCase(o2);
@@ -510,7 +627,7 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         while(itr.hasNext()) {
             String oldkey = itr.next();
             String newkey = oldkey;
-            newkey = StringUtils.replace(newkey, oldAlias, newAlias);
+            newkey = Strings.CS.replace(newkey, oldAlias + ".", newAlias + ".");
             Object value = data.get(oldkey);
             data.put(newkey, value);
         }
@@ -541,14 +658,17 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
             return;
         }
 
-        Iterator<String> itr = getAllAliasKeys(originAlias).iterator();
-        while(itr.hasNext()) {
-            String originalKey = itr.next();
+        // Otherwise the cloned alias data might still have references to lists etc from the original alias
+        final LinkedHashMap<Object, Object> clonedDataMap = (LinkedHashMap<Object, Object>) SerializationUtils.clone(data);
+
+        for (String originalKey : getAllAliasKeys(originAlias)) {
             String cloneKey = originalKey;
-            cloneKey = StringUtils.replace(cloneKey, originAlias, cloneAlias);
-            Object value = data.get(originalKey);
+            cloneKey = Strings.CS.replace(cloneKey, originAlias + ".", cloneAlias + ".");
+
+            final Object value = clonedDataMap.get(originalKey);
             data.put(cloneKey, value);
         }
+
         aliases.add(cloneAlias);
         data.put(ALIAS_LIST, aliases);
     }
@@ -559,9 +679,7 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
     public Properties getAsProperties() {
         final Properties properties = new Properties();
         Set<String> aliases = getAliasList();
-        Iterator<String> itr = aliases.iterator();
-        while(itr.hasNext()) {
-            String alias = itr.next();
+        for (String alias : aliases) {
             Properties aliasp = getAsProperties(alias);
             properties.putAll(aliasp);
         }
@@ -571,11 +689,9 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
     public Properties getAsProperties(String alias) {
         if(aliasExists(alias)) {
             final Properties properties = new Properties();
-            final Iterator<String> i = getAllAliasKeys(alias).iterator();
-            while (i.hasNext()) {
-                final String key = i.next();
+            for (String key : getAllAliasKeys(alias)) {
                 final Object value = data.get(key);
-                properties.setProperty(key, value == null? "" : value.toString());
+                properties.setProperty(key, value == null ? "" : value.toString());
             }
             return properties;
         }
@@ -588,6 +704,5 @@ public class MSAutoEnrollmentConfiguration extends ConfigurationBase implements 
         for (String alias : aliases) {
             filterDiffMapForLogging(diff, alias + "." + AD_LOGIN_PASSWORD);
         }
-    }     
-    
+    }
 }

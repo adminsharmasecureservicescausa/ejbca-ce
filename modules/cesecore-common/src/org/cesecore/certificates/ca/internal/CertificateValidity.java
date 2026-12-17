@@ -18,7 +18,6 @@ import java.text.ParseException;
 import java.util.Arrays;
 import java.util.Date;
 
-import org.apache.commons.lang.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1GeneralizedTime;
 import org.bouncycastle.asn1.x509.PrivateKeyUsagePeriod;
@@ -30,35 +29,18 @@ import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.config.CesecoreConfiguration;
-import org.cesecore.internal.InternalResources;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.SimpleTime;
 import org.cesecore.util.ValidityDate;
 
-/** Class used to construct validity times based on a range of different input parameters and configuration. 
- * 
- * @version $Id$
+import com.keyfactor.util.CertTools;
+
+/**
+ * Class used to construct validity times based on a range of different input parameters and configuration.
  */
 public class CertificateValidity {
 
 	/** Class logger. */
     private static final Logger log = Logger.getLogger(CertificateValidity.class);
-    
-    /** Internal localization of logs and errors */
-    private static final InternalResources intres = InternalResources.getInstance();
-    
-    /** Issuing certificates with 'notAfter' greater than this value throws an exception. */
-    private static Date TOO_LATE_EXPIRE_DATE;
-    static {
-        final String value = CesecoreConfiguration.getCaTooLateExpireDate();
-        try {
-            TOO_LATE_EXPIRE_DATE = ValidityDate.parseCaLatestValidDateTime(value);
-        } catch (Exception e) {
-            final String newValue = ValidityDate.formatAsISO8601(new Date(Long.MAX_VALUE), ValidityDate.TIMEZONE_SERVER);
-            TOO_LATE_EXPIRE_DATE = ValidityDate.parseCaLatestValidDateTime(newValue);
-            log.warn("cesecore.properties ca.toolateexpiredate '" + value + "' could not be parsed Using default value '"+newValue+"'.", e);
-        }
-    }
     
     /** 
      * Validity offset in milliseconds (offset for the 'notBefore' value)
@@ -83,22 +65,6 @@ public class CertificateValidity {
      */
     public static final long getValidityOffset() {
         return DEFAULT_VALIDITY_OFFSET;
-    }
-    
-    /**
-     * Gets the maximum possible value for the certificates 'notAfter' value.
-     * @return ISO8601 date
-     */
-    public static Date getToolLateExpireDate() {
-        return TOO_LATE_EXPIRE_DATE;
-    }
-    
-    /**
-     * Sets the maximum possible value for the certificates 'notAfter' value. This method MUST NOT BE CALLED, except for unit testing.
-     * @param date the date to set.
-     */
-    public static void setTooLateExpireDate(final Date date) {
-        TOO_LATE_EXPIRE_DATE = date;
     }
     
     /** The certificates 'notAfter' value. */
@@ -132,9 +98,8 @@ public class CertificateValidity {
 			log.debug("Certificate profile expiration restrictions weekdays: "+Arrays.toString(certProfile.getExpirationRestrictionWeekdays()));
 			log.debug("Certificate profile expiration restrictions for weekdays before: "+certProfile.getExpirationRestrictionForWeekdaysExpireBefore());
 		}
-		if ( TOO_LATE_EXPIRE_DATE==null ) {
-		    throw new IllegalStateException("ca.toolateexpiredate in cesecore.properties is not a valid date.");
-		}
+
+        final boolean expiredValidityEndDateAllowed = certProfile.getAllowExpiredValidityEndDate();
         
 		// ECA-3554 add the offset
 		now = getNowWithOffset(now, certProfile);
@@ -148,7 +113,7 @@ public class CertificateValidity {
             // Second Priority has the information supplied in the method arguments
             firstDate = getExtendedInformationStartTime(now, subject);
             if (firstDate == null) {
-            	firstDate = notBefore;
+            	firstDate = (notBefore != null ? notBefore : now);
             }
             if ((lastDate = getExtendedInformationEndTime(now, subject)) == null) {
             	lastDate = notAfter;
@@ -157,11 +122,37 @@ public class CertificateValidity {
                 log.debug("Allow validity override, notBefore: "+firstDate);
                 log.debug("Allow validity override, notAfter: "+lastDate);
             }
+            Date initialCertProfileLastDate = new Date(getCertificateProfileValidtyEndDate(caInfo, certProfile));
+            // Limit validity: We do not allow a certificate to be valid after the validity of the certificate profile
+            if(lastDate == null) {
+                lastDate = initialCertProfileLastDate;
+            }
+            if (lastDate.after(initialCertProfileLastDate)) {
+                log.info("notAfter from request (" + lastDate + ") for user '" + subject.getUsername() + "' is longer than maximum specified in certificate profile (" + initialCertProfileLastDate  + "), not allowed, using notAfter from certificate profile.");
+                lastDate = initialCertProfileLastDate;
+
+                // Combination of Validity Override and firstDate in past beyond Encoded Validity might result in a certificateProfileLastDate and create an already expired certificate.
+                if (lastDate.before(now) && subject.getStatus() != EndEntityConstants.STATUS_REVOKED && !isLinkCertificate) {
+                    final String msg = "Provided notBefore date (" + firstDate  + ") is outside the allowed validity period and would result in an already expired certificate";
+                    log.info(msg);
+                    throw new IllegalValidityException(msg);
+                }
+            }
         }
         // Third priority: If nothing could be set by external information have the default  3 is default values
         if (firstDate == null) {
         	firstDate = now;
         }
+        
+        // Limit validity: We do not allow a certificate to be valid before the the CA becomes valid (unless it's RootCA during renewal)
+        if (cacert != null && !isRootCA) {
+            final Date caNotBefore = CertTools.getNotBefore(cacert);
+            if (firstDate.before(caNotBefore)) {
+                log.info("Limiting validity of certificate because requested start of validity (" + firstDate.toString() + ") is before CA start of validity (" + caNotBefore + ").");
+                firstDate = caNotBefore;
+            }
+        }
+        
         Date certProfileLastDate = new Date(getCertificateProfileValidtyEndDate(caInfo, certProfile));
         // Limit validity: ECA-5330 Apply expiration restriction for weekdays 
         if (certProfile.getUseExpirationRestrictionForWeekdays() && isRelativeTime(certProfile.getEncodedValidity())) {
@@ -171,8 +162,6 @@ public class CertificateValidity {
                     certProfile.getExpirationRestrictionWeekdays(), certProfile.getExpirationRestrictionForWeekdaysExpireBefore());
                 if (!firstDate.before(newDate)) {
                     log.warn("Expiration restriction of certificate profile could not be applied because it's before start date!");    
-                } else if (!TOO_LATE_EXPIRE_DATE.after(newDate)) {
-                    log.warn("Expiration restriction of certificate profile could not be applied because it's after latest possible end date!");
                 } else {
                     certProfileLastDate = newDate;
                 }
@@ -180,15 +169,18 @@ public class CertificateValidity {
                 log.warn("Expiration restriction of certificate profile could not be applied!");
             }
         }
+
         //If it is a link certificate that we create, we use the old CA's expire date, as requested, as link certificate expire date
         if (isLinkCertificate) {
             lastDate = notAfter;
         }
+
         if (lastDate == null) {
         	lastDate = certProfileLastDate;
         }
+
         // Limit validity: No not allow lastDate to be set in the past, unless certificate is being created as a backdated revocation or as a link certificate
-        if (lastDate.before(now) && subject.getStatus() != EndEntityConstants.STATUS_REVOKED && !isLinkCertificate) {
+        if (lastDate.before(now) && subject.getStatus() != EndEntityConstants.STATUS_REVOKED && !isLinkCertificate && !certProfile.getAllowExpiredValidityEndDate()) {
             String msg = "notAfter (" + lastDate.toString() +") in request for user '" + subject.getUsername() + "' set before the current date (" + now
                     + "), which is only allowed for backdated revocations or link certificates.";
             log.info(msg);
@@ -197,7 +189,7 @@ public class CertificateValidity {
         
         // Limit validity: Do not allow last date to be before first date
         if (lastDate.before(firstDate)) {
-			log.info(intres.getLocalizedMessage("createcert.errorinvalidcausality",firstDate,lastDate));
+			log.info("Start date (" + firstDate +  ") is after end date (" + lastDate + "). Trying to recover by swapping the dates.");
         	Date tmp = lastDate;
         	lastDate = firstDate;
         	firstDate = tmp;
@@ -206,38 +198,30 @@ public class CertificateValidity {
         // Unless allowValidityOverride is set, then we allow everything
         // So this check is probably completely unneeded and can never be true
     	if (firstDate.before(now) && !certProfile.getAllowValidityOverride()) {
-			log.error(intres.getLocalizedMessage("createcert.errorbeforecurrentdate",firstDate,subject.getUsername()));
+			log.error("notBefore from request (" + firstDate + ") for user '" + subject.getUsername() + "' pre-dates current time, not allowed, using current time instead.");
     		firstDate = now;
     		// Update valid length from the profile since the starting point has changed
 			certProfileLastDate = new Date(getCertificateProfileValidtyEndDate(caInfo, certProfile));
     		// Update lastDate if we use maximum validity
     	}
 
-    	
-		// Limit validity: We do not allow a certificate to be valid after the the validity of the certificate profile
-    	if (lastDate.after(certProfileLastDate)) {
-    		log.info(intres.getLocalizedMessage("createcert.errorbeyondmaxvalidity",lastDate,subject.getUsername(),certProfileLastDate));
-    		lastDate = certProfileLastDate;
-    	}
-		// Limit validity: We do not allow a certificate to be valid after the the validity of the CA (unless it's RootCA during renewal)
+		
+
+		// Limit validity: We do not allow a certificate to be valid after the validity of the CA (unless it's RootCA during renewal)
     	if (cacert != null && !isRootCA) {
     	    final Date caNotAfter = CertTools.getNotAfter(cacert);
     	    if (lastDate.after(caNotAfter)) {
-    	        log.info(intres.getLocalizedMessage("createcert.limitingvalidity", lastDate.toString(), caNotAfter));
+    	        log.info("Limiting validity of certificate because requested validity (" + lastDate.toString() + ") is beyond CA validity (" + caNotAfter + ").");
     	        lastDate = caNotAfter;
     	    }
     	}
-    	// Limit validity: We do not allow a certificate to be valid before the the CA becomes valid (unless it's RootCA during renewal)
-    	if (cacert != null && !isRootCA) {
-    	    final Date caNotBefore = CertTools.getNotBefore(cacert);
-    	    if (firstDate.before(caNotBefore)) {
-    	        log.info(intres.getLocalizedMessage("createcert.limitingvaliditystart", firstDate.toString(), caNotBefore));
-    	        firstDate = caNotBefore;
-    	    }
-        }
-        if ( !lastDate.before(CertificateValidity.TOO_LATE_EXPIRE_DATE) ) {
-        	String msg = intres.getLocalizedMessage("createcert.errorbeyondtoolateexpiredate", lastDate.toString(), CertificateValidity.TOO_LATE_EXPIRE_DATE.toString()); 
-        	log.info(msg);
+    	
+
+        // Edge case where allowing expired validity might cause inverted validity if firstDate is before
+        // CA's issuance date.
+        if (expiredValidityEndDateAllowed && firstDate.after(lastDate)) {
+            final String msg = "Provided notBefore date (" + firstDate  + ") is before CA issuance date and will result in inverted validity.";
+            log.info(msg);
             throw new IllegalValidityException(msg);
         }
         
@@ -266,15 +250,9 @@ public class CertificateValidity {
      * @param profile the certificate profile
      * @return the encoded validity.
      */
-	@SuppressWarnings("deprecation")
     private long getCertificateProfileValidtyEndDate(final CAInfo caInfo, final CertificateProfile profile) {
         final String encodedValidity = profile.getEncodedValidity();
-        Date date = null;
-        if (StringUtils.isNotBlank(encodedValidity)) {
-            date = ValidityDate.getDate(encodedValidity, firstDate, caInfo.isExpirationInclusive());
-        } else {
-            date = ValidityDate.getDateBeforeVersion661(profile.getValidity(),firstDate);
-        }
+        Date date = ValidityDate.getDate(encodedValidity, firstDate, caInfo.isExpirationInclusive());
         return date.getTime();
 	}
 	
@@ -289,7 +267,7 @@ public class CertificateValidity {
         if (profile.getUseCertificateValidityOffset()) {
             final String offset = profile.getCertificateValidityOffset();
             try {
-                result = new Date(now.getTime() + SimpleTime.parseMillies(offset));
+                result = new Date(now.getTime() + SimpleTime.parseMillis(offset));
                 if (log.isDebugEnabled()) {
                     log.debug( "Using validity offset by certificate profile: " + offset);
                 }
@@ -366,8 +344,7 @@ public class CertificateValidity {
                         log.debug("PrivateKeyUsagePeriod.notBefore is " + pkuNotBefore);
                     }
                     if (pkuNotBefore != null && checkDate.before(pkuNotBefore)) {
-                        final String msg = intres.getLocalizedMessage("createcert.privatekeyusagenotvalid", pkuNotBefore.toString(), cert
-                                .getSubjectDN().toString());
+                        final String msg = "PrivateKeyUsagePeriod.notBefore is not valid until " + pkuNotBefore.toString() + " for CA with subjectDN '" + cert.getSubjectX500Principal().toString() + "'.";
                         if (log.isDebugEnabled()) {
                             log.debug(msg);
                         }
@@ -387,7 +364,7 @@ public class CertificateValidity {
                     log.debug("PrivateKeyUsagePeriod.notAfter is " + pkuNotAfter);
                 }
                 if (pkuNotAfter != null && checkDate.after(pkuNotAfter)) {
-                    final String msg = intres.getLocalizedMessage("createcert.privatekeyusageexpired", pkuNotAfter.toString(), cert.getSubjectDN().toString());
+                    final String msg = "PrivateKeyUsagePeriod.notAfter expired at " + pkuNotAfter.toString() + " for CA with subjectDN '" + cert.getSubjectX500Principal().toString()  + "'.";
                     if (log.isDebugEnabled()) {
                         log.debug(msg);
                     }
@@ -411,7 +388,7 @@ public class CertificateValidity {
     private static final Boolean isRelativeTime(final String encodedValidity) {
         try {
         	// Try the most likely setting first, for fail-fast
-            SimpleTime.parseMillies(encodedValidity);
+            SimpleTime.parseMillis(encodedValidity);
             return Boolean.TRUE;
         } catch(NumberFormatException nfe) {
             // NOOP
@@ -444,7 +421,7 @@ public class CertificateValidity {
                     // Try parsing data as "yyyy-MM-dd HH:mm" assuming UTC
                     result = ValidityDate.parseAsUTC(timeString);
                 } catch (ParseException e) {
-                    log.error(intres.getLocalizedMessage("createcert.errorinvalidstarttime",timeString));
+                    log.error("Ignoring invalid start time format (" + timeString + ").", e);
                 }
             }
             if ((log.isDebugEnabled())) {

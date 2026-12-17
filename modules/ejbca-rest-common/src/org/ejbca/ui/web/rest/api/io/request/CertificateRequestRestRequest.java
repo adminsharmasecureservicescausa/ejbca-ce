@@ -12,17 +12,32 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.io.request;
 
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
+import com.keyfactor.util.CertTools;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.ws.rs.core.Response;
+import java.util.Objects;
+import org.cesecore.certificates.certificate.CertificateConstants;
 import org.ejbca.core.protocol.rest.EnrollPkcs10CertificateRequest;
+import org.ejbca.ui.web.rest.api.exception.RestException;
 
 /**
  * A class representing the input for certificate request REST method.
  */
+@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class) 
 public class CertificateRequestRestRequest {
+    @Schema(description = "Certificate request", example = "MIICh...V8shQ== OR -----BEGIN CERTIFICATE REQUEST-----\nMIICh...V8shQ==\n-----END CERTIFICATE REQUEST-----")
     private String certificateRequest;
+    @Schema(description = "Username", example = "JohnDoe")
     private String username;
+    @Schema(description = "Password", example = "foo123")
     private String password;
     private boolean includeChain;
+    @Schema(description = "Certificate Authority (CA) name", example = "ExampleCA")
     private String certificateAuthorityName;
+    @Schema(description = "Certificate Request Type", example = "PUBLICKEY, PKCS10, CRMF, SPKAC, or CVC")
+    private String certificateRequestType;
     
     public CertificateRequestRestRequest() {
     }
@@ -67,6 +82,13 @@ public class CertificateRequestRestRequest {
         this.certificateAuthorityName = certificateAuthorityName;
     }
 
+    public String getCertificateRequestType() {
+        return certificateRequestType;
+    }
+
+    public void setCertificateRequestType(String certificateRequestType) {
+        this.certificateRequestType = certificateRequestType;
+    }
 
     /**
      * Returns a converter instance for this class.
@@ -89,14 +111,39 @@ public class CertificateRequestRestRequest {
          *
          * @return EnrollCertificateRestRequest instance.
          */
-        public EnrollPkcs10CertificateRequest toEnrollPkcs10CertificateRequest(final CertificateRequestRestRequest certificateRequestRestRequest) {
+        public EnrollPkcs10CertificateRequest toEnrollPkcs10CertificateRequest(final CertificateRequestRestRequest certificateRequestRestRequest) throws RestException {
             return new EnrollPkcs10CertificateRequest.Builder()
-                    .certificateRequest(certificateRequestRestRequest.getCertificateRequest())
+                    .certificateRequest(getFormatedRequestString(certificateRequestRestRequest.getCertificateRequest(), certificateRequestRestRequest.certificateRequestType))
                     .username(certificateRequestRestRequest.getUsername())
                     .password(certificateRequestRestRequest.getPassword())
                     .includeChain(certificateRequestRestRequest.getIncludeChain())
                     .certificateAuthorityName(certificateRequestRestRequest.getCertificateAuthorityName())
+                    .requestType(getRequestTypeCode(certificateRequestRestRequest.getCertificateRequestType()))
                     .build();
+        }
+
+        public static String getFormatedRequestString(String request, String requestType) throws RestException {
+            if (requestType != null) {
+                return switch (requestType) {
+                    case "PUBLICKEY", "CRMF" -> request;
+                    case "SPKAC" -> request.replace("SPKAC=", "");
+                    case "CVC" -> request
+                            .replace("-----BEGIN CERTIFICATE-----", "")
+                            .replace("-----END CERTIFICATE-----", "");
+                    case "PKCS10" -> CertTools.encapsulateCsr(request);
+                    default -> throw new RestException(Response.Status.BAD_REQUEST.getStatusCode(), "An unsupported certificate request type has been passed: " + requestType);
+                };
+            } else {
+                return CertTools.encapsulateCsr(request);
+            }
+        }
+
+        private static int getRequestTypeCode(String requestTypeName) {
+            if (requestTypeName == null) {
+               return CertificateConstants.CERT_REQ_TYPE_PKCS10;
+            }
+            RequestType requestType = RequestType.resolveRequestTypeStatusByName(requestTypeName);
+            return Objects.requireNonNullElse(requestType, RequestType.PKCS10).getRequestTypeValue();
         }
     }
 }

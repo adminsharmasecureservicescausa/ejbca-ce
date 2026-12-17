@@ -12,8 +12,8 @@
  *************************************************************************/
 package org.ejbca.core.ejb.ra.raadmin;
 
-import org.apache.commons.lang.ArrayUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
@@ -21,28 +21,27 @@ import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.authorization.control.StandardRules;
+import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.certificates.endentity.EndEntityConstants;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.util.ProfileID;
 import org.ejbca.core.ejb.audit.enums.EjbcaEventTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaModuleTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaServiceTypes;
 import org.ejbca.core.model.InternalEjbcaResources;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileExistsException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileNotFoundException;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import java.beans.XMLEncoder;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
@@ -58,7 +57,7 @@ import java.util.TreeMap;
 /**
  * Session bean for handling EndEntityProfiles
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "EndEntityProfileSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal, EndEntityProfileSessionRemote {
 
@@ -103,8 +102,12 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
         } else {
             // Check authorization before adding
             authorizedToEditProfile(admin, profile);
+            // relevant for configdump only
+            if(profile.getProfileType()==EndEntityProfile.PROFILE_TYPE_SSH) {
+                profile.initializeSshPlaceholderFields();
+            }
             try {
-                entityManager.persist(new EndEntityProfileData(Integer.valueOf(profileid), profilename, profile));
+                entityManager.persist(new EndEntityProfileData(profileid, profilename, profile));
                 flushProfileCache();
                 final String msg = INTRES.getLocalizedMessage("ra.addedprofile", profilename);
                 final Map<String, Object> details = new LinkedHashMap<String, Object>();
@@ -274,13 +277,18 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
         boolean authorizedToProfile = false;
         // Check authorization for the endentityAccessRule here. The built in EMPTY EE profile is obviously not included in the cache, so added manually above
         if (authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEBASE + "/" + String.valueOf(profileId) + endentityAccessRule)) {
-            authorizedToProfile = true;
             for (final int caId : availableCaIds) {
+
+                if (caId == CAConstants.ALLCAS && authorizedCaIds.contains(caId)) {
+                    authorizedToProfile = true;
+                    break;
+                }
+
                 // with root rule access you can edit profiles with missing CA ids
-                if (!authorizedCaIds.contains(caId) && (!hasRootRuleAccess || allCaIds.contains(caId))) {
-                    authorizedToProfile = false;
+                if (authorizedCaIds.contains(caId) || (hasRootRuleAccess && !allCaIds.contains(caId))) {
+                    authorizedToProfile = true;
                     if (LOG.isDebugEnabled()) {
-                        LOG.debug("Profile " + profileId + " not authorized to CA with ID " + caId);
+                        LOG.debug("Profile " + profileId + " at least authorized to CA with ID " + caId);
                     }
                     break;
                 }
@@ -296,9 +304,10 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
     	final HashSet<Integer> authorizedCaIds = new HashSet<>(caSession.getAuthorizedCaIds(admin));
     	final HashSet<Integer> allCaIds = new HashSet<>(caSession.getAllCaIds());
 		// If this is the special value ALLCAs we are authorized
-    	authorizedCaIds.add(Integer.valueOf(SecConst.ALLCAS));
+    	authorizedCaIds.add(CAConstants.ALLCAS);
 
     	final boolean rootAccess = authorizationSession.isAuthorizedNoLogging(admin, StandardRules.ROLE_ROOT.resource());
+
         // We have to manually add the EMPTY end entity profile because it is not included in the profile cache
         if (authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEBASE + "/" + EndEntityConstants.EMPTY_END_ENTITY_PROFILE + endentityAccessRule)) {
             returnval.add(EndEntityConstants.EMPTY_END_ENTITY_PROFILE);
@@ -314,9 +323,9 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public List<Integer> getAuthorizedEndEntityProfileIdsWithMissingCAs(final AuthenticationToken admin) {
-        final ArrayList<Integer> returnval = new ArrayList<Integer>();
-        final HashSet<Integer> allcaids = new HashSet<Integer>(caSession.getAllCaIds());
-        allcaids.add(Integer.valueOf(SecConst.ALLCAS));
+        final ArrayList<Integer> returnval = new ArrayList<>();
+        final HashSet<Integer> allcaids = new HashSet<>(caSession.getAllCaIds());
+        allcaids.add(CAConstants.ALLCAS);
         if (!authorizationSession.isAuthorizedNoLogging(admin, StandardRules.ROLE_ROOT.resource())) {
             // we can only see profiles with missing CA Ids if we have root rule access
             return returnval;
@@ -349,7 +358,7 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
     public boolean isAuthorizedToView(final AuthenticationToken admin, final int id) {
         final HashSet<Integer> authorizedCaIds = new HashSet<>(caSession.getAuthorizedCaIds(admin));
         final HashSet<Integer> allCaIds = new HashSet<>(caSession.getAllCaIds());
-        authorizedCaIds.add(Integer.valueOf(SecConst.ALLCAS));
+        authorizedCaIds.add(CAConstants.ALLCAS);
         final boolean rootAccess = authorizationSession.isAuthorizedNoLogging(admin, StandardRules.ROLE_ROOT.resource());
         final EndEntityProfile profile = getEndEntityProfileNoClone(id);
         return isAuthorizedToProfile(admin, id, profile, rootAccess, authorizedCaIds, allCaIds, AccessRulesConstants.VIEW_END_ENTITY);
@@ -397,9 +406,12 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
         final EndEntityProfile profile = getEndEntityProfileNoClone(entityProfileId);
         final TreeMap<String,Integer> result = new TreeMap<>();
         if (profile != null) {
-            final Collection<Integer> ids = profile.getAvailableCAs();
+            Collection<Integer> ids = profile.getAvailableCAs();
             final Map<Integer,String> map = caSession.getCAIdToNameMap();
             String name;
+            if (ids.contains(CAConstants.ALLCAS)) {
+                ids = caSession.getAuthorizedCaIds(admin);
+            }
             for (int id : ids) {
                 name = map.get(id);
                 if (name != null) {
@@ -426,7 +438,7 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
             returnval = new EndEntityProfile(true);
         } else {
             // We need to clone the profile, otherwise the cache contents will be modifyable from the outside
-            returnval = EndEntityProfileCache.INSTANCE.getProfileCache(entityManager).get(Integer.valueOf(id));
+            returnval = EndEntityProfileCache.INSTANCE.getProfileCache(entityManager).get(id);
         }
         if (LOG.isTraceEnabled()) {
             LOG.trace("<getEndEntityProfileNoClone(id): " + (returnval == null ? "null" : "not null"));
@@ -442,7 +454,7 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
         }
         final Integer id = EndEntityProfileCache.INSTANCE.getNameIdMapCache(entityManager).get(profilename.trim());
         if (id != null) {
-            int result = id.intValue();
+            int result = id;
             if (LOG.isTraceEnabled()) {
                 LOG.trace("<getEndEntityProfileId(" + profilename + "): " + result);
             }
@@ -458,7 +470,7 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
         if (LOG.isTraceEnabled()) {
             LOG.trace(">getEndEntityProfilename(" + id + ")");
         }
-        final String returnval = EndEntityProfileCache.INSTANCE.getIdNameMapCache(entityManager).get(Integer.valueOf(id));
+        final String returnval = EndEntityProfileCache.INSTANCE.getIdNameMapCache(entityManager).get(id);
         if (LOG.isTraceEnabled()) {
             LOG.trace("<getEndEntityProfilename(" + id + "): " + returnval);
         }
@@ -498,6 +510,9 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
         } else {
             // Check authorization before editing
             authorizedToEditProfile(admin, profile);
+            if(profile.getProfileType()==EndEntityProfile.PROFILE_TYPE_SSH) {
+                profile.initializeSshPlaceholderFields();
+            }
             // Get the diff of what changed
             Map<Object, Object> diff = pdl.getProfile().diff(profile);
             pdl.setProfile(profile);
@@ -506,6 +521,7 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
             details.put("msg", msg);
         	// Log diff
             for (Map.Entry<Object, Object> entry : diff.entrySet()) {
+                // TODO ECA-10985: What if they have pre-defined values in SubjectDN and SAN?
                 details.put(entry.getKey().toString(), entry.getValue().toString());
             }
             auditSession.log(EjbcaEventTypes.RA_EDITEEPROFILE, EventStatus.SUCCESS, EjbcaModuleTypes.RA, EjbcaServiceTypes.EJBCA, admin.toString(),
@@ -543,7 +559,7 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
 
     @Override
     public void renameEndEntityProfile(final AuthenticationToken admin, final String oldprofilename, final String newprofilename) throws AuthorizationDeniedException, EndEntityProfileExistsException {
-        if (newprofilename.trim().equalsIgnoreCase(EndEntityConstants.EMPTY_ENDENTITYPROFILENAME) || oldprofilename.trim().equalsIgnoreCase(EndEntityConstants.EMPTY_ENDENTITYPROFILENAME)) {
+        if (newprofilename.trim().equalsIgnoreCase(EndEntityConstants.EMPTY_ENDENTITYPROFILENAME) || (oldprofilename != null && oldprofilename.trim().equalsIgnoreCase(EndEntityConstants.EMPTY_ENDENTITYPROFILENAME))) {
         	final String msg = INTRES.getLocalizedMessage("ra.errorrenameprofile", oldprofilename, newprofilename);
         	LOG.info(msg);
             throw new EndEntityProfileExistsException();
@@ -590,7 +606,7 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
              * If availablecas contains SecConst ALLCAS, change
              * availablecas /to be a list of all CAs
              */
-            if (ArrayUtils.contains(availablecas, String.valueOf(SecConst.ALLCAS))) {
+            if (ArrayUtils.contains(availablecas, String.valueOf(CAConstants.ALLCAS))) {
                 Collection<Integer> allcaids = caSession.getAllCaIds();
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("Available CAs in end entity profile contains ALLCAS, lising all CAs in the system instead. There are "
@@ -602,8 +618,8 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
                     availablecas[index++] = id.toString();
                 }
             }
-            for (int j = 0; j < availablecas.length; j++) {
-                Integer caid = Integer.valueOf(availablecas[j]);
+            for (String availableca : availablecas) {
+                Integer caid = Integer.valueOf(availableca);
                 if (!authorizedcaids.contains(caid)) {
                     // We want to allow removal of the EE profile if the CA does not exists, it can happen that a rogue CAId
                     // sneaks in under "availableCAs" in the profile. So make a double check here, and let it pass if the CA does not exist
@@ -612,7 +628,7 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
                         final String msg = INTRES.getLocalizedMessage("caadmin.notauthorizedtoca", admin.toString(), caid);
                         throw new AuthorizationDeniedException(msg);
                     } catch (CADoesntExistsException e) {
-                        LOG.info("Admin was not authorized to CA "+caid+", but this CA does not even exist so we allow it.");
+                        LOG.info("Admin was not authorized to CA " + caid + ", but this CA does not even exist so we allow it.");
                     }
                 }
             }
@@ -637,7 +653,7 @@ public class EndEntityProfileSessionBean implements EndEntityProfileSessionLocal
 
     private boolean isFreeEndEntityProfileId(final int id) {
         boolean foundfree = false;
-        if ( (id > 1) && (EndEntityProfileData.findById(entityManager, Integer.valueOf(id)) == null) ) {
+        if ( (id > 1) && (EndEntityProfileData.findById(entityManager, id) == null) ) {
         	foundfree = true;
         }
         return foundfree;

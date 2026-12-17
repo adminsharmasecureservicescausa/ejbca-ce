@@ -12,18 +12,19 @@
  *************************************************************************/
 package org.cesecore.certificates.certificate;
 
+import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.certificates.certificate.request.RequestMessage;
+import org.cesecore.certificates.crl.RevocationReasons;
+
+import jakarta.ejb.Local;
 import java.math.BigInteger;
 import java.security.cert.Certificate;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
-
-import javax.ejb.Local;
-
-import org.cesecore.authentication.tokens.AuthenticationToken;
-import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.certificates.certificate.request.RequestMessage;
-import org.cesecore.certificates.crl.RevocationReasons;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Local interface for CertificateStoreSession.
@@ -64,6 +65,39 @@ public interface CertificateStoreSessionLocal extends CertificateStoreSession {
             int type, int certificateProfileId, int endEntityProfileId, int crlPartitionIndex, String tag, long updateTime, String accountBindingId) throws AuthorizationDeniedException;
 
     /**
+     * Stores a certificate.
+     *
+     * @param admin An authentication token to authorize the action
+     * @param incert The certificate to be stored.
+     * @param cafp Fingerprint (hex) of the CAs certificate.
+     * @param username username of end entity owning the certificate.
+     * @param status the status from the CertificateConstants.CERT_ constants
+     * @param type Type of certificate (CERTTYPE_ENDENTITY etc from CertificateConstants).
+     * @param certificateProfileId the certificate profile id this cert was issued under
+     * @param endEntityProfileId the end entity profile id this cert was issued under
+     * @param crlPartitionIndex the CRL partition that the certificate belongs to, or CertificateConstants.NO_CRL_PARTITION if partitioning is not used.
+     * @param tag a custom string tagging this certificate for some purpose
+     * @param updateTime epoch millis to use as last update time of the stored object
+     * @param accountBindingId external account binding identifier
+     * @param issuerDn custom issuerDN to save instead of the certificate's own issuerDN. Used during key import.
+     * @return CertificateDataWrapper with the certificate just stored that can be used for further publishing
+     *
+     * @throws AuthorizationDeniedException if admin was not authorized to store certificate in database
+     */
+    CertificateDataWrapper storeCertificate(AuthenticationToken admin, final Certificate incert, final String username, final String cafp, final int status,
+            final int type, final int certificateProfileId, final int endEntityProfileId, final int crlPartitionIndex, final String tag, final long updateTime,
+            final String accountBindingId, final String issuerDn) throws AuthorizationDeniedException;
+
+
+    /**
+     * Stores a certificate in the same principle of <strong>storeCertificate</strong> method but creates a new transaction.
+     * 
+     */
+    CertificateDataWrapper storeCertificateNewTransaction(AuthenticationToken admin, Certificate incert, String username, String cafp, int status,
+            int type, int certificateProfileId, int endEntityProfileId, int crlPartitionIndex, String tag, long updateTime, String accountBindingId)
+            throws AuthorizationDeniedException;
+    
+    /**
      * Stores a certificate without checking authorization. This should be used from other methods where authorization to
      * the CA issuing the certificate has already been checked. For efficiency this method can then be used.
      * 
@@ -84,8 +118,35 @@ public interface CertificateStoreSessionLocal extends CertificateStoreSession {
      * @return CertificateDataWrapper with the certificate just stored that can be used for further publishing
      * 
      */
-    CertificateDataWrapper storeCertificateNoAuth(AuthenticationToken admin, Certificate incert, String username, String cafp, String certificateRequest, 
-            int status, int type, int certificateProfileId, int endEntityProfileId, int crlPartitionIndex, String tag, long updateTime, String accountBindingId);
+    CertificateDataWrapper storeCertificateNoAuth(AuthenticationToken admin, final Certificate incert, final String username, final String cafp,
+            final String certificateRequest, final int status, final int type, final int certificateProfileId, final int endEntityProfileId, final int crlPartitionIndex,
+            final String tag, final long updateTime, final String accountBindingId);
+
+    /**
+     * Stores a certificate without checking authorization. This should be used from other methods where authorization to
+     * the CA issuing the certificate has already been checked. For efficiency this method can then be used.
+     * Has an issuerDn parameter to set a custom issuerDn which differs from the certificate's actual issuerDN.
+     *
+     * @param admin authentication token of the admin performing the operation
+     * @param incert The certificate to be stored.
+     * @param cafp Fingerprint (hex) of the CAs certificate.
+     * @param certificateRequest CSR used during certificate creation
+     * @param username username of end entity owning the certificate.
+     * @param status the status from the CertificateConstants.CERT_ constants
+     * @param type Type of certificate (CERTTYPE_ENDENTITY etc from CertificateConstants).
+     * @param certificateProfileId the certificate profile id this cert was issued under
+     * @param endEntityProfileId the end entity profile id this cert was issued under
+     * @param crlPartitionIndex the CRL partition that the certificate belongs to, or CertificateConstants.NO_CRL_PARTITION if partitioning is not used.
+     * @param tag a custom string tagging this certificate for some purpose
+     * @param updateTime epoch millis to use as last update time of the stored object
+     * @param accountBindingId external account binding identifier
+     * @param issuerDn issuerDn which will be written to the issuerDn field
+     *
+     * @return CertificateDataWrapper with the certificate just stored that can be used for further publishing
+     *
+     */
+    CertificateDataWrapper storeCertificateNoAuth(AuthenticationToken admin, Certificate incert, String username, String cafp, String certificateRequest, int status,
+            int type, int certificateProfileId, int endEntityProfileId, int crlPartitionIndex, String tag, long updateTime, String accountBindingId, String issuerDn);
 
     /**
      * Stores a certificate without checking authorization. This should be used from other methods where authorization to
@@ -129,10 +190,22 @@ public interface CertificateStoreSessionLocal extends CertificateStoreSession {
     CertificateDataWrapper getCertificateData(final String fingerprint);
 
     /**
+     * Retrieve the full wrapped CertificateData and Base64CertData objects by subjectKeyId.
+     * @return the sought certificate, or null if no data for the specified subjectKeyId exists
+     */
+    CertificateDataWrapper getCertificateDataBySubjectKeyId(final String subjectKeyId);
+
+    /**
      * Update the base64cert column if the database row exists, but the column is empty.
      * @return true if the column was empty and is now populated.
      */
     boolean updateCertificateOnly(AuthenticationToken authenticationToken, Certificate certificate);
+    
+    /**
+     * Update the base64cert column if the database row exists, but the column is empty but within a new transaction.
+     * @return true if the column was empty and is now populated.
+     */
+    boolean updateCertificateOnlyNewTransaction(AuthenticationToken authenticationToken, Certificate certificate);
     
     /**
      * Update the base64cert column if the database row exists, but the column is empty.
@@ -168,7 +241,7 @@ public interface CertificateStoreSessionLocal extends CertificateStoreSession {
      * 
      * @param subjectKeyId Is the ASN.1 SubjectKeyIdentifier of the public key as a byte array
      * @return null or the certificate which is active, matches the argument and has the latest updateTime
-     * @see org.cesecore.keys.util.KeyTools#createSubjectKeyId(java.security.PublicKey)
+     * @see com.keyfactor.util.keys.KeyTools#createSubjectKeyId(java.security.PublicKey)
      */
     Certificate findMostRecentlyUpdatedActiveCertificate(byte[] subjectKeyId);
 
@@ -213,7 +286,7 @@ public interface CertificateStoreSessionLocal extends CertificateStoreSession {
      * Creates a revoked certificate data, for use with OCSP or CRL generation.
      * @see CertificateStoreSessionLocal#updateLimitedCertificateDataStatus(AuthenticationToken, int, String, String, String, BigInteger, int, Date, int, String)
      */
-    void updateLimitedCertificateDataStatus(AuthenticationToken admin, int caId, String issuerDn, BigInteger serialNumber, Date revocationDate, int reasonCode, String caFingerprint) throws AuthorizationDeniedException;
+    void updateLimitedCertificateDataStatus(AuthenticationToken admin, int caId, String issuerDn, BigInteger serialNumber, Date revocationDate, int reasonCode, String caFingerprint, Date invalidityDate) throws AuthorizationDeniedException;
     
     /**
      * Method for populating the CertificateData table with limited information for example from a CRL, so the OCSP responder can answer if a certificate is revoked.
@@ -234,8 +307,52 @@ public interface CertificateStoreSessionLocal extends CertificateStoreSession {
      * @throws AuthorizationDeniedException
      */
     void updateLimitedCertificateDataStatus(final AuthenticationToken admin, final int caId, final String issuerDn, final String subjectDn, final String username, final BigInteger serialNumber,
-            final int status, final Date revocationDate, final int reasonCode, final String caFingerprint) throws AuthorizationDeniedException;
+            final int status, final Date revocationDate, final int reasonCode, final String caFingerprint, Date invalidityDate) throws AuthorizationDeniedException;
     
+    /**
+     * Bulk lookup of certificate data by issuer DN and a collection of serial numbers.
+     * Serial numbers are chunked internally to avoid exceeding database IN-clause limits.
+     *
+     * @param issuerDn the issuer DN.
+     * @param serialNumbers the serial numbers to look up.
+     * @return a map from serial number to CertificateDataWrapper for entries found in the database.
+     */
+    Map<BigInteger, CertificateDataWrapper> getCertificateDataByIssuerAndSernos(String issuerDn, Collection<BigInteger> serialNumbers);
+
+    /**
+     * Persists a batch of limited CertificateData entries, chunked into multiple transactions to avoid
+     * long-running transactions that could cause lock contention or timeout issues on the database.
+     * Entries that already exist as limited entries will be updated if their revocation data differs.
+     * Entries with reason REMOVEFROMCRL will be deleted.
+     *
+     * @param admin an admin that is authorized to the CA.
+     * @param caId the CA identifier.
+     * @param issuerDn the BC normalized issuer DN.
+     * @param caFingerprint the SHA-1 fingerprint of the CA certificate.
+     * @param existingCertificates pre-fetched map of existing certificate data, keyed by serial number.
+     * @param limitedEntries list of limited certificate entry data to persist. Must not exceed 1,000,000 entries.
+     * @throws AuthorizationDeniedException if the admin is not authorized.
+     * @throws IllegalArgumentException if limitedEntries exceeds the maximum allowed size.
+     */
+    void persistLimitedCertificateDataBatch(AuthenticationToken admin, int caId, String issuerDn, String caFingerprint,
+            Map<BigInteger, CertificateDataWrapper> existingCertificates, List<LimitedCertificateEntry> limitedEntries) throws AuthorizationDeniedException;
+
+    /**
+     * Persists a chunk of limited CertificateData entries in a new transaction.
+     * This method is intended to be called internally by persistLimitedCertificateDataBatch and should not be called directly.
+     *
+     * @param admin an admin that is authorized to the CA.
+     * @param caId the CA identifier.
+     * @param issuerDn the BC normalized issuer DN.
+     * @param caFingerprint the SHA-1 fingerprint of the CA certificate.
+     * @param existingCertificates pre-fetched map of existing certificate data, keyed by serial number.
+     * @param limitedEntries chunk of limited certificate entry data to persist.
+     * @return an array of four ints: [persisted, updated, deleted, skipped].
+     * @throws AuthorizationDeniedException if the admin is not authorized.
+     */
+    int[] persistLimitedCertificateDataChunk(AuthenticationToken admin, int caId, String issuerDn, String caFingerprint,
+            Map<BigInteger, CertificateDataWrapper> existingCertificates, List<LimitedCertificateEntry> limitedEntries) throws AuthorizationDeniedException;
+
     /** Reloads the cache containing CA certificates */
     void reloadCaCertificateCache();
     
@@ -256,7 +373,7 @@ public interface CertificateStoreSessionLocal extends CertificateStoreSession {
      * @throws CertificaterevokeException (rollback) if certificate does not exist
      * @throws AuthorizationDeniedException (rollback)
      */
-    boolean setRevokeStatus(AuthenticationToken admin, CertificateDataWrapper cdw, Date revokedDate, int reason) throws CertificateRevokeException, AuthorizationDeniedException;
+    boolean setRevokeStatus(AuthenticationToken admin, CertificateDataWrapper cdw, Date revokedDate, Date invalidityDate, int reason) throws CertificateRevokeException, AuthorizationDeniedException;
 
     /**
      * Lists certificate datas for a given subject signed by the given issuer.
@@ -288,7 +405,7 @@ public interface CertificateStoreSessionLocal extends CertificateStoreSession {
      * 
      * @throws CertificateRevokeException (rollback) if certificate does not exist
      */
-    boolean setRevokeStatusNoAuth(AuthenticationToken admin, BaseCertificateData certificateData, Date revokeDate, int reason) throws CertificateRevokeException;
+    boolean setRevokeStatusNoAuth(AuthenticationToken admin, BaseCertificateData certificateData, Date revokeDate, Date invalidityDate, int reason) throws CertificateRevokeException;
 
     /**
      * Changes a certificate from CERT_ROLLOVERPENDING to CERT_ACTIVE. If the certificate status is already CERT_ACTIVE, then it does nothing.
@@ -325,4 +442,51 @@ public interface CertificateStoreSessionLocal extends CertificateStoreSession {
      * @return List of all found entries.
      */
     List<String> findSerialNumbersByIssuerWithLimit(String issuerDN, int limit, int offset);
+
+    /**
+     * Lists serial numbers of all certificates issued by the given issuer and earliest expire time of certificates
+     * within the offset / limit scope. The expireTime can be in future or past.
+     * 
+     * @param issuerDN of the issuing CA.
+     * @param expireDate earliest expireTime(in UTC milliseconds) of the certificates.
+     * @param limit Maximum number of results
+     * @param offset Index of first result
+     * @return List of all found entries.
+     */
+    List<String> findSerialNrByIssuerAndExpireDateWithLimitAndOffset(String issuerDN, long expireDate, int limit, int offset);
+
+    /**
+     * Finds certificates expiring before the given date.
+     *
+     * @param issuerDns The issuer DNs, or null for all.
+     * @param expiredBefore Expiration date must be before this date.
+     * @param maxNumberOfResults Batch size.
+     * @param excludedCertificateIds Set of certificate fingerprints to exclude from results.
+     * @return Collection of certificate metadata.
+     */
+    List<CertificateInfo> findExpiredCertificates(Collection<String> issuerDns, Date expiredBefore, int maxNumberOfResults, Set<String> excludedCertificateIds);
+
+    /**
+     * Deletes an expired certificate. No authorization check is done.
+     *
+     * @param certInfo The certificate to delete.
+     * @param adminForLogging The administrator to use in the log message.
+     * @throws IllegalStateException if the certificate is not yet expired
+     */
+    void deleteExpiredCertificate(final CertificateInfo certInfo, final AuthenticationToken adminForLogging);
+
+    /**
+     * Deletes certificates expiring before the given date. All database operations run in separate transactions.
+     *
+     * @param issuerDns The issuer DNs, or null for all.
+     * @param maximumExpirationDate Expiration date must be before this date.
+     * @param batchSize Batch size.
+     * @param adminForLogging The administrator to use in the log message.
+     * @param previousDeletedFingerprints The certificates that were deleted in the previous execution. Used as a safety precaution to prevent an endless loop.
+     * @param excludedCertificateIds Set of certificate fingerprints to exclude (e.g., key binding certificates).
+     * @return The fingerprints of the certificates that were deleted.
+     */
+    Set<String> deleteExpiredCertificatesInSeparateTransactions(List<String> issuerDns, Date maximumExpirationDate, int batchSize,
+            AuthenticationToken adminForLogging, Set<String> previousDeletedFingerprints, Set<String> excludedCertificateIds);
+
 }

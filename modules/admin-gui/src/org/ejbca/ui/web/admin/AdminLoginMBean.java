@@ -12,49 +12,53 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin;
 
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import jakarta.ejb.EJB;
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.context.FacesContext;
+import jakarta.inject.Named;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.ws.rs.core.UriBuilder;
 import java.io.IOException;
+import java.io.Serial;
 import java.io.Serializable;
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
-
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.SessionScoped;
-import javax.faces.context.FacesContext;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.ws.rs.core.UriBuilder;
-
 import org.apache.commons.codec.binary.Base64;
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.AuthenticationNotProvidedException;
 import org.cesecore.authentication.oauth.OAuthGrantResponseInfo;
 import org.cesecore.authentication.oauth.OAuthKeyInfo;
 import org.cesecore.authentication.oauth.OauthRequestHelper;
+import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
+import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
 import org.cesecore.keybind.KeyBindingFinder;
 import org.cesecore.keybind.KeyBindingNotFoundException;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
+import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.config.WebConfiguration;
 import org.ejbca.ui.web.jsf.configuration.EjbcaWebBean;
 import org.ejbca.util.HttpTools;
+import org.ejbca.util.oauth.OAuthTools;
 
 /**
  * Bean used to display a login page.
  */
-@ManagedBean
+@Named
 @SessionScoped
 public class AdminLoginMBean extends BaseManagedBean implements Serializable {
+    @Serial
     private static final long serialVersionUID = 1L;
     private static final Logger log = Logger.getLogger(AdminLoginMBean.class);
+    public static final String STATE_KEY = "state";
 
     private EjbcaWebBean ejbcaWebBean;
 
@@ -65,13 +69,17 @@ public class AdminLoginMBean extends BaseManagedBean implements Serializable {
     private String oauthClicked = null;
 
     @EJB
+    private CaSessionLocal caSession;
+    @EJB
     private CryptoTokenManagementSessionLocal cryptoToken;
     @EJB
     private CertificateStoreSessionLocal certificateStoreLocal;
     @EJB
     private InternalKeyBindingMgmtSessionLocal internalKeyBindings;
 
-    public class OAuthKeyInfoGui{
+    public static class OAuthKeyInfoGui implements Serializable {
+        @Serial
+        private static final long serialVersionUID = 1L;
         String label;
 
         public OAuthKeyInfoGui(String label) {
@@ -90,16 +98,8 @@ public class AdminLoginMBean extends BaseManagedBean implements Serializable {
     private String firstHeader;
     private String secondHeader;
     private String text;
-    private OauthRequestHelper oauthRequestHelper;
+    private transient OauthRequestHelper oauthRequestHelper;
 
-    /**
-     * Set the helper object that interacts with OAuth servers.
-     */
-    @PostConstruct
-    public void setRequestHelper() {
-        oauthRequestHelper = new OauthRequestHelper(new KeyBindingFinder(internalKeyBindings, certificateStoreLocal, cryptoToken));
-    }
-    
     /**
      * @return the general error which occurred, or welcome header
      */
@@ -157,7 +157,7 @@ public class AdminLoginMBean extends BaseManagedBean implements Serializable {
         final Map<String, Object> requestMap = FacesContext.getCurrentInstance().getExternalContext().getRequestMap();
         final Map<String, String> params = FacesContext.getCurrentInstance().getExternalContext().getRequestParameterMap();
         final String authCode = params.get("code");
-        final String state = params.get("state");
+        final String state = params.get(STATE_KEY);
         final String error = params.get("error");
         // Render error caught by CaExceptionHandlerFactory
         if (requestMap.containsKey(CaExceptionHandlerFactory.REQUESTMAP_KEY)) {
@@ -195,7 +195,7 @@ public class AdminLoginMBean extends BaseManagedBean implements Serializable {
         } else {
             log.debug("Generating randomized 'state' string.");
             final byte[] stateBytes = new byte[32];
-            new SecureRandom().nextBytes(stateBytes);
+            RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm()).nextBytes(stateBytes);
             stateInSession = Base64.encodeBase64URLSafeString(stateBytes);
             initOauthProviders();
             if (showWelcomePage) {
@@ -220,17 +220,18 @@ public class AdminLoginMBean extends BaseManagedBean implements Serializable {
     private void requestTokenUsingCode(HttpServletRequest servletRequest, Map<String, String> params) throws IOException {
         log.debug("Received authorization code. Requesting token from authorization server.");
         final String authCode = params.get("code");
-        final String state = params.get("state");
+        final String state = params.get(STATE_KEY);
         if (verifyStateParameter(state)) {
             OAuthKeyInfo oAuthKeyInfo = ejbcaWebBean.getOAuthConfiguration().getOauthKeyByLabel(oauthClicked);
             if (oAuthKeyInfo != null) {
                 try {
-                    
-                    OAuthGrantResponseInfo token = oauthRequestHelper.sendTokenRequest(oAuthKeyInfo, authCode, getRedirectUri());
+
+                    OAuthGrantResponseInfo token = getOauthRequestHelper().sendTokenRequest(oAuthKeyInfo, authCode, getRedirectUri());
                     if (token.compareTokenType(HttpTools.AUTHORIZATION_SCHEME_BEARER)) {
                         if (token.getAccessToken() != null) {
                             log.debug("Successfully obtained oauth token, redirecting to main page.");
                             servletRequest.getSession(true).setAttribute("ejbca.bearer.token", token.getAccessToken());
+                            servletRequest.getSession(true).setAttribute("ejbca.id.token", token.getIdToken());
                             servletRequest.getSession(true).setAttribute("ejbca.refresh.token", token.getRefreshToken());
                             FacesContext.getCurrentInstance().getExternalContext().redirect("index.xhtml");
                         } else {
@@ -258,11 +259,20 @@ public class AdminLoginMBean extends BaseManagedBean implements Serializable {
     }
 
     private String getRedirectUri() {
-        return ejbcaWebBean.getGlobalConfiguration().getBaseUrl(
-                "https",
-                WebConfiguration.getHostName(),
-                WebConfiguration.getPublicHttpsPort()
-        ) + ejbcaWebBean.getGlobalConfiguration().getAdminWebPath();
+        HttpServletRequest request = (HttpServletRequest) FacesContext.getCurrentInstance()
+                .getExternalContext().getRequest();
+        String redirectUri = request.getRequestURL().toString();
+
+        if (!OAuthTools.isHostnameAllowed(redirectUri, ejbcaWebBean.getOAuthConfiguration())) {
+            log.info("Hostname in redirect URI is not in the allowed hostname list: " + redirectUri);
+            return ejbcaWebBean.getGlobalConfiguration().getBaseUrl(
+                    "https",
+                    WebConfiguration.getHostName(),
+                    WebConfiguration.getPublicHttpsPort()
+            ) + GlobalConfiguration.ADMIN_WEB_PATH;
+        }
+
+        return redirectUri;
     }
 
     private boolean verifyStateParameter(final String state) {
@@ -302,22 +312,27 @@ public class AdminLoginMBean extends BaseManagedBean implements Serializable {
         return addParametersToUrl(oauthKeyInfo, url);
     }
 
-    private String addParametersToUrl(OAuthKeyInfo oauthKeyInfo, String url) {
-        UriBuilder uriBuilder = UriBuilder.fromUri(url);
-        String scope = "openid";
-        if (oauthKeyInfo.getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_AZURE)) {
-            scope += " offline_access " + oauthKeyInfo.getScope();
+    private String getScopes(final OAuthKeyInfo oAuthKeyInfo) {
+        String scopes = "openid";
+        if (oAuthKeyInfo.getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_AZURE)) {
+            scopes += " offline_access " + oAuthKeyInfo.getScope();
+        } else if (oAuthKeyInfo.getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_KEYCLOAK) && !oAuthKeyInfo.isAudienceCheckDisabled()) {
+            scopes += " " + oAuthKeyInfo.getAudience();
+        } else {
+            scopes += " " + oAuthKeyInfo.getScope();
         }
-        if (oauthKeyInfo.getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_KEYCLOAK) && !oauthKeyInfo.isAudienceCheckDisabled()) {
-            scope += " " + oauthKeyInfo.getAudience();
-        }
-        uriBuilder
-                .queryParam("scope", scope)
-                .queryParam("client_id", oauthKeyInfo.getClient())
+        return scopes;
+    }
+
+    private String addParametersToUrl(final OAuthKeyInfo oAuthKeyInfo, final String url) {
+        return UriBuilder.fromUri(url)
+                .queryParam("scope", getScopes(oAuthKeyInfo))
+                .queryParam("client_id", oAuthKeyInfo.getClient())
                 .queryParam("response_type", "code")
                 .queryParam("redirect_uri", getRedirectUri())
-                .queryParam("state", stateInSession);
-        return uriBuilder.build().toString();
+                .queryParam(STATE_KEY, stateInSession)
+                .build()
+                .toString();
     }
 
     public void clickLoginLink(String keyLabel) throws IOException {
@@ -337,5 +352,12 @@ public class AdminLoginMBean extends BaseManagedBean implements Serializable {
         header = header.replace("form-action 'self'", "form-action " + urls + "'self'");
         httpResponse.setHeader("Content-Security-Policy", header);
         httpResponse.setHeader("X-Content-Security-Policy", header);
+    }
+
+    public OauthRequestHelper getOauthRequestHelper() {
+        if (oauthRequestHelper == null) {
+            oauthRequestHelper = new OauthRequestHelper(new KeyBindingFinder(internalKeyBindings, certificateStoreLocal, cryptoToken, caSession));
+        }
+        return oauthRequestHelper;
     }
 }

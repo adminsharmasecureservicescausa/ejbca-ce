@@ -23,14 +23,16 @@ import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
 import org.cesecore.authentication.AuthenticationFailedException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authentication.tokens.NestableAuthenticationToken;
+import org.cesecore.authentication.tokens.X509CertificateAuthenticationToken;
 import org.cesecore.authorization.AuthorizationCache.AuthorizationCacheCallback;
 import org.cesecore.authorization.AuthorizationCache.AuthorizationResult;
 import org.cesecore.authorization.access.AuthorizationCacheReloadListener;
 import org.cesecore.authorization.cache.AccessTreeUpdateSessionLocal;
-import org.cesecore.authorization.cache.RemoteAccessSetCacheHolder;
+import org.cesecore.certificates.certificate.CertificateConstants;
+import org.cesecore.certificates.certificate.CertificateData;
+import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
 import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.internal.InternalResources;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.roles.AccessRulesHelper;
 import org.cesecore.roles.management.RoleDataSessionLocal;
 import org.cesecore.roles.member.RoleMemberDataSessionLocal;
@@ -38,29 +40,35 @@ import org.cesecore.time.TrustedTime;
 import org.cesecore.time.TrustedTimeWatcherSessionLocal;
 import org.cesecore.time.providers.TrustedTimeProviderException;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.Resource;
-import javax.ejb.EJB;
-import javax.ejb.SessionContext;
-import javax.ejb.Stateless;
-import javax.ejb.Timeout;
-import javax.ejb.Timer;
-import javax.ejb.TimerConfig;
-import javax.ejb.TimerService;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import com.keyfactor.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import jakarta.ejb.EJB;
+import jakarta.ejb.SessionContext;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.Timeout;
+import jakarta.ejb.Timer;
+import jakarta.ejb.TimerConfig;
+import jakarta.ejb.TimerService;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
 
 /**
  * Business logic for the EJBCA 6.8.0+ authorization system.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "AuthorizationSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class AuthorizationSessionBean implements AuthorizationSessionLocal, AuthorizationSessionRemote {
     private static final Logger log = Logger.getLogger(AuthorizationSessionBean.class);
@@ -77,12 +85,20 @@ public class AuthorizationSessionBean implements AuthorizationSessionLocal, Auth
     private TrustedTimeWatcherSessionLocal trustedTimeWatcherSession;
     @EJB
     private SecurityEventsLoggerSessionLocal auditSession;
+    @EJB
+    private CertificateStoreSessionLocal certificateStoreSession;
 
     @Resource
     private SessionContext sessionContext;
-    private TimerService timerService; // When the sessionContext is injected, the timerService should be looked up.
-    private AuthorizationSessionLocal authorizationSession;
+    private transient TimerService timerService; // When the sessionContext is injected, the timerService should be looked up.
+    private transient AuthorizationSessionLocal authorizationSession;
 
+    private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+        in.defaultReadObject();
+        timerService = sessionContext.getTimerService();
+        authorizationSession = sessionContext.getBusinessObject(AuthorizationSessionLocal.class);
+    }
+    
     @PostConstruct
     public void postConstruct() {
         timerService = sessionContext.getTimerService();
@@ -126,6 +142,17 @@ public class AuthorizationSessionBean implements AuthorizationSessionLocal, Auth
     private boolean isAuthorized(final AuthenticationToken authenticationToken, final boolean doLogging, final String... resources) {
         try {
             final HashMap<String, Boolean> accessRules = getAccessAvailableToAuthenticationToken(authenticationToken);
+            // commented out as definitely not part of licensing logic as per 9.4.0 
+            // condition check needs to change: always use auth if License is present
+            // no license OR license expired X months back => crash
+            // no license + NO_LICENSE_PUBLIC_ACCESS=true => everyone is superadmin
+//            if (System.getenv("NO_LICENSE_PUBLIC_ACCESS")==null) { 
+//                accessRules = getAccessAvailableToAuthenticationToken(authenticationToken);
+//            } else {
+//                //log.info("Enabled public access with lack of license:" + System.getenv("NO_LICENSE_PUBLIC_ACCESS"));
+//                accessRules = new HashMap<String, Boolean>();
+//                accessRules.put("/", true);
+//            }
             final Map<String, Object> details = doLogging ? new LinkedHashMap<>() : null;
             for (int i=0; i<resources.length; i++) {
                 final String resource = resources[i];
@@ -170,8 +197,6 @@ public class AuthorizationSessionBean implements AuthorizationSessionLocal, Auth
             log.trace("forceCacheExpire");
         }
         AuthorizationCache.INSTANCE.clear(accessTreeUpdateSession.getAccessTreeUpdateNumber());
-        // Clear the local RA Access Set Cache
-        RemoteAccessSetCacheHolder.forceEmptyCache();
         authorizationSession.scheduleBackgroundRefresh();
     }
 
@@ -194,6 +219,31 @@ public class AuthorizationSessionBean implements AuthorizationSessionLocal, Auth
     private AuthorizationCacheCallback authorizationCacheCallback = new AuthorizationCacheCallback() {
         @Override
         public AuthorizationResult loadAuthorization(AuthenticationToken authenticationToken) throws AuthenticationFailedException {
+             // only need to validate status of outermost token
+             if(authenticationToken instanceof X509CertificateAuthenticationToken) {
+                X509CertificateAuthenticationToken x509Token = (X509CertificateAuthenticationToken) authenticationToken;
+                if(!x509Token.getNestedAuthenticationTokens().isEmpty()) {
+                    Certificate certificate = x509Token.getCertificate();
+                    final int status = certificateStoreSession.getFirstStatusByIssuerAndSerno(CertTools.getIssuerDN(certificate),
+                                                                                              CertTools.getSerialNumber(certificate));
+                    if (status != -1) {
+                        // The certificate is present in the database.
+                        if (!(status == CertificateConstants.CERT_ACTIVE || status == CertificateConstants.CERT_NOTIFIEDABOUTEXPIRATION)) {
+                            // The certificate is neither active, nor active (but user is notified of coming revocation)
+                            // authentication token is created in RA/VA with web.reqcertinddb = false 
+                            // but authorization is fetched from CA where the certificate is stored
+
+                            final Integer eepId = getCertificateDataByCertificate(certificate).getEndEntityProfileId();
+                            final String redactedSubjectDN = LogRedactionUtils.getSubjectDnLogSafe(CertTools.getSubjectDN(certificate), eepId);
+
+                            log.error("Authentication Certificate is revoked or expired: " + redactedSubjectDN);
+
+                            return new AuthorizationResult(new HashMap<String, Boolean>(), accessTreeUpdateSession.getAccessTreeUpdateNumber());
+                        }
+                    }
+                }
+           }
+
             HashMap<String, Boolean> accessRules = getAccessAvailableToSingleToken(authenticationToken);
             if (authenticationToken instanceof NestableAuthenticationToken) {
                 final List<NestableAuthenticationToken> nestedAuthenticatonTokens = ((NestableAuthenticationToken)authenticationToken).getNestedAuthenticationTokens();
@@ -236,7 +286,6 @@ public class AuthorizationSessionBean implements AuthorizationSessionLocal, Auth
     }
 
     /** @return the union of access rules available to the AuthenticationToken if it matches several roles (ignoring any nested tokens)  */
-    @SuppressWarnings("deprecation")
     private HashMap<String, Boolean> getAccessAvailableToSingleToken(final AuthenticationToken authenticationToken) throws AuthenticationFailedException {
         HashMap<String, Boolean> accessRules = new HashMap<>();
         if (authenticationToken!=null) {
@@ -250,35 +299,8 @@ public class AuthorizationSessionBean implements AuthorizationSessionLocal, Auth
                     log.debug(e.getMessage(), e);
                 }
             } else {
-                if (accessTreeUpdateSession.isNewAuthorizationPatternMarkerPresent()) {
-                    // This is the new 6.8.0+ behavior (combine access of matched rules)
-                    for (final int matchingRoleId : roleMemberDataSession.getRoleIdsMatchingAuthenticationTokenOrFail(authenticationToken)) {
-                        accessRules = AccessRulesHelper.getAccessRulesUnion(accessRules, roleDataSession.getRole(matchingRoleId).getAccessRules());
-                    }
-                } else {
-                    // This is the legacy behavior (use priority matching). Remove this once we no longer need to support upgrades to 6.8.0.
-                    // Greater tokenMatchKey number has higher priority. When equal, deny trumps accept
-                    final Map<Integer, Integer> roleIdToTokenMatchKeyMap = roleMemberDataSession.getRoleIdsAndTokenMatchKeysMatchingAuthenticationToken(authenticationToken);
-                    final Map<Integer, Integer> keepMap = new HashMap<>();
-                    // 1. Find highest tokenMatchKey number and keep these entries
-                    int highest = 0;
-                    for (final Entry<Integer,Integer> entry : roleIdToTokenMatchKeyMap.entrySet()) {
-                        final int current = entry.getValue();
-                        if (highest<current) {
-                            keepMap.clear();
-                            highest = current;
-                        }
-                        if (highest == current) {
-                            keepMap.put(entry.getKey(), entry.getValue());
-                        }
-                    }
-                    // 2. Get the intersection of rights for all matching roles
-                    if (!keepMap.isEmpty()) {
-                        accessRules.put("/", Boolean.TRUE);
-                        for (final int matchingRoleId : keepMap.keySet()) {
-                            accessRules = AccessRulesHelper.getAccessRulesIntersection(accessRules, roleDataSession.getRole(matchingRoleId).getAccessRules());
-                        }
-                    }
+                for (final int matchingRoleId : roleMemberDataSession.getRoleIdsMatchingAuthenticationTokenOrFail(authenticationToken)) {
+                    accessRules = AccessRulesHelper.getAccessRulesUnion(accessRules, roleDataSession.getRole(matchingRoleId).getAccessRules());
                 }
             }
         }
@@ -293,5 +315,16 @@ public class AuthorizationSessionBean implements AuthorizationSessionLocal, Auth
             log.error(e.getMessage(), e);
             throw new AuditRecordStorageException(e.getMessage(), e);
         }
+    }
+
+    /**
+     * Return the CertificateData of a given certificate.
+     *
+     * @param certificate   Certificate
+     * @return  Relevant CertificateData
+     */
+    private CertificateData getCertificateDataByCertificate(Certificate certificate) {
+        return certificateStoreSession.getCertificateData(CertTools.getFingerprintAsString(certificate))
+                                      .getCertificateData();
     }
 }

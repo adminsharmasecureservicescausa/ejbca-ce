@@ -1,4 +1,8 @@
--- version: $Id$
+-- Script that removes indexes created by the create index script. 
+-- You typically don't have to run this script as indexes are updated automatically
+-- It's more likely that new indexes are needed when upgrading than old indexes needing to be removed.
+-- NOTE: this syntax works for MySQL/MariaDB, MSSQL and some others, but not for PostgreSQL
+-- PostgreSQL syntax for removing indexes is simply "DROP INDEX auditrecorddata_idx2"
 
 DROP INDEX auditrecorddata_idx2 ON AuditRecordData;
 DROP INDEX auditrecorddata_idx3 ON AuditRecordData;
@@ -18,6 +22,12 @@ DROP INDEX certificatedata_idx12 ON CertificateData;
 -- Only added when MySQL partition pruning is used:
 -- ALTER TABLE CertificateData DROP INDEX certificatedata_idx13;
 -- ALTER TABLE CertificateData DROP INDEX certificatedata_idx14;
+DROP INDEX certificatedata_idx15 ON CertificateData;
+DROP INDEX certificatedata_idx16 ON CertificateData;
+DROP INDEX certificatedata_idx17 ON CertificateData;
+DROP INDEX certificatedata_idx18 ON CertificateData;
+DROP INDEX certificatedata_idx19 ON CertificateData;
+DROP INDEX certificatedata_idx20 ON CertificateData;
 
 DROP INDEX historydata_idx1 ON CertReqHistoryData;
 DROP INDEX historydata_idx3 ON CertReqHistoryData;
@@ -37,6 +47,9 @@ DROP INDEX noconflictcertificatedata_idx1 ON NoConflictCertificateData;
 DROP INDEX noconflictcertificatedata_idx2 ON NoConflictCertificateData;
 DROP INDEX noconflictcertificatedata_idx3 ON NoConflictCertificateData;
 DROP INDEX noconflictcertificatedata_idx4 ON NoConflictCertificateData;
+DROP INDEX noconflictcertificatedata_idx5 ON NoConflictCertificateData;
+DROP INDEX noconflictcertificatedata_idx6 ON NoConflictCertificateData;
+DROP INDEX noconflictcertificatedata_idx7 ON NoConflictCertificateData;
 
 DROP INDEX acmeaccountdata_idx1 ON AcmeAccountData;
 DROP INDEX acmeorderdata_idx1 ON AcmeOrderData;

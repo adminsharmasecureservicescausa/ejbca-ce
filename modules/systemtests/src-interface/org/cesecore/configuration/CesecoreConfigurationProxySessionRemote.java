@@ -12,7 +12,7 @@
  *************************************************************************/
 package org.cesecore.configuration;
 
-import javax.ejb.Remote;
+import jakarta.ejb.Remote;
 
 /**
  * Acts as a proxy for ConfigurationHolder tests
@@ -32,4 +32,8 @@ public interface CesecoreConfigurationProxySessionRemote {
     void setConfigurationValue(String key, String value);
     
     String getConfigurationValue(String key); 
+    
+    @Deprecated(since = "9.5.0")
+    char[] getForbiddenCharacters();
+
 }                           

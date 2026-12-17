@@ -28,21 +28,16 @@ import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.mock.authentication.tokens.TestAlwaysAllowLocalAuthenticationToken;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.EJBTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.core.ejb.ca.CaTestCase;
 import org.ejbca.core.ejb.ra.EndEntityAccessSessionRemote;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionRemote;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
 
-/**
- * @version $Id$
- *
- */
 public abstract class SignSessionCommon extends CaTestCase{
 
     private static final Logger log = Logger.getLogger(SignSessionCommon.class);
@@ -59,19 +54,23 @@ public abstract class SignSessionCommon extends CaTestCase{
         EndEntityManagementSessionRemote endEntityManagementSession = EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityManagementSessionRemote.class);
         // Make user that we know...
         if (!endEntityManagementSession.existsUser(username)) {
-            endEntityManagementSession.addUser(internalAdmin, username, "foo123", "C=SE,CN="+username, null, username+"@anatom.se", false, endEntityProfileId,
-                    certificateProfileId, EndEntityTypes.ENDUSER.toEndEntityType(), SecConst.TOKEN_SOFT_PEM, caId);
+            EndEntityInformation endEntityInformation = new EndEntityInformation(username, "C=SE,CN="+username, caId, null,
+                    username+"@anatom.se", EndEntityTypes.ENDUSER.toEndEntityType(), endEntityProfileId,
+                    certificateProfileId, EndEntityConstants.TOKEN_SOFT_PEM, null);
+            endEntityInformation.setPassword("foo123");
+            endEntityManagementSession.addUser(internalAdmin, endEntityInformation, false);
+            
             if (log.isDebugEnabled()) {
                 log.debug("created user: foo, foo123, C=SE, O=AnaTom, CN=foo");
             }
         } else {
             log.info("User " + username + " already exists, resetting status.");
-            EndEntityInformation endEntity = new EndEntityInformation(username,  "C=SE,CN="+username,
+            EndEntityInformation endEntityInformation = new EndEntityInformation(username,  "C=SE,CN="+username,
                     caId, null, 
                     "foo@anatom.nu", EndEntityConstants.STATUS_NEW, EndEntityTypes.ENDUSER.toEndEntityType(),
-                    endEntityProfileId, certificateProfileId, null, null, SecConst.TOKEN_SOFT_PEM, null);
-            endEntity.setPassword("foo123");
-            endEntityManagementSession.changeUser(internalAdmin, endEntity, false);            
+                    endEntityProfileId, certificateProfileId, null, null, EndEntityConstants.TOKEN_SOFT_PEM, null);
+            endEntityInformation.setPassword("foo123");
+            endEntityManagementSession.changeUser(internalAdmin, endEntityInformation, false);
             if (log.isDebugEnabled()) {
                 log.debug("Reset status to NEW");
             }

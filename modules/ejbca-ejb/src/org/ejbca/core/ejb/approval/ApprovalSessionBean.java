@@ -26,39 +26,31 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.Resource;
-import javax.ejb.EJB;
-import javax.ejb.SessionContext;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.TypedQuery;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import jakarta.ejb.EJB;
+import jakarta.ejb.SessionContext;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.TypedQuery;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.cesecore.ErrorCode;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
 import org.cesecore.authentication.AuthenticationFailedException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
-import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.ApprovalRequestType;
 import org.cesecore.certificates.ca.CaSessionLocal;
-import org.cesecore.certificates.certificate.CertificateInfo;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.roles.member.RoleMember;
 import org.cesecore.roles.member.RoleMemberSessionLocal;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.ProfileID;
 import org.cesecore.util.ValueExtractor;
 import org.cesecore.util.ui.DynamicUiProperty;
@@ -79,7 +71,6 @@ import org.ejbca.core.model.approval.ApprovalRequest;
 import org.ejbca.core.model.approval.ApprovalRequestExpiredException;
 import org.ejbca.core.model.approval.approvalrequests.AcmeKeyChangeApprovalRequest;
 import org.ejbca.core.model.approval.approvalrequests.AcmeNewAccountApprovalRequest;
-import org.ejbca.core.model.approval.approvalrequests.ActivateCATokenApprovalRequest;
 import org.ejbca.core.model.approval.approvalrequests.AddEndEntityApprovalRequest;
 import org.ejbca.core.model.approval.approvalrequests.ChangeStatusEndEntityApprovalRequest;
 import org.ejbca.core.model.approval.approvalrequests.EditEndEntityApprovalRequest;
@@ -91,16 +82,22 @@ import org.ejbca.core.model.approval.profile.ApprovalProfile;
 import org.ejbca.core.model.approval.profile.ApprovalStep;
 import org.ejbca.core.model.approval.profile.PartitionedApprovalProfile;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
+import org.ejbca.util.approval.ApprovalUtil;
 import org.ejbca.util.mail.MailException;
 import org.ejbca.util.mail.MailSender;
 import org.ejbca.util.query.IllegalQueryException;
 import org.ejbca.util.query.Query;
 import org.ejbca.util.query.QueryWrapper;
 
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+
 /**
  * Keeps track of approval requests and their approval or rejects.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "ApprovalSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessionRemote {
 
@@ -164,14 +161,15 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
                 entityManager.persist(approvalData);
                 final ApprovalProfile approvalProfile = approvalRequest.getApprovalProfile();
                 sendApprovalNotifications(approvalRequest, approvalProfile, approvalData, false);
+
                 String msg = intres.getLocalizedMessage("approval.addedwaiting", requestId);
-                final Map<String, Object> details = new LinkedHashMap<String, Object>();
+                Map<String, Object> details = new LinkedHashMap<String, Object>();
                 details.put("msg", msg);
                 details.put("type", approvalRequest.getApprovalType());
+
                 List<ApprovalDataText> texts = approvalRequest.getNewRequestDataAsText(admin);
-                for (ApprovalDataText text : texts) {
-                    details.put(text.getHeader(), text.getData());                    
-                }
+                details = ApprovalUtil.updateWithApprovalDataText(details, texts);
+
                 auditSession.log(EjbcaEventTypes.APPROVAL_ADD, EventStatus.SUCCESS, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
                         admin.toString(), String.valueOf(approvalRequest.getCAId()), null, null, details);
             } catch (Exception e1) {
@@ -180,7 +178,8 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
                 final Map<String, Object> details = new LinkedHashMap<String, Object>();
                 details.put("msg", msg);
                 details.put("type", approvalRequest.getApprovalType());
-                details.put("Error", e1.getMessage());
+                details.put("Error", LogRedactionUtils.getRedactedMessage(e1.getMessage()));
+
                 auditSession.log(EjbcaEventTypes.APPROVAL_ADD, EventStatus.FAILURE, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
                         admin.toString(), String.valueOf(approvalRequest.getCAId()), null, null, details);
             }
@@ -227,12 +226,12 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
             approvalRequest.addEditedByAdmin(admin);
             updateApprovalData(ad, approvalRequest);
             String msg = intres.getLocalizedMessage("approval.edited", requestId);
-            final Map<String, Object> details = new LinkedHashMap<>();
+            Map<String, Object> details = new LinkedHashMap<>();
             details.put("msg", msg);
+
             List<ApprovalDataText> texts = approvalRequest.getNewRequestDataAsText(admin);
-            for (ApprovalDataText text : texts) {
-                details.put(text.getHeader(), text.getData());                    
-            }
+            details = ApprovalUtil.updateWithApprovalDataText(details, texts);
+
             auditSession.log(EjbcaEventTypes.APPROVAL_EDIT, EventStatus.SUCCESS, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
                     admin.toString(), String.valueOf(approvalRequest.getCAId()), null, null, details);
         } catch (Exception e) {
@@ -240,7 +239,8 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
             log.error(msg, e);
             final Map<String, Object> details = new LinkedHashMap<>();
             details.put("msg", msg);
-            details.put("Error", e.getMessage());
+            details.put("Error", LogRedactionUtils.getRedactedMessage(e.getMessage()));
+
             auditSession.log(EjbcaEventTypes.APPROVAL_EDIT, EventStatus.FAILURE, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
                     admin.toString(), String.valueOf(approvalRequest.getCAId()), null, null, details);
         }
@@ -250,7 +250,6 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
     }
     
     /** Updates the ApprovalData from the given approval request, and initializes the list of approvals to an empty list. */
-    @SuppressWarnings("deprecation")
     private void updateApprovalData(final ApprovalData approvalData, final ApprovalRequest approvalRequest) {
         approvalData.setApprovalid(approvalRequest.generateApprovalId());
         approvalData.setApprovaltype(approvalRequest.getApprovalType());
@@ -263,8 +262,6 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
         setApprovalRequest(approvalData, approvalRequest);
         setApprovals(approvalData, new ArrayList<Approval>());
         approvalData.setExpiredate((new Date()).getTime() + approvalRequest.getRequestValidity());
-        //Kept for legacy reasons
-        approvalData.setRemainingapprovals(approvalRequest.getNumOfRequiredApprovals());
         if (approvalRequest instanceof AddEndEntityApprovalRequest) {
             AddEndEntityApprovalRequest addEndEntity = (AddEndEntityApprovalRequest) approvalRequest;           
             approvalData.setEmail(addEndEntity.getEndEntityInformation().getEmail());
@@ -285,7 +282,7 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
                 auditSession.log(EjbcaEventTypes.APPROVAL_REMOVE, EventStatus.SUCCESS, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
                         admin.toString(), String.valueOf(ad.getCaid()), null, null, detailsMsg);
             } else {
-                String msg = intres.getLocalizedMessage("approval.notexist", requestId);
+                String msg =  "Approval request with requestID " + requestId + " does not exist.";
                 log.info(msg);
                 throw new ApprovalException(ErrorCode.APPROVAL_REQUEST_ID_NOT_EXIST, msg);
             }
@@ -293,7 +290,8 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
             String msg = intres.getLocalizedMessage("approval.errorremove", requestId);
             final Map<String, Object> details = new LinkedHashMap<String, Object>();
             details.put("msg", msg);
-            details.put("error", e.getMessage());
+
+            details.put("error", LogRedactionUtils.getRedactedMessage(e.getMessage()));
             auditSession.log(EjbcaEventTypes.APPROVAL_REMOVE, EventStatus.FAILURE, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
                     admin.toString(), null, null, null, details);
             log.error("Error removing approval request", e);
@@ -365,15 +363,6 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
         if (log.isTraceEnabled()) {
             log.trace("<markAsStepDone, approvalId: " + approvalId + ", step " + step);
         }
-    }
-    
-    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
-    @Override
-    public List<ApprovalData> findWaitingForApprovalApprovalDataLocal() {
-        final TypedQuery<ApprovalData> query = entityManager
-                .createQuery("SELECT a FROM ApprovalData a WHERE a.status=" + ApprovalDataVO.STATUS_WAITINGFORAPPROVAL, ApprovalData.class);
-        List<ApprovalData> result = query.getResultList();
-        return result;
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
@@ -475,15 +464,15 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
                 // No additional filtering
             } else if (!includeExpired) {
                 // Do not include expired requests
-                queryWrapper.add("expireDate >=? AND ", new Date().getTime());
+                queryWrapper.add("expiredate >=? AND ", new Date().getTime());
             } else if (includeExpired) {
-                queryWrapper.add("expireDate <? AND ", new Date().getTime());
+                queryWrapper.add("expiredate <? AND ", new Date().getTime());
             } else if (expiresBefore != null) {
                 // Only include expired requests
-                queryWrapper.add("expireDate <? AND ", new Date().getTime());
+                queryWrapper.add("expiredate <? AND ", new Date().getTime());
             }
             if (expiresBefore != null) {
-                queryWrapper.add("expireDate <? AND ", expiresBefore.getTime());
+                queryWrapper.add("expiredate <? AND ", expiresBefore.getTime());
             }
             // "STATUS_APPROVED" means that the request is still waiting to be executed by the requester
             queryWrapper.add(
@@ -494,7 +483,7 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
                     (includeExpired ? ", " + ApprovalDataVO.STATUS_EXPIRED + ", " + ApprovalDataVO.STATUS_EXPIREDANDNOTIFIED : "") +
                 "))"
             );
-            orderByString = "ORDER BY requestDate ASC"; // oldest first
+            orderByString = "ORDER BY requestdate ASC"; // oldest first
             first = false;
         }
         if (includeProcessed) {
@@ -503,16 +492,16 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
             }
             queryWrapper.add("status IN (" + ApprovalDataVO.STATUS_EXECUTED + ", " + ApprovalDataVO.STATUS_EXECUTIONDENIED + ", "
                     + ApprovalDataVO.STATUS_EXECUTIONFAILED + ", " + ApprovalDataVO.STATUS_REJECTED + ")");
-            orderByString = "ORDER BY requestDate DESC"; // most recently created first
+            orderByString = "ORDER BY requestdate DESC"; // most recently created first
             first = false;
         }
         queryWrapper.add(")");
         
         if (startDate != null) {
-            queryWrapper.add(" AND requestDate >=? ", startDate.getTime());
+            queryWrapper.add(" AND requestdate >=? ", startDate.getTime());
         }
         if (endDate != null) {
-            queryWrapper.add(" AND requestDate <? ", endDate.getTime());
+            queryWrapper.add(" AND requestdate <? ", endDate.getTime());
         }
         if (subjectDn != null) {
             queryWrapper.add(" AND subjectDn LIKE '%' || ? || '%'", subjectDn);
@@ -521,7 +510,7 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
             queryWrapper.add(" AND email LIKE '%' || ? || '%'", email);
         }
 
-        queryWrapper.add(" AND approvalType NOT IN (" + ApprovalDataVO.APPROVALTYPE_ACTIVATECATOKEN + ")"); // Excluding approval that are not related to RA
+        queryWrapper.add(" AND approvaltype NOT IN (" + ApprovalDataVO.APPROVALTYPE_ACTIVATECATOKEN + ")"); // Excluding approval that are not related to RA
 
         final List<ApprovalDataVO> ret = queryInternal(queryWrapper, index, numberofrows, caAuthorizationString, endEntityProfileAuthorizationString,
                 orderByString);
@@ -533,7 +522,7 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
             String endEntityProfileAuthorizationString, final String orderByString) {
         log.trace(">queryInternal()");
         if (StringUtils.isNotEmpty(caAuthorizationString)) {
-            queryWrapper.add(" AND " + caAuthorizationString);
+            queryWrapper.add(" AND " + caAuthorizationString.toLowerCase());
         }
         if (StringUtils.isNotEmpty(endEntityProfileAuthorizationString)) {
             queryWrapper.add(" AND " + endEntityProfileAuthorizationString);
@@ -545,61 +534,7 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
         final List<ApprovalData> approvalDataList = findByCustomQuery(index, numberofrows, queryWrapper);
         final List<ApprovalDataVO> returnData = new ArrayList<>(approvalDataList.size());
         for (ApprovalData approvalData : approvalDataList) {
-            final ApprovalDataVO approvalInformation = approvalData.getApprovalDataVO();
-            //Perform a lazy upgrade of incoming approval requests produced prior to 6.5.0, which will lack a reference to an approval profile. The 
-            //upgrade procedure will have created the required approval profiles. 
-            ApprovalRequest approvalRequest = approvalInformation.getApprovalRequest();
-            if(approvalRequest.getApprovalProfile() == null) {
-                if(log.isDebugEnabled()) {
-                    log.debug("Attempting to upgrade approval with ID " + approvalData.getApprovalid() 
-                    + " to 6.6.0+ status by retrieving an approval profile from either the certificate profile or the CA.");
-                }
-                ApprovalProfile approvalProfile;
-
-                //For the sake of upgrade, we're forced to use instanceof to find the relevant certificate profile ID, based on the behavior in 
-                //6.5.x 
-                CertificateProfile certificateProfile = null;
-                if (approvalRequest instanceof ActivateCATokenApprovalRequest) {
-                    //See legacy instantiation in CAAdminSessionBean
-                    certificateProfile = certificateProfileSession
-                            .getCertificateProfile(caSession.getCAInfoInternal(approvalRequest.getCAId()).getCertificateProfileId());
-                } else if (approvalRequest instanceof AddEndEntityApprovalRequest) {
-                    //See legacy instantiation in EndEntityManagementSessionBean
-                    certificateProfile = certificateProfileSession.getCertificateProfile(
-                            ((AddEndEntityApprovalRequest) approvalRequest).getEndEntityInformation().getCertificateProfileId());
-                } else if (approvalRequest instanceof ChangeStatusEndEntityApprovalRequest) {
-                    //See legacy instantiation in EndEntityManagementSessionBean
-                    EndEntityInformation endEntityInformation = endEntityAccessSession
-                            .findUser(((ChangeStatusEndEntityApprovalRequest) approvalRequest).getUsername());
-                    certificateProfile = certificateProfileSession.getCertificateProfile(endEntityInformation.getCertificateProfileId());
-                } else if (approvalRequest instanceof EditEndEntityApprovalRequest) {
-                    //See legacy instantiation in EndEntityManagementSessionBean
-                    certificateProfile = certificateProfileSession.getCertificateProfile(
-                            ((EditEndEntityApprovalRequest) approvalRequest).getNewEndEntityInformation().getCertificateProfileId());
-                } else if (approvalRequest instanceof KeyRecoveryApprovalRequest) {
-                    //See legacy instantiation in KeyRecoverySessionBean
-                    final CertificateInfo certificateInfor = certificateStoreSession.getCertificateInfo(
-                            CertTools.getFingerprintAsString(((KeyRecoveryApprovalRequest) approvalRequest).getRequestAdminCert()));
-                    certificateProfile = certificateProfileSession.getCertificateProfile(certificateInfor.getCertificateProfileId());
-                } else if (approvalRequest instanceof RevocationApprovalRequest) {
-                    //See legacy instantiation in RevocationSessionBean
-                    EndEntityInformation endEntityInformation = endEntityAccessSession
-                            .findUser(((RevocationApprovalRequest) approvalRequest).getUsername());
-                    certificateProfile = certificateProfileSession.getCertificateProfile(endEntityInformation.getCertificateProfileId());
-                }
-                
-                approvalProfile = approvalProfileSession.getApprovalProfileForAction(
-                        ApprovalRequestType.getFromIntegerValue(approvalRequest.getApprovalRequestType()),
-                        caSession.getCAInfoInternal(approvalRequest.getCAId()), certificateProfile);
-             
-                approvalRequest.setApprovalProfile(approvalProfile);
-                approvalInformation.setApprovalRequest(approvalRequest);
-                approvalSession.updateApprovalRequest(approvalData.getId(), approvalRequest);
-                if (log.isDebugEnabled()) {
-                    log.debug("Upgraded approval with ID " + approvalData.getApprovalid() + " to 6.6.0+ by setting approval profile with ID "
-                            + approvalProfile != null ? (approvalProfile.getProfileId() + "(" + approvalProfile.getProfileName() + ")") : "(no approval profile)" + ".");
-                }
-            }
+            final ApprovalDataVO approvalInformation = approvalData.getApprovalDataVO();    
             returnData.add(approvalInformation);         
         }
         log.trace("<queryInternal()");
@@ -768,17 +703,21 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
     }
     
     private EndEntityInformation getEndEntity(final ApprovalRequest approvalRequest) {
-        if(approvalRequest instanceof AddEndEntityApprovalRequest) {
+        if (approvalRequest instanceof AddEndEntityApprovalRequest) {
             return ((AddEndEntityApprovalRequest) approvalRequest).getEndEntityInformation();
-        } else if(approvalRequest instanceof ChangeStatusEndEntityApprovalRequest) {
+        } else if (approvalRequest instanceof ChangeStatusEndEntityApprovalRequest) {
             //See legacy instantiation in EndEntityManagementSessionBean
             EndEntityInformation endEntityInformation = endEntityAccessSession
                     .findUser(((ChangeStatusEndEntityApprovalRequest) approvalRequest).getUsername());
             return endEntityInformation;
-        } else if(approvalRequest instanceof EditEndEntityApprovalRequest) {
+        } else if (approvalRequest instanceof EditEndEntityApprovalRequest) {
             //See legacy instantiation in EndEntityManagementSessionBean
             return ((EditEndEntityApprovalRequest) approvalRequest).getNewEndEntityInformation();
-        } else if(approvalRequest instanceof RevocationApprovalRequest) {
+        } else if (approvalRequest instanceof KeyRecoveryApprovalRequest) {
+            EndEntityInformation endEntityInformation = endEntityAccessSession
+                    .findUser(((KeyRecoveryApprovalRequest) approvalRequest).getUsername());
+            return endEntityInformation;
+        } else if (approvalRequest instanceof RevocationApprovalRequest) {
             //See legacy instantiation in RevocationSessionBean
             EndEntityInformation endEntityInformation = endEntityAccessSession
                     .findUser(((RevocationApprovalRequest) approvalRequest).getUsername());
@@ -972,7 +911,7 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
          * As another sad little bonus, Oracle native queries returns a pair of {BigDecimal, BigDecimal}
          * where the first value is the value and the second is the row.
          */
-        final javax.persistence.Query query = entityManager.createQuery("SELECT id FROM ApprovalData WHERE " + queryWrapper.getQueryString());
+        final jakarta.persistence.Query query = entityManager.createQuery("SELECT id FROM ApprovalData WHERE " + queryWrapper.getQueryString());
         for (int i = 0; i < queryWrapper.getValues().size(); i++) {
             query.setParameter(i + 1, queryWrapper.getValues().get(i));
         }
@@ -1016,32 +955,6 @@ public class ApprovalSessionBean implements ApprovalSessionLocal, ApprovalSessio
         } else {
             //Otherwise just return the number of remaining approvals
             return result;
-        }
-    }
-    
-    @Override
-    public void updateApprovalRights(AuthenticationToken admin, int roleId, String roleName) throws AuthorizationDeniedException {
-        // Update Approval Profile Partitions with updated AccessUserAspects
-        List<RoleMember> roleMembers = roleMemberSession.getRoleMembersByRoleId(admin, roleId);
-        Collection<ApprovalProfile> approvalProfileList = approvalProfileSession.getApprovalProfilesList();
-        for (ApprovalProfile approvalProfile : approvalProfileList) {
-            Boolean isApprovalProfileUpdated = approvalProfileSession.updateApprovalProfileRightsByRoleId(roleMembers, approvalProfile, roleId, roleName);
-            if (isApprovalProfileUpdated) {
-                approvalProfileSession.changeApprovalProfile(admin, approvalProfile);
-            }
-        }
-        // Update existing Approvals
-        List<ApprovalData> approvalDataList = approvalSession.findWaitingForApprovalApprovalDataLocal();
-        for (ApprovalData data : approvalDataList) {
-            if (data == null || data.hasRequestOrApprovalExpired() || data.getApprovalRequest() == null || data.getApprovalRequest().getApprovalProfile() == null) {
-                continue;
-            }
-            ApprovalRequest approvalRequest = data.getApprovalRequest();
-            ApprovalProfile approvalProfile = approvalRequest.getApprovalProfile();
-            Boolean isApprovalProfileUpdated = approvalProfileSession.updateApprovalProfileRightsByRoleId(roleMembers, approvalProfile, roleId, roleName);
-            if (isApprovalProfileUpdated) {
-                approvalSession.updateApprovalRequest(data.getId(), approvalRequest);
-            }
         }
     }
 }

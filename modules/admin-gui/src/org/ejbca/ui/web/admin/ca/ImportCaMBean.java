@@ -22,14 +22,15 @@ import java.security.NoSuchProviderException;
 import java.security.cert.CertificateException;
 import java.util.Enumeration;
 
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ViewScoped;
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
+import jakarta.servlet.http.Part;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.apache.myfaces.custom.fileupload.UploadedFile;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.cesecore.authorization.control.StandardRules;
 import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionLocal;
@@ -43,7 +44,7 @@ import org.ejbca.ui.web.admin.BaseManagedBean;
  *
  * 
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class ImportCaMBean extends BaseManagedBean implements Serializable {
 
@@ -57,7 +58,7 @@ public class ImportCaMBean extends BaseManagedBean implements Serializable {
     private String importPassword;
     private String importSigAlias;
     private String importEncAlias;
-    private UploadedFile uploadedFile;
+    private transient Part uploadedFile;
 
     public ImportCaMBean() {
         super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.CAVIEW.resource());
@@ -79,11 +80,11 @@ public class ImportCaMBean extends BaseManagedBean implements Serializable {
         this.importCaName = importCaName;
     }
 
-    public UploadedFile getUploadedFile() {
+    public Part getUploadedFile() {
         return uploadedFile;
     }
 
-    public void setUploadedFile(final UploadedFile uploadedFile) {
+    public void setUploadedFile(final Part uploadedFile) {
         this.uploadedFile = uploadedFile;
     }
     
@@ -111,11 +112,12 @@ public class ImportCaMBean extends BaseManagedBean implements Serializable {
         this.importEncAlias = importEncAlias;
     }    
     
-    public String importCaCertificate() {
-        final byte[] fileBuffer = EditCaUtil.getUploadedFileBuffer(uploadedFile);
+    public String importCaCertificate() {      
         try {
+            final byte[] fileBuffer =  IOUtils.toByteArray(uploadedFile.getInputStream(), uploadedFile.getSize());
             detectAliases(fileBuffer);
-            caAdminSession.importCAFromKeyStore(getAdmin(), importCaName, fileBuffer, importPassword, importPassword, importSigAlias, importEncAlias);
+            //Auto-activate set to false as this is the default behavior for this bean
+            caAdminSession.importCAFromKeyStore(getAdmin(), importCaName, fileBuffer, importPassword, importPassword, importSigAlias, importEncAlias, false);
             return EditCaUtil.MANAGE_CA_NAV;
         } catch (ParameterException e) {
             addNonTranslatedErrorMessage(e.getMessage());

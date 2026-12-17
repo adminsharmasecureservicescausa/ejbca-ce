@@ -15,23 +15,22 @@ package org.ejbca.core.ejb.crl;
 import java.util.Collection;
 import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAOfflineException;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
+
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
- * @version $Id$
  *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "PublishingCrlProxySessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.SUPPORTS) // CRLs may be huge and should not be created inside a transaction if it can be avoided
 public class PublishingCrlProxySessionBean implements PublishingCrlProxySessionRemote {
 
@@ -39,8 +38,8 @@ public class PublishingCrlProxySessionBean implements PublishingCrlProxySessionR
     private PublishingCrlSessionLocal publishingCrlSession;
     
     @Override
-    public Set<Integer> createCRLs(AuthenticationToken admin, Collection<Integer> caids, long addtocrloverlaptime) throws AuthorizationDeniedException {
-        return publishingCrlSession.createCRLs(admin, caids, addtocrloverlaptime);
+    public Set<Integer> createCRLs(AuthenticationToken admin, Collection<Integer> caids, long addtocrloverlaptime, CrlCreationParams params) throws AuthorizationDeniedException {
+        return publishingCrlSession.createCRLs(admin, caids, addtocrloverlaptime, params);
     }
 
     @Override

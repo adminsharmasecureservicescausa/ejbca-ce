@@ -12,10 +12,11 @@
  *************************************************************************/
 package org.ejbca.core.model.approval;
 
-import javax.xml.ws.WebFault;
+import jakarta.xml.ws.WebFault;
 
-import org.cesecore.ErrorCode;
 import org.ejbca.core.EjbcaException;
+
+import com.keyfactor.ErrorCode;
 
 /**
  * General Exception when something serious goes wrong when managing approvals

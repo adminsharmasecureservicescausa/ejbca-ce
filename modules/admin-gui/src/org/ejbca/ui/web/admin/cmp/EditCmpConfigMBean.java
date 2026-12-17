@@ -16,71 +16,66 @@ package org.ejbca.ui.web.admin.cmp;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.List;
-import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ManagedProperty;
-import javax.faces.bean.ViewScoped;
-import javax.faces.model.SelectItem;
+import com.keyfactor.util.StringTools;
 
-import org.apache.commons.lang.ArrayUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CaSessionLocal;
-import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.ejbca.config.CmpConfiguration;
+import org.ejbca.core.model.UsernameGenerateMode;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
-import org.ejbca.core.model.ra.UsernameGeneratorParams;
 import org.ejbca.ui.web.admin.BaseManagedBean;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
 
 /**
  * JavaServer Faces Managed Bean for editing CMP alias.
- *
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class EditCmpConfigMBean extends BaseManagedBean implements Serializable {
     private static final long serialVersionUID = 1L;
 
     private static final String HIDDEN_PWD = "**********";
+    public static final String PBE_MODE = "pbe";
 
-    private static final List<String> dnfields = Arrays.asList("CN", "UID", "OU", "O", "L", "ST", "DC", "C", "emailAddress", "SN", "givenName", "initials", "surname", "title", 
-            "unstructuredAddress", "unstructuredName", "postalCode", "businessCategory", "dnQualifier", "postalAddress", 
-            "telephoneNumber", "pseudonym", "streetAddress", "name", "role", "CIF", "NIF");
-    
+    // UniqueIdentifier is left out, because we don't want people to use that
+    private static final List<String> dnfields = List.of("CN", "UID", "OU", "O", "L", "ST", "DC", "C", "emailAddress",
+            "SN", "givenName", "initials", "surname", "title", "unstructuredAddress", "unstructuredName", "postalCode",
+            "businessCategory", "dnQualifier", "postalAddress", "telephoneNumber", "pseudonym", "streetAddress", "name",
+            "role", "CIF", "NIF",
+            "VID", "PID", "NODEID", "FABRICID", "NOCCAT", "FirmwareSigningID", // Matter IoT
+            "CertificationID");
+
     @EJB
     private CaSessionLocal caSession;
-    @EJB
-    private GlobalConfigurationSessionLocal globalConfigSession;
-    
-    @ManagedProperty(value="#{cmpConfigMBean}")
+    @Inject
     private CmpConfigMBean cmpConfigMBean;
 
-    @PostConstruct
-    public void initialize() {
-        getEjbcaWebBean().clearCmpConfigClone();
-        cmpConfiguration = getEjbcaWebBean().getCmpConfigForEdit(getSelectedCmpAlias());
-        initAuthModule();
-    }
-    
-    public EditCmpConfigMBean() {
-        super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.SYSTEMCONFIGURATION_EDIT.resource());
-    }
-    
-    private CmpConfiguration cmpConfiguration;
-    
+    private TreeMap<Integer, String> caIdToNameMap;
+    private TreeMap<String, Integer> caNameToIdMap;
+    private CmpDto cmpDto;
+
     private String selectedRaNameSchemeDnPart;
     private String selectedVendorCa;
     private String selectedCmpResponseAdditionalCaCert;
     private String selectedPkiResponseAdditionalCaCert;
-    
+
     // Authentication module specific
     private boolean hmacSelected;
     private boolean hmacSharedSecret;
@@ -90,215 +85,33 @@ public class EditCmpConfigMBean extends BaseManagedBean implements Serializable 
     private String hmacParam;
     private String selectedIssuerCa;
     private String selectedDnField;
-    
-    public String cancel() {
-        return "done";
+
+    public EditCmpConfigMBean() {
+        super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.SYSTEMCONFIGURATION_EDIT.resource());
     }
-    
-    public String save() throws AuthorizationDeniedException {
-        if (getRaNameGenScheme().equals(UsernameGeneratorParams.RANDOM) ||
-                getRaNameGenScheme().equals(UsernameGeneratorParams.USERNAME)) {
-            setRaNameGenParams("");
-        }
-        
-        setAuthParameters();
-        
-        getEjbcaWebBean().updateCmpConfigFromClone(getSelectedCmpAlias());
-        return "done";
-    }
-    
-    public void actionAddRaNameSchemeDnPart() {
-        String currentNameGenParam = cmpConfiguration.getRANameGenParams(getSelectedCmpAlias());
-        String[] params = currentNameGenParam == null ? new String[0] : currentNameGenParam.split(";");
-        // Verify that current param is instance of DN fields
-        if((params.length > 0) && ( dnfields.contains(params[0]) )) {
-            if(!ArrayUtils.contains(params, getSelectedRaNameSchemeDnPart())) {
-                currentNameGenParam += ";" + getSelectedRaNameSchemeDnPart();
-            }
-        } else {
-                currentNameGenParam = getSelectedRaNameSchemeDnPart();
-        }
-        cmpConfiguration.setRANameGenParams(getSelectedCmpAlias(), currentNameGenParam);
-    }
-    
-    public void actionRemoveRaNameSchemeDnPart() {
-        String currentNameGenParam = cmpConfiguration.getRANameGenParams(getSelectedCmpAlias());
-        if(StringUtils.contains(currentNameGenParam, getSelectedRaNameSchemeDnPart())) {
-            String[] params = currentNameGenParam.split(";");
-            if(params.length == 1) {
-                currentNameGenParam = "";
+
+    @PostConstruct
+    public void initialize() {
+        getEjbcaWebBean().clearCmpConfigClone();
+
+        String aliasName = cmpConfigMBean.getSelectedCmpAlias();
+
+        if (cmpDto == null) {
+            if (StringUtils.isEmpty(aliasName)) {
+                this.cmpDto = getDefaultCmpDto();
             } else {
-                if(StringUtils.equals(params[0], getSelectedRaNameSchemeDnPart())) {
-                    currentNameGenParam = StringUtils.remove(currentNameGenParam, getSelectedRaNameSchemeDnPart() + ";");
-                } else {
-                    currentNameGenParam = StringUtils.remove(currentNameGenParam, ";" + getSelectedRaNameSchemeDnPart());
-                }
-            }
-            cmpConfiguration.setRANameGenParams(getSelectedCmpAlias(), currentNameGenParam);
-        }
-    }
-    
-    /** Select item lists for rendering **/
-    
-    public List<SelectItem> getCaNameSelectItems() {
-        final List<SelectItem> selectItems = new ArrayList<>();
-        Map<String, Integer> caNameMap = getEjbcaWebBean().getCANames();
-        for (String ca : caNameMap.keySet()) {
-            selectItems.add(new SelectItem(ca));
-        }
-        return selectItems;
-    }
-    
-    public List<SelectItem> getCertConfirmCaSelectItems() {
-        List<SelectItem> caOptions = getCaNameSelectItems();
-        caOptions.add(0, new SelectItem(getEjbcaWebBean().getText("CMPDEFAULTCA_DISABLED")));
-        return caOptions;
-    }
-    
-    public List<SelectItem> getDnFieldSelectItems() {
-        final List<SelectItem> selectItems = new ArrayList<>();
-        for (String  dnField : dnfields) {
-            selectItems.add(new SelectItem(dnField));
-        }
-        return selectItems;
-    }
-    
-    public List<SelectItem> getExtUsernameComponentSelectItems() {
-        final List<SelectItem> selectItems = getDnFieldSelectItems();
-        selectItems.add(0, new SelectItem("DN"));
-        return selectItems;
-    }
-    
-    public List<SelectItem> getVendorCaSelectItems() {
-        final List<SelectItem> selectItems = new ArrayList<>();
-        final TreeMap<String, Integer> caOptions = getEjbcaWebBean().getCAOptions();
-        for (String ca : caOptions.keySet()) {
-            selectItems.add(new SelectItem(ca));
-        }
-        return selectItems;
-    }
-    
-    public List<SelectItem> getRaEeProfileSelectItems() {
-        final List<SelectItem> selectItems = new ArrayList<>();
-        final Map<String, String> availableEeps = getEjbcaWebBean().getAuthorizedEEProfileNamesAndIds(AccessRulesConstants.CREATE_END_ENTITY);
-        for (Map.Entry<String, String> entry : availableEeps.entrySet()) {
-            selectItems.add(new SelectItem(entry.getValue(), entry.getKey()));
-        }
-        return selectItems;
-    }
-    
-    public List<SelectItem> getRaCertProfileSelectItems() {
-        final List<SelectItem> selectItems = new ArrayList<>();
-        final Collection<String> availableCps = getEjbcaWebBean().getAvailableCertProfilesOfEEProfile(getRaEeProfile());
-        selectItems.add(new SelectItem(CmpConfiguration.PROFILE_DEFAULT));
-        for (String certProfile : availableCps) {
-            selectItems.add(new SelectItem(certProfile));
-        }
-        return selectItems;
-    }
-    
-    public List<SelectItem> getRaCaSelectItems() throws NumberFormatException, CADoesntExistsException, AuthorizationDeniedException {
-        final List<SelectItem> selectItems = new ArrayList<>();
-        final Collection<String> availableCas = getEjbcaWebBean().getAvailableCAsOfEEProfile(getRaEeProfile());
-        selectItems.add(new SelectItem(CmpConfiguration.PROFILE_DEFAULT));
-        for (String ca : availableCas) {
-            selectItems.add(new SelectItem(ca));
-        }
-        return selectItems;
-    }
-    
-    public List<SelectItem> getCmpResponseProtectionSelectItems() {
-        final List<SelectItem> selectItems = new ArrayList<>();
-        final Collection<String> availableResponseProtections = cmpConfiguration.getCmpResponseProtectionList(isRaMode());
-        for (String responseProtection : availableResponseProtections) {
-            selectItems.add(new SelectItem(responseProtection));
-        }
-        return selectItems;
-    }
-    
-    public List<SelectItem> getAdditionalCaCertSelectItems() {
-        final List<SelectItem> selectItems = new ArrayList<>();
-        final TreeMap<String, Integer> caIdMap = getEjbcaWebBean().getCAOptions();
-        for (Map.Entry<String, Integer> entry : caIdMap.entrySet()) {
-            selectItems.add(new SelectItem(entry.getValue(), entry.getKey()));
-        }
-        return selectItems;
-    }
-    
-    public CmpConfigMBean getCmpConfigMBean() {
-        return cmpConfigMBean;
-    }
-
-    public void setCmpConfigMBean(CmpConfigMBean cmpConfigBean) {
-        this.cmpConfigMBean = cmpConfigBean;
-    }
-    
-    public String getSelectedCmpAlias() {
-        return cmpConfigMBean.getSelectedCmpAlias();
-    }
-
-    public boolean isViewOnly() {
-        return cmpConfigMBean.isViewOnly();
-    }
-    
-    public boolean isRaMode() {
-        return getOperationalMode().equals("ra");
-    }
-    
-    /**           CMP Authentication Modules              **/
-    
-    // The authentication module is different from all other fields in this page.
-    // Due to legacy design, all of the has to be set at once, rather than
-    // using getters & setters, in order to not overwrite value for other fields.
-    private void setAuthParameters() {
-        ArrayList<String> authModules = new ArrayList<>();
-        ArrayList<String> authParams = new ArrayList<>();
-        
-        if (hmacSelected && hmacSharedSecret) {
-            authModules.add(CmpConfiguration.AUTHMODULE_HMAC);
-            authParams.add("-");
-        } else if (hmacSelected && !hmacSharedSecret) {
-            authModules.add(CmpConfiguration.AUTHMODULE_HMAC);
-            // If the client secret was not changed from the placeholder value in the UI, set the old value, i.e. no change
-            String currentHmacAuthParam = cmpConfiguration.getAuthenticationParameter(CmpConfiguration.AUTHMODULE_HMAC, getSelectedCmpAlias());
-            if (!hmacParam.equals(EditCmpConfigMBean.HIDDEN_PWD)) {
-                authParams.add(hmacParam);
-            } else {
-                authParams.add(currentHmacAuthParam);
+                this.cmpDto = readCmpDtoFromDB(aliasName);
             }
         }
+        final String hmacAuthParam = getAuthenticationParameter(CmpConfiguration.AUTHMODULE_HMAC);
+        final String eeCertParam = getAuthenticationParameter(CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE);
+        final String dnPartPwdParam = getAuthenticationParameter(CmpConfiguration.AUTHMODULE_DN_PART_PWD);
 
-        if (!isRaMode() && eeCertSelected) {
-            authModules.add(CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE);
-            authParams.add("-");
-        } else if (isRaMode() && eeCertSelected && !getResponseProtection().equals("pbe")) {
-            authModules.add(CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE);
-            authParams.add(selectedIssuerCa);
-        }
-        
-        if (regTokenPwdSelected && !isRaMode()) {
-            authModules.add(CmpConfiguration.AUTHMODULE_REG_TOKEN_PWD);
-            authParams.add("-");
-        }
-        
-        if (!isRaMode() && dnPartPwdSelected) {
-            authModules.add(CmpConfiguration.AUTHMODULE_DN_PART_PWD);
-            authParams.add(selectedDnField);
-        }
-        
-        cmpConfiguration.setAuthenticationProperties(getSelectedCmpAlias(), authModules, authParams);
-    }
-    
-    private void initAuthModule() {
-        final String hmacAuthParam = cmpConfiguration.getAuthenticationParameter(CmpConfiguration.AUTHMODULE_HMAC, getSelectedCmpAlias());
-        final String eeCertParam = cmpConfiguration.getAuthenticationParameter(CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE, getSelectedCmpAlias());
-        final String dnPartPwdParam = cmpConfiguration.getAuthenticationParameter(CmpConfiguration.AUTHMODULE_DN_PART_PWD, getSelectedCmpAlias());
-        
-        hmacSelected = cmpConfiguration.isInAuthModule(getSelectedCmpAlias(), CmpConfiguration.AUTHMODULE_HMAC);
-        eeCertSelected = cmpConfiguration.isInAuthModule(getSelectedCmpAlias(), CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE);
-        regTokenPwdSelected = cmpConfiguration.isInAuthModule(getSelectedCmpAlias(), CmpConfiguration.AUTHMODULE_REG_TOKEN_PWD);
-        dnPartPwdSelected = cmpConfiguration.isInAuthModule(getSelectedCmpAlias(), CmpConfiguration.AUTHMODULE_DN_PART_PWD);
-        
+        hmacSelected = isModulesContainsModule(CmpConfiguration.AUTHMODULE_HMAC);
+        eeCertSelected = isModulesContainsModule(CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE);
+        regTokenPwdSelected = isModulesContainsModule(CmpConfiguration.AUTHMODULE_REG_TOKEN_PWD);
+        dnPartPwdSelected = isModulesContainsModule(CmpConfiguration.AUTHMODULE_DN_PART_PWD);
+
         hmacParam = EditCmpConfigMBean.HIDDEN_PWD;
         if (hmacAuthParam.isEmpty() || hmacAuthParam.equals("-")) {
             hmacSharedSecret = true;
@@ -310,20 +123,381 @@ public class EditCmpConfigMBean extends BaseManagedBean implements Serializable 
         if (!StringUtils.isEmpty(dnPartPwdParam)) {
             selectedDnField = dnPartPwdParam;
         }
+        caIdToNameMap = caSession.getAuthorizedCaIdsToNames(getAdmin());
+        caNameToIdMap = caSession.getAuthorizedCaNamesToIds(getAdmin());
     }
-    
+
+    protected boolean isModulesContainsModule(final String authModule) {
+        return CmpConfiguration.isModulesContainsModule(getCmpDto().getAuthenticationModule(), authModule);
+    }
+
+    public String getAuthenticationParameter(final String authModule) {
+        return CmpConfiguration.getAuthenticationParameter(authModule, getCmpDto().getAuthenticationModule(), getCmpDto().getAuthenticationParameters());
+    }
+
+    public CmpDto getCmpDto() {
+        return cmpDto;
+    }
+
+    public void setCmpDto(CmpDto cmpDto) {
+        this.cmpDto = cmpDto;
+    }
+
+    /**
+     * Used when there is no alias available such as when creating a new alias), to load the default cmp data
+     * @return data class containing default cmp data
+     */
+    protected CmpDto getDefaultCmpDto() {
+        final CmpDto cmpDtoDefault = new CmpDto();
+        cmpDtoDefault.setCMPDefaultCA(CmpConfiguration.DEFAULT_DEFAULTCA);
+        cmpDtoDefault.setResponseProtection(CmpConfiguration.DEFAULT_RESPONSE_PROTECTION);
+        cmpDtoDefault.setRaMode(CmpConfiguration.isRAMode(CmpConfiguration.DEFAULT_OPERATION_MODE));
+        cmpDtoDefault.setAuthenticationModule(CmpConfiguration.DEFAULT_CLIENT_AUTHENTICATION_MODULE);
+        cmpDtoDefault.setAuthenticationParameters(CmpConfiguration.DEFAULT_CLIENT_AUTHENTICATION_PARAMS);
+        cmpDtoDefault.setExtractUsernameComponent(CmpConfiguration.DEFAULT_EXTRACT_USERNAME_COMPONENT);
+        cmpDtoDefault.setVendorMode(Boolean.parseBoolean(CmpConfiguration.DEFAULT_VENDOR_MODE));
+        cmpDtoDefault.setVendorCaIds(CmpConfiguration.DEFAULT_VENDOR_CA_IDS);
+        cmpDtoDefault.setResponseCaPubsCA(CmpConfiguration.DEFAULT_RESPONSE_CAPUBS_CA);
+        cmpDtoDefault.setResponseCaPubsIssuingCA(Boolean.parseBoolean(CmpConfiguration.DEFAULT_RESPONSE_CAPUBS_ISSUING_CA));
+        cmpDtoDefault.setResponseExtraCertsCA(CmpConfiguration.DEFAULT_RESPONSE_EXTRACERTS_CA);
+        cmpDtoDefault.setAllowRAVerifyPOPO(Boolean.parseBoolean(CmpConfiguration.DEFAULT_ALLOW_RA_VERIFY_POPO));
+        cmpDtoDefault.setRaNameGenScheme(CmpConfiguration.DEFAULT_RA_USERNAME_GENERATION_SCHEME);
+        cmpDtoDefault.setRaNameGenParams(CmpConfiguration.DEFAULT_RA_USERNAME_GENERATION_PARAMS);
+        cmpDtoDefault.setRaNameGenPrefix(CmpConfiguration.DEFAULT_RA_USERNAME_GENERATION_PREFIX);
+        cmpDtoDefault.setRaNameGenPostfix(CmpConfiguration.DEFAULT_RA_USERNAME_GENERATION_POSTFIX);
+        cmpDtoDefault.setRaPwdGenParams(CmpConfiguration.DEFAULT_RA_PASSWORD_GENERARION_PARAMS);
+        cmpDtoDefault.setAllowRACustomSerno(Boolean.parseBoolean(CmpConfiguration.DEFAULT_RA_ALLOW_CUSTOM_SERNO));
+        cmpDtoDefault.setRaEEProfile(CmpConfiguration.DEFAULT_RA_EEPROFILE);
+        cmpDtoDefault.setRaCertProfile(CmpConfiguration.DEFAULT_RA_CERTPROFILE);
+        cmpDtoDefault.setRaCAName(CmpConfiguration.DEFAULT_RA_CANAME);
+        cmpDtoDefault.setRaCertPath(CmpConfiguration.DEFAULT_RACERT_PATH);
+        cmpDtoDefault.setOmitVerificationsInEEC(Boolean.parseBoolean(CmpConfiguration.DEFAULT_RA_OMITVERIFICATIONSINEEC));
+        cmpDtoDefault.setKurAllowAutomaticUpdate(Boolean.parseBoolean(CmpConfiguration.DEFAULT_KUR_ALLOW_AUTOMATIC_KEYUPDATE));
+        cmpDtoDefault.setAllowServerGeneratedKeys(Boolean.parseBoolean(CmpConfiguration.DEFAULT_ALLOW_SERVERGENERATED_KEYS));
+        cmpDtoDefault.setKurAllowSameKey(Boolean.parseBoolean(CmpConfiguration.DEFAULT_KUR_ALLOW_SAME_KEY));
+        cmpDtoDefault.setCertReqHandlerClass(CmpConfiguration.DEFAULT_CERTREQHANDLER);
+        cmpDtoDefault.setUseExtendedValidation(Boolean.parseBoolean(CmpConfiguration.DEFAULT_EXTENDEDVALIDATION));
+        return cmpDtoDefault;
+    }
+
+
+    /**
+     * Reads the existing data associated with the given cmp alias from database
+     * @param alias cmp alias to load data from database for
+     * @return a data class containing cmp information read from db
+     */
+    protected CmpDto readCmpDtoFromDB(final String alias) {
+        CmpConfiguration cmpConfiguration = getEjbcaWebBean().getCmpConfiguration();
+        final CmpDto cmpDTOFromDB = new CmpDto();
+        cmpDTOFromDB.setAlias(alias);
+        cmpDTOFromDB.setCMPDefaultCA(cmpConfiguration.getCMPDefaultCA(alias));
+        cmpDTOFromDB.setResponseProtection(cmpConfiguration.getResponseProtection(alias));
+        cmpDTOFromDB.setRaMode(cmpConfiguration.getRAMode(alias));
+        cmpDTOFromDB.setAuthenticationModule(cmpConfiguration.getAuthenticationModule(alias));
+        cmpDTOFromDB.setAuthenticationParameters(cmpConfiguration.getAuthenticationParameters(alias));
+        cmpDTOFromDB.setExtractUsernameComponent(cmpConfiguration.getExtractUsernameComponent(alias));
+        cmpDTOFromDB.setVendorMode(cmpConfiguration.getVendorMode(alias));
+        cmpDTOFromDB.setVendorCaIds(cmpConfiguration.getVendorCaIds(alias));
+        cmpDTOFromDB.setResponseCaPubsCA(cmpConfiguration.getResponseCaPubsCA(alias));
+        cmpDTOFromDB.setResponseCaPubsIssuingCA(cmpConfiguration.getResponseCaPubsIssuingCA(alias));
+        cmpDTOFromDB.setResponseExtraCertsCA(cmpConfiguration.getResponseExtraCertsCA(alias));
+        cmpDTOFromDB.setAllowRAVerifyPOPO(cmpConfiguration.getAllowRAVerifyPOPO(alias));
+        cmpDTOFromDB.setRaNameGenScheme(cmpConfiguration.getRANameGenScheme(alias));
+        cmpDTOFromDB.setRaNameGenParams(cmpConfiguration.getRANameGenParams(alias));
+        cmpDTOFromDB.setRaNameGenPrefix(cmpConfiguration.getRANameGenPrefix(alias));
+        cmpDTOFromDB.setRaNameGenPostfix(cmpConfiguration.getRANameGenPostfix(alias));
+        cmpDTOFromDB.setRaPwdGenParams(cmpConfiguration.getRAPwdGenParams(alias));
+        cmpDTOFromDB.setAllowRACustomSerno(cmpConfiguration.getAllowRACustomSerno(alias));
+        cmpDTOFromDB.setRaEEProfile(cmpConfiguration.getRAEEProfile(alias));
+        cmpDTOFromDB.setRaCertProfile(cmpConfiguration.getRACertProfile(alias));
+        cmpDTOFromDB.setRaCAName(cmpConfiguration.getRACAName(alias));
+        cmpDTOFromDB.setRaCertPath(cmpConfiguration.getRACertPath(alias));
+        cmpDTOFromDB.setOmitVerificationsInEEC(cmpConfiguration.getOmitVerificationsInEEC(alias));
+        cmpDTOFromDB.setKurAllowAutomaticUpdate(cmpConfiguration.getKurAllowAutomaticUpdate(alias));
+        cmpDTOFromDB.setAllowServerGeneratedKeys(cmpConfiguration.getAllowServerGeneratedKeys(alias));
+        cmpDTOFromDB.setKurAllowSameKey(cmpConfiguration.getKurAllowSameKey(alias));
+        cmpDTOFromDB.setCertReqHandlerClass(cmpConfiguration.getCertReqHandlerClass(alias));
+        cmpDTOFromDB.setUseExtendedValidation(cmpConfiguration.getUseExtendedValidation(alias));
+        return cmpDTOFromDB;
+    }
+
+    /**
+     * Updates the current cmp alias data, using info given in the UI
+     * @param alias that its data need to be updated
+     * @param cmpDto the data class containing up to date information from UI
+     */
+    protected void updateCmpConfiguration(final String alias, final CmpDto cmpDto) {
+        CmpConfiguration cmpConfiguration = getEjbcaWebBean().getCmpConfigForEdit(alias);
+        cmpConfiguration.setCMPDefaultCA(alias, cmpDto.getCMPDefaultCA());
+        cmpConfiguration.setResponseProtection(alias, cmpDto.getResponseProtection());
+        cmpConfiguration.setRAMode(alias, cmpDto.isRaMode());
+        cmpConfiguration.setAuthenticationModule(alias, cmpDto.getAuthenticationModule());
+        cmpConfiguration.setAuthenticationParameters(alias, cmpDto.getAuthenticationParameters());
+        cmpConfiguration.setExtractUsernameComponent(alias, cmpDto.getExtractUsernameComponent());
+        cmpConfiguration.setVendorMode(alias, cmpDto.isVendorMode());
+        cmpConfiguration.setVendorCaIds(alias, cmpDto.getVendorCaIds());
+        cmpConfiguration.setResponseCaPubsCA(alias, cmpDto.getResponseCaPubsCA());
+        cmpConfiguration.setResponseExtraCertsCA(alias, cmpDto.getResponseExtraCertsCA());
+        cmpConfiguration.setResponseCaPubsIssuingCA(alias, cmpDto.isResponseCaPubsIssuingCA());
+        cmpConfiguration.setAllowRAVerifyPOPO(alias, cmpDto.isAllowRAVerifyPOPO());
+        cmpConfiguration.setRANameGenScheme(alias, cmpDto.getRaNameGenScheme());
+        cmpConfiguration.setRANameGenParams(alias, cmpDto.getRaNameGenParams());
+        cmpConfiguration.setRANameGenPrefix(alias, cmpDto.getRaNameGenPrefix());
+        cmpConfiguration.setRANameGenPostfix(alias, cmpDto.getRaNameGenPostfix());
+        cmpConfiguration.setRAPwdGenParams(alias, cmpDto.getRaPwdGenParams());
+        cmpConfiguration.setAllowRACustomSerno(alias, cmpDto.isAllowRACustomSerno());
+        cmpConfiguration.setRAEEProfile(alias, cmpDto.getRaEEProfile());
+        cmpConfiguration.setRACertProfile(alias, cmpDto.getRaCertProfile());
+        cmpConfiguration.setRACAName(alias, cmpDto.getRaCAName());
+        cmpConfiguration.setRACertPath(alias, cmpDto.getRaCertPath());
+        cmpConfiguration.setOmitVerificationsInEEC(alias, cmpDto.isOmitVerificationsInEEC());
+        cmpConfiguration.setKurAllowAutomaticUpdate(alias, cmpDto.isKurAllowAutomaticUpdate());
+        cmpConfiguration.setAllowServerGeneratedKeys(alias, cmpDto.isAllowServerGeneratedKeys());
+        cmpConfiguration.setKurAllowSameKey(alias, cmpDto.isKurAllowSameKey());
+        cmpConfiguration.setCertReqHandlerClass(alias, cmpDto.getCertReqHandlerClass());
+        cmpConfiguration.setUseExtendedValidation(alias, cmpDto.isUseExtendedValidation());
+    }
+
+    public boolean renameOrAddAlias() throws AuthorizationDeniedException {
+
+        String oldAlias = getSelectedCmpAlias();
+        String newAlias = getCmpDto().getAlias();
+
+        if (StringUtils.isNotEmpty(oldAlias) && Objects.equals(oldAlias, newAlias)) {
+            return true;
+        }
+
+        if (StringUtils.isEmpty(newAlias)) {
+            addErrorMessage("ONLYCHARACTERS");
+            return false;
+        }
+
+        if (!StringTools.checkFieldForLegalChars(newAlias)) {
+            addErrorMessage("ONLYCHARACTERS");
+            return false;
+        }
+
+        if (cmpConfigMBean.getCmpConfig().aliasExists(newAlias)) {
+            addErrorMessage("ESTCOULDNOTRENAMEORCLONE");
+            return false;
+        }
+
+        if (StringUtils.isEmpty(oldAlias)) {
+            getEjbcaWebBean().addCmpAlias(newAlias);
+        } else {
+            getEjbcaWebBean().renameCmpAlias(oldAlias, newAlias);
+        }
+
+        getCmpDto().setAlias(newAlias);
+        getEjbcaWebBean().clearCmpConfigClone();
+        getEjbcaWebBean().reloadCmpConfiguration();
+        return true;
+    }
+
+    /**
+     * Saves the updated cmp configuration from UI, into the database by calling updateCmpConfigFromClone from EjbcaWebBean class.
+     * @return string pointing to the result page (cmp aliases page)
+     * @throws AuthorizationDeniedException
+     */
+    public String save() throws AuthorizationDeniedException {
+
+        if (!renameOrAddAlias()) {
+            return null;
+        }
+        getEjbcaWebBean().clearCmpConfigClone();
+
+        if (UsernameGenerateMode.RANDOM.name().equals(getCmpDto().getRaNameGenScheme())
+                || UsernameGenerateMode.USERNAME.name().equals(getCmpDto().getRaNameGenScheme())) {
+            getCmpDto().setRaNameGenParams("");
+        }
+
+        setAuthParameters();
+
+        final String currentCmpAlias = this.cmpDto.getAlias();
+
+        updateCmpConfiguration(currentCmpAlias, this.cmpDto);
+        getEjbcaWebBean().updateCmpConfigFromClone(currentCmpAlias);
+        return "done";
+    }
+
+    public String cancel() {
+        return "done";
+    }
+
+    public void actionAddRaNameSchemeDnPart() {
+        String currentNameGenParam = getCmpDto().getRaNameGenParams();
+        String[] params = currentNameGenParam == null ? new String[0] : currentNameGenParam.split(";");
+        // Verify that current param is instance of DN fields
+        if ((params.length > 0) && (dnfields.contains(params[0]))) {
+            if (!ArrayUtils.contains(params, getSelectedRaNameSchemeDnPart())) {
+                currentNameGenParam += ";" + getSelectedRaNameSchemeDnPart();
+            }
+        } else {
+            currentNameGenParam = getSelectedRaNameSchemeDnPart();
+        }
+        getCmpDto().setRaNameGenParams(currentNameGenParam);
+    }
+
+    public void actionRemoveRaNameSchemeDnPart() {
+        String currentNameGenParam = getCmpDto().getRaNameGenParams();
+        if (Strings.CS.contains(currentNameGenParam, getSelectedRaNameSchemeDnPart())) {
+            String[] params = currentNameGenParam.split(";");
+            if (params.length == 1) {
+                currentNameGenParam = "";
+            } else {
+                if (Strings.CS.equals(params[0], getSelectedRaNameSchemeDnPart())) {
+                    currentNameGenParam = Strings.CS.remove(currentNameGenParam, getSelectedRaNameSchemeDnPart() + ";");
+                } else {
+                    currentNameGenParam = Strings.CS.remove(currentNameGenParam, ";" + getSelectedRaNameSchemeDnPart());
+                }
+            }
+            getCmpDto().setRaNameGenParams(currentNameGenParam);
+        }
+    }
+
+    /**
+     * CMP Authentication Modules
+     **/
+
+    // The authentication module is different from all other fields in this page.
+    // Due to legacy design, all of the has to be set at once, rather than
+    // using getters & setters, in order to not overwrite value for other fields.
+    private void setAuthParameters() {
+        ArrayList<String> authModules = new ArrayList<>();
+        ArrayList<String> authParams = new ArrayList<>();
+
+        if (hmacSelected && hmacSharedSecret) {
+            authModules.add(CmpConfiguration.AUTHMODULE_HMAC);
+            authParams.add("-");
+        } else if (hmacSelected && !hmacSharedSecret) {
+            authModules.add(CmpConfiguration.AUTHMODULE_HMAC);
+            // If the client secret was not changed from the placeholder value in the UI, set the old value, i.e. no change
+            String currentHmacAuthParam = getAuthenticationParameter(CmpConfiguration.AUTHMODULE_HMAC);
+            if (!hmacParam.equals(EditCmpConfigMBean.HIDDEN_PWD)) {
+                authParams.add(hmacParam);
+            } else {
+                authParams.add(currentHmacAuthParam);
+            }
+        }
+
+        if (!getCmpDto().isRaMode() && eeCertSelected) {
+            authModules.add(CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE);
+            authParams.add("-");
+        } else if (getCmpDto().isRaMode() && eeCertSelected && !cmpDto.getResponseProtection().equals(PBE_MODE)) {
+            authModules.add(CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE);
+            authParams.add(selectedIssuerCa);
+        }
+
+        if (regTokenPwdSelected && !getCmpDto().isRaMode()) {
+            authModules.add(CmpConfiguration.AUTHMODULE_REG_TOKEN_PWD);
+            authParams.add("-");
+        }
+
+        if (!getCmpDto().isRaMode() && dnPartPwdSelected) {
+            authModules.add(CmpConfiguration.AUTHMODULE_DN_PART_PWD);
+            authParams.add(selectedDnField);
+        }
+
+        if (!authModules.isEmpty()) {
+            getCmpDto().setAuthenticationModule(StringUtils.join(authModules, ";"));
+            getCmpDto().setAuthenticationParameters(StringUtils.join(authParams, ";"));
+        }
+    }
+
+    public List<SelectItem> getCaNameSelectItems() {
+        return caNameToIdMap.keySet().stream()
+                .map(SelectItem::new)
+                .collect(Collectors.toList());
+    }
+
+    public List<SelectItem> getCertConfirmCaSelectItems() {
+        return Stream.concat(
+                        Stream.of(new SelectItem(getEjbcaWebBean().getText("CMPDEFAULTCA_DISABLED"))),
+                        getCaNameSelectItems().stream())
+                .collect(Collectors.toList());
+    }
+
+    public List<SelectItem> getDnFieldSelectItems() {
+        return dnfields.stream()
+                .map(SelectItem::new)
+                .collect(Collectors.toList());
+    }
+
+    public List<SelectItem> getExtUsernameComponentSelectItems() {
+        return Stream.concat(
+                        Stream.of(new SelectItem("DN")),
+                        getDnFieldSelectItems().stream())
+                .collect(Collectors.toList());
+    }
+
+    public List<SelectItem> getVendorCaSelectItems() {
+        return caIdToNameMap.values().stream()
+                .map(SelectItem::new)
+                .collect(Collectors.toList());
+    }
+
+    public List<SelectItem> getRaEeProfileSelectItems() {
+        return getEjbcaWebBean().getAuthorizedEEProfileNamesAndIds(AccessRulesConstants.CREATE_END_ENTITY).entrySet().stream()
+                .map(entry -> new SelectItem(entry.getValue(), entry.getKey()))
+                .collect(Collectors.toList());
+    }
+
+    public List<SelectItem> getRaCertProfileSelectItems() {
+        return Stream.concat(
+                Stream.of(new SelectItem(CmpConfiguration.PROFILE_DEFAULT)),
+                getEjbcaWebBean().getAvailableCertProfilesOfEEProfile(getCmpDto().getRaEEProfile()).stream()
+                        .map(SelectItem::new)
+        ).collect(Collectors.toList());
+    }
+
+    public List<SelectItem> getRaCaSelectItems() throws CADoesntExistsException, AuthorizationDeniedException {
+        return Stream.concat(
+                Stream.of(new SelectItem(CmpConfiguration.PROFILE_DEFAULT)),
+                getEjbcaWebBean().getAvailableCAsOfEEProfile(getCmpDto().getRaEEProfile()).stream()
+                        .map(SelectItem::new)
+        ).collect(Collectors.toList());
+    }
+
+    public List<SelectItem> getCmpResponseProtectionSelectItems() {
+        return CmpConfiguration.getCmpResponseProtectionList(getCmpDto().isRaMode()).stream()
+                .map(SelectItem::new)
+                .collect(Collectors.toList());
+    }
+
+    public List<SelectItem> getAdditionalCaCertSelectItems() {
+        return caNameToIdMap.entrySet().stream()
+                .map(entry -> new SelectItem(entry.getValue(), entry.getKey()))
+                .collect(Collectors.toList());
+    }
+
+    public CmpConfigMBean getCmpConfigMBean() {
+        return cmpConfigMBean;
+    }
+
+    public void setCmpConfigMBean(CmpConfigMBean cmpConfigBean) {
+        this.cmpConfigMBean = cmpConfigBean;
+    }
+
+    public String getSelectedCmpAlias() {
+        return cmpConfigMBean.getSelectedCmpAlias();
+    }
+
+    public boolean isViewOnly() {
+        return cmpConfigMBean.isViewOnly();
+    }
+
     public void setHmacSelected(final boolean hmacSelected) {
-       this.hmacSelected = hmacSelected;
+        this.hmacSelected = hmacSelected;
     }
-    
+
     public boolean isHmacSelected() {
         return hmacSelected;
     }
-    
+
     public void setHmacSecret(final String hmacSecret) {
         this.hmacParam = hmacSecret;
     }
-    
+
     public String getHmacSecret() {
         return hmacParam;
     }
@@ -331,18 +505,18 @@ public class EditCmpConfigMBean extends BaseManagedBean implements Serializable 
     public void setHmacSecretMode(final String mode) {
         hmacSharedSecret = mode.equals("shared");
     }
-    
+
     public String getHmacSecretMode() {
         if (hmacSharedSecret) {
             return "shared";
         }
         return "specified";
     }
-    
+
     public boolean isHmacSecretShared() {
         return hmacSharedSecret;
     }
-    
+
     public boolean isEeCertSelected() {
         return eeCertSelected;
     }
@@ -352,7 +526,9 @@ public class EditCmpConfigMBean extends BaseManagedBean implements Serializable 
     }
 
     public String getSelectedIssuerCa() {
-        return StringUtils.isEmpty(selectedIssuerCa) ? String.valueOf(getCaNameSelectItems().get(0).getValue()) : selectedIssuerCa;
+        return StringUtils.isEmpty(selectedIssuerCa)
+                ? String.valueOf(getCaNameSelectItems().get(0).getValue())
+                : selectedIssuerCa;
     }
 
     public void setSelectedIssuerCa(final String selectedIssuerCa) {
@@ -362,155 +538,161 @@ public class EditCmpConfigMBean extends BaseManagedBean implements Serializable 
     public void setRegTokenPwdSelected(final boolean regTokenPwdSelected) {
         this.regTokenPwdSelected = regTokenPwdSelected;
     }
-    
+
     public boolean isRegTokenPwdSelected() {
         return regTokenPwdSelected;
     }
-    
+
     public void setDnPartPwdSelected(final boolean dnPartPwdSelected) {
         this.dnPartPwdSelected = dnPartPwdSelected;
     }
-    
+
     public boolean isDnPartPwdSelected() {
         return dnPartPwdSelected;
     }
-    
+
     public String getSelectedDnField() {
-        return StringUtils.isEmpty(selectedDnField) ? String.valueOf(getDnFieldSelectItems().get(0).getValue()) : selectedDnField;
+        return StringUtils.isEmpty(selectedDnField)
+                ? String.valueOf(getDnFieldSelectItems().get(0).getValue())
+                : selectedDnField;
     }
 
     public void setSelectedDnField(final String selectedDnField) {
         this.selectedDnField = selectedDnField;
     }
-    
+
     /**
      * @param mode 'client' or 'ra'
      */
     public void setOperationalMode(final String mode) {
-        if (mode.equals("ra")) {
-            cmpConfiguration.setRAMode(getSelectedCmpAlias(), true);
+        if (CmpConfiguration.RA_MODE.equals(mode)) {
+            getCmpDto().setRaMode(true);
         } else {
-            cmpConfiguration.setRAMode(getSelectedCmpAlias(), false);
+            getCmpDto().setRaMode(false);
             setResponseProtection("signature");
         }
     }
-    
-    // Not convenient way of toggling boolean, though required due to limitations with <h:selectOneRadio>
+
     public String getOperationalMode() {
-        if (cmpConfiguration.getRAMode(getSelectedCmpAlias())) {
-            return "ra";
-        }
-        return "client";
+        return CmpConfiguration.getOperationalMode(getCmpDto().isRaMode());
     }
-    
-    
+
     public boolean isCaSharedSecret() {
         return getHmacSecretMode().equals("shared");
     }
 
-    
-    /**           Client mode                                            **/
-    
-    public void setSelectedUsernameComponent(final String component) {
-        cmpConfiguration.setExtractUsernameComponent(getSelectedCmpAlias(), component);
-    }
-    
     public String getSelectedUsernameComponent() {
-        String current = cmpConfiguration.getExtractUsernameComponent(getSelectedCmpAlias());
-        return StringUtils.isEmpty(current) ? String.valueOf(getExtUsernameComponentSelectItems().get(0).getValue()) : current;
-    }
-    
-    public void setRaNameGenPrefix(final String prefix) {
-        cmpConfiguration.setRANameGenPrefix(getSelectedCmpAlias(), prefix);
-    }
-    
-    public String getRaNameGenPrefix() {
-        return cmpConfiguration.getRANameGenPrefix(getSelectedCmpAlias());
+        String current = getCmpDto().getExtractUsernameComponent();
+        return StringUtils.isEmpty(current)
+                ? String.valueOf(getExtUsernameComponentSelectItems().get(0).getValue())
+                : current;
     }
 
-    public void setRaNameGenPostfix(final String prefix) {
-        cmpConfiguration.setRANameGenPostfix(getSelectedCmpAlias(), prefix);
+    public void setSelectedUsernameComponent(final String selectedUsernameComponent) {
+        getCmpDto().setExtractUsernameComponent(selectedUsernameComponent);
     }
-    
-    public String getRaNameGenPostfix() {
-        return cmpConfiguration.getRANameGenPostfix(getSelectedCmpAlias());
-    }
-    
-    public void setVendorMode(final boolean mode) {
-        cmpConfiguration.setVendorMode(getSelectedCmpAlias(), mode);
-    }
-    
-    public boolean getVendorMode() {
-        return cmpConfiguration.getVendorMode(getSelectedCmpAlias());
-    }
-  
+
     public String getVendorCa() {
-        return cmpConfiguration.getVendorCA(getSelectedCmpAlias());
+        final String vendorCas = getCmpDto().getVendorCaIds();
+        if (StringUtils.isEmpty(vendorCas)) {
+            return "";
+        }
+        final String[] vendorCaIds = vendorCas.split(";");
+        final ArrayList<String> vendorCaNames = new ArrayList<>();
+        for (String caId : vendorCaIds) {
+            String caName = caIdToNameMap.get(Integer.parseInt(caId));
+            vendorCaNames.add(caName);
+        }
+        return StringUtils.join(vendorCaNames, ";");
     }
-    
+
     public void setSelectedVendorCa(final String selectedVendorCa) {
         this.selectedVendorCa = selectedVendorCa;
     }
 
     public String getSelectedVendorCa() {
-        return selectedVendorCa == null ? String.valueOf(getVendorCaSelectItems().get(0).getValue()) : selectedVendorCa;
+        if (selectedVendorCa != null) {
+            return selectedVendorCa;
+        } else if (!getVendorCaSelectItems().isEmpty()) {
+            return String.valueOf(getVendorCaSelectItems().get(0).getValue());
+        } else {
+            return null;
+        }
     }
 
     public void actionAddVendorCa() {
-        final String currentVendorCas = cmpConfiguration.getVendorCA(getSelectedCmpAlias());
+        final String currentVendorCas = getCmpDto().getVendorCaIds();
         List<String> currentVendorCaList = new ArrayList<>();
         if (StringUtils.isNotBlank(currentVendorCas)) {
-            currentVendorCaList = new ArrayList<>(Arrays.asList( currentVendorCas.split(";"))); 
+            currentVendorCaList = new ArrayList<>(Arrays.asList(currentVendorCas.split(";")));
         }
-        if (!currentVendorCaList.contains(getSelectedVendorCa())) {
-            currentVendorCaList.add(getSelectedVendorCa());
+        final Integer selectedVendorCaId = caNameToIdMap.get(getSelectedVendorCa());
+        if (!currentVendorCaList.contains(selectedVendorCaId.toString())) {
+            currentVendorCaList.add(selectedVendorCaId.toString());
         }
-        cmpConfiguration.setVendorCA(getSelectedCmpAlias(), StringUtils.join(currentVendorCaList, ";"));
+        getCmpDto().setVendorCaIds(StringUtils.join(currentVendorCaList, ";"));
     }
-    
+
     public void actionRemoveVendorCa() {
-        final String currentVendorCas = cmpConfiguration.getVendorCA(getSelectedCmpAlias());
+        final String currentVendorCas = getCmpDto().getVendorCaIds();
         if (StringUtils.isNotBlank(currentVendorCas)) {
-            final List<String> currentVendorCaList = new ArrayList<>(Arrays.asList( currentVendorCas.split(";")));
-            if (currentVendorCaList.remove(getSelectedVendorCa())) {
-                cmpConfiguration.setVendorCA(getSelectedCmpAlias(), StringUtils.join(currentVendorCaList, ";"));
+            final List<String> currentVendorCaList = new ArrayList<>(Arrays.asList(currentVendorCas.split(";")));
+            final Integer selectedVendorCaId = caNameToIdMap.get(getSelectedVendorCa());
+            if (currentVendorCaList.remove(selectedVendorCaId.toString())) {
+                getCmpDto().setVendorCaIds(StringUtils.join(currentVendorCaList, ";"));
             }
         }
     }
-    
-    /**           RA mode                                               **/
-    
-    public void setAllowRaVerifyPopo(final boolean allow) {
-        cmpConfiguration.setAllowRAVerifyPOPO(getSelectedCmpAlias(), allow);
-    }
-    
-    public boolean getAllowRaVerifyPopo() {
-        return cmpConfiguration.getAllowRAVerifyPOPO(getSelectedCmpAlias());
+
+    public void actionAddCmpResponseAdditionalCaCert() {
+        final String responseCaPubsCaList = getCmpDto().getResponseCaPubsCA();
+        List<String> newResponseCaPubsCaList = new ArrayList<>();
+        if (StringUtils.isNotBlank(responseCaPubsCaList)) {
+            newResponseCaPubsCaList = new ArrayList<>(Arrays.asList(responseCaPubsCaList.split(";")));
+        }
+        if (!newResponseCaPubsCaList.contains(getSelectedCmpResponseAdditionalCaCert())) {
+            newResponseCaPubsCaList.add(getSelectedCmpResponseAdditionalCaCert());
+        }
+        getCmpDto().setResponseCaPubsCA(StringUtils.join(newResponseCaPubsCaList, ";"));
     }
 
-    public void setRaNameGenScheme(final String scheme) {
-        cmpConfiguration.setRANameGenScheme(getSelectedCmpAlias(), scheme);
+    public void actionRemoveCmpResponseAdditionalCaCert() {
+        final String responseCaPubsCaList = getCmpDto().getResponseCaPubsCA();
+        if (StringUtils.isNotBlank(responseCaPubsCaList)) {
+            final List<String> list = new ArrayList<>(Arrays.asList(responseCaPubsCaList.split(";")));
+            if (list.remove(getSelectedCmpResponseAdditionalCaCert())) {
+                getCmpDto().setResponseCaPubsCA(StringUtils.join(list, ";"));
+            }
+        }
     }
-    
-    public String getRaNameGenScheme() {
-        return cmpConfiguration.getRANameGenScheme(getSelectedCmpAlias());
+
+    public void actionAddPkiResponseAdditionalCaCert() {
+        final String cas = getCmpDto().getResponseExtraCertsCA();
+        List<String> list = new ArrayList<>();
+        if (StringUtils.isNotBlank(cas)) {
+            list = new ArrayList<>(Arrays.asList(cas.split(";")));
+        }
+        if (!list.contains(getSelectedPkiResponseAdditionalCaCert())) {
+            list.add(getSelectedPkiResponseAdditionalCaCert());
+        }
+        getCmpDto().setResponseExtraCertsCA(StringUtils.join(list, ";"));
     }
-    
+
+    public void actionRemovePkiResponseAdditionalCaCert() {
+        final String cas = getCmpDto().getResponseExtraCertsCA();
+        if (StringUtils.isNotBlank(cas)) {
+            final List<String> list = new ArrayList<>(Arrays.asList(cas.split(";")));
+            if (list.remove(getSelectedPkiResponseAdditionalCaCert())) {
+                getCmpDto().setResponseExtraCertsCA(StringUtils.join(list, ";"));
+            }
+        }
+    }
+
+
     public List<SelectItem> getAvailableRaNameGenSchemes() {
-        List<SelectItem> selectItems = new ArrayList<>();
-        selectItems.add(new SelectItem(UsernameGeneratorParams.DN));
-        selectItems.add(new SelectItem(UsernameGeneratorParams.RANDOM));
-        selectItems.add(new SelectItem(UsernameGeneratorParams.FIXED));
-        selectItems.add(new SelectItem(UsernameGeneratorParams.USERNAME));
-        return selectItems;
-    }
-    
-    public void setRaNameGenParams(final String params) {
-        cmpConfiguration.setRANameGenParams(getSelectedCmpAlias(), params);
-    }
-    
-    public String getRaNameGenParams() {
-        return cmpConfiguration.getRANameGenParams(getSelectedCmpAlias());
+        return Arrays.stream(UsernameGenerateMode.values())
+                .map(UsernameGenerateMode::name)
+                .map(SelectItem::new).collect(Collectors.toList());
     }
 
     public String getSelectedRaNameSchemeDnPart() {
@@ -520,200 +702,71 @@ public class EditCmpConfigMBean extends BaseManagedBean implements Serializable 
     public void setSelectedRaNameSchemeDnPart(final String selectedRaNameSchemeDnPart) {
         this.selectedRaNameSchemeDnPart = selectedRaNameSchemeDnPart;
     }
-    
-    public void setRaPwdGenParams(final String password) {
-        cmpConfiguration.setRAPwdGenParams(getSelectedCmpAlias(), password);
-    }
-    
-    public String getRaPwdGenParams() {
-        return cmpConfiguration.getRAPwdGenParams(getSelectedCmpAlias());
-    }
-    
-    public void setAllowRaCustomSerno(final boolean allow) {
-        cmpConfiguration.setAllowRACustomSerno(getSelectedCmpAlias(), allow);
-    }
-    
-    public boolean getAllowRaCustomSerno() {
-        return cmpConfiguration.getAllowRACustomSerno(getSelectedCmpAlias());
-    }
-    
-    public void setRaEeProfile(final String profile) {
-        cmpConfiguration.setRAEEProfile(getSelectedCmpAlias(), profile);
-    }
-    
-    public String getRaEeProfile() {
-        return cmpConfiguration.getRAEEProfile(getSelectedCmpAlias());
-    }
-    
-    public void setRaCertProfile(final String profile) {
-        cmpConfiguration.setRACertProfile(getSelectedCmpAlias(), profile);
-    }
-    
-    public String getRaCertProfile() {
-        return cmpConfiguration.getRACertProfile(getSelectedCmpAlias());
-    }
-    
-    public void setRaCaName(final String caName) {
-        cmpConfiguration.setRACAName(getSelectedCmpAlias(), caName);
-    }
-    
-    public String getRaCaName() {
-        return cmpConfiguration.getRACAName(getSelectedCmpAlias());
-    }
-    
-    /**           Response Configuration                           **/
-    
-    /**
-     * @param mode 'pbe' or 'signature'
-     */
+
     public void setResponseProtection(final String mode) {
-        if (mode.equals("pbe")) {
+        if (PBE_MODE.equals(mode)) {
             hmacSelected = true;
             eeCertSelected = false;
             selectedIssuerCa = "";
         }
-        cmpConfiguration.setResponseProtection(getSelectedCmpAlias(), mode);
+        getCmpDto().setResponseProtection(mode);
     }
-    
+
     public String getResponseProtection() {
-        return cmpConfiguration.getResponseProtection(getSelectedCmpAlias());
+        return getCmpDto().getResponseProtection();
     }
 
     public void setSelectedCmpResponseAdditionalCaCert(final String selectedCmpResponseAdditionalCaCert) {
         this.selectedCmpResponseAdditionalCaCert = selectedCmpResponseAdditionalCaCert;
     }
-    
+
     public String getSelectedCmpResponseAdditionalCaCert() {
-        return selectedCmpResponseAdditionalCaCert == null ? 
-                String.valueOf(getAdditionalCaCertSelectItems().get(0).getValue()) : selectedCmpResponseAdditionalCaCert;
-    }
-    
-    public String getSelectedCmpResponseAdditionalCaCertList() throws NumberFormatException, AuthorizationDeniedException {
-        final String responseCaPubsCaList = cmpConfiguration.getResponseCaPubsCA(getSelectedCmpAlias());
-        return getEjbcaWebBean().getCaNamesString(responseCaPubsCaList);
-    }
-    
-    public void actionAddCmpResponseAdditionalCaCert() {
-        final String responseCaPubsCaList = cmpConfiguration.getResponseCaPubsCA(getSelectedCmpAlias());
-        List<String> newResponseCaPubsCaList = new ArrayList<>();
-        if (StringUtils.isNotBlank(responseCaPubsCaList)) {
-            newResponseCaPubsCaList = new ArrayList<>(Arrays.asList(responseCaPubsCaList.split(";")));
-        }
-        if (!newResponseCaPubsCaList.contains(getSelectedCmpResponseAdditionalCaCert())) {
-            newResponseCaPubsCaList.add(getSelectedCmpResponseAdditionalCaCert());
-        }
-        cmpConfiguration.setResponseCaPubsCA(getSelectedCmpAlias(), StringUtils.join(newResponseCaPubsCaList, ";"));
-    }
-    
-    public void actionRemoveCmpResponseAdditionalCaCert() {
-        final String responseCaPubsCaList = cmpConfiguration.getResponseCaPubsCA(getSelectedCmpAlias());
-        if (StringUtils.isNotBlank(responseCaPubsCaList)) {
-            final List<String> list = new ArrayList<>(Arrays.asList(responseCaPubsCaList.split(";")));
-            if (list.remove(getSelectedCmpResponseAdditionalCaCert())) {
-                cmpConfiguration.setResponseCaPubsCA(getSelectedCmpAlias(), StringUtils.join(list, ";"));
-            }
-        }
+        return selectedCmpResponseAdditionalCaCert == null
+                ?
+                String.valueOf(getAdditionalCaCertSelectItems().get(0).getValue())
+                : selectedCmpResponseAdditionalCaCert;
     }
 
-    public boolean getCmpIssuerCaChainAtIndex0() {
-        return cmpConfiguration.getResponseCaPubsIssuingCA(getSelectedCmpAlias());
+    public String getSelectedCmpResponseAdditionalCaCertList() throws NumberFormatException, AuthorizationDeniedException {
+        final String responseCaPubsCaList = getCmpDto().getResponseCaPubsCA();
+        return getEjbcaWebBean().getCaNamesString(responseCaPubsCaList);
     }
-    
-    public void setCmpIssuerCaChainAtIndex0(final boolean cmpIssuerCaChainAtIndex0) {
-        cmpConfiguration.setResponseCaPubsIssuingCA(getSelectedCmpAlias(), cmpIssuerCaChainAtIndex0);
-    }
-    
+
     public void setSelectedPkiResponseAdditionalCaCert(final String selectedPkiResponseAdditionalCaCert) {
         this.selectedPkiResponseAdditionalCaCert = selectedPkiResponseAdditionalCaCert;
     }
-    
+
     public String getSelectedPkiResponseAdditionalCaCert() {
-        return selectedPkiResponseAdditionalCaCert == null ? 
-                String.valueOf(getAdditionalCaCertSelectItems().get(0).getValue()) : selectedPkiResponseAdditionalCaCert;
+        return selectedPkiResponseAdditionalCaCert == null
+                ?
+                String.valueOf(getAdditionalCaCertSelectItems().get(0).getValue())
+                : selectedPkiResponseAdditionalCaCert;
     }
-    
-    public String getSelectedPkiResponseAdditionalCaCertList() throws NumberFormatException, AuthorizationDeniedException {
-        final String responseCaExtraCertsCaList = cmpConfiguration.getResponseExtraCertsCA(getSelectedCmpAlias());
+
+    public String getSelectedPkiResponseAdditionalCaCertList() throws AuthorizationDeniedException {
+        final String responseCaExtraCertsCaList = getCmpDto().getResponseExtraCertsCA();
         return getEjbcaWebBean().getCaNamesString(responseCaExtraCertsCaList);
     }
-    
-    public void actionAddPkiResponseAdditionalCaCert() {
-        final String cas = cmpConfiguration.getResponseExtraCertsCA(getSelectedCmpAlias());
-        List<String> list = new ArrayList<>();
-        if (StringUtils.isNotBlank(cas)) {
-            list = new ArrayList<>(Arrays.asList(cas.split(";")));
-        }
-        if (!list.contains(getSelectedPkiResponseAdditionalCaCert())) {
-            list.add(getSelectedPkiResponseAdditionalCaCert());
-        }
-        cmpConfiguration.setResponseExtraCertsCA(getSelectedCmpAlias(), StringUtils.join(list, ";"));
-    }
-    
-    public void actionRemovePkiResponseAdditionalCaCert() {
-        final String cas = cmpConfiguration.getResponseExtraCertsCA(getSelectedCmpAlias());
-        if (StringUtils.isNotBlank(cas)) {
-            final List<String> list = new ArrayList<>(Arrays.asList(cas.split(";")));
-            if (list.remove(getSelectedPkiResponseAdditionalCaCert())) {
-                    cmpConfiguration.setResponseExtraCertsCA(getSelectedCmpAlias(), StringUtils.join(list, ";"));
-            }
-        }
-    }
-    
+
     public String getResponseConfigDefaultCa() {
-        String current = cmpConfiguration.getCMPDefaultCA(getSelectedCmpAlias());
-        for (String caName : getEjbcaWebBean().getCANames().keySet()) {
+        String current = getCmpDto().getCMPDefaultCA();
+        for (String caName : caNameToIdMap.keySet()) {
             if (caSession.getCaSubjectDn(caName).equals(current)) {
                 return caName;
             }
         }
         return getEjbcaWebBean().getText("CMPDEFAULTCA_DISABLED");
     }
-    
+
     public void setResponseConfigDefaultCa(final String ca) {
         if (ca.equals(getEjbcaWebBean().getText("CMPDEFAULTCA_DISABLED")) || StringUtils.isEmpty(ca)) {
-            cmpConfiguration.setCMPDefaultCA(getSelectedCmpAlias(), "");
+            getCmpDto().setCMPDefaultCA("");
         } else {
-            cmpConfiguration.setCMPDefaultCA(getSelectedCmpAlias(), caSession.getCaSubjectDn(ca));
+            getCmpDto().setCMPDefaultCA(caSession.getCaSubjectDn(ca));
         }
     }
-    
-    public boolean isAllowAutoKeyUpdate() {
-        return cmpConfiguration.getKurAllowAutomaticUpdate(getSelectedCmpAlias());
-    }
-    
-    public void setAllowAutoKeyUpdate(final boolean allow) {
-        cmpConfiguration.setKurAllowAutomaticUpdate(getSelectedCmpAlias(), allow);
-    }
-    
-    public boolean isAllowCertRenewalSameKeys() {
-        return cmpConfiguration.getKurAllowSameKey(getSelectedCmpAlias());
-    }
-    
-    public void setAllowCertRenewalSameKeys(final boolean allow) {
-        cmpConfiguration.setKurAllowSameKey(getSelectedCmpAlias(), allow);
-    }
-    
-    public boolean isAllowServerGenKeys() {
-        return cmpConfiguration.getAllowServerGeneratedKeys(getSelectedCmpAlias());
-    }
-    
-    public void setAllowServerGenKeys(final boolean allow) {
-        cmpConfiguration.setAllowServerGeneratedKeys(getSelectedCmpAlias(), allow);
-    }
-    
-    public String getTrustedCertsPath() {
-        return cmpConfiguration.getRACertPath(getSelectedCmpAlias());
-    }
-    
-    public void setTrustedCertsPath(final String path) {
-        cmpConfiguration.setRACertPath(getSelectedCmpAlias(), path);
-    }
-    
-    public boolean isOmitVerificationsInEec() {
-        return cmpConfiguration.getOmitVerificationsInEEC(getSelectedCmpAlias());
-    }
-    
-    public void setOmitVerificationsInEec(final boolean omit) {
-        cmpConfiguration.setOmitVerificationsInECC(getSelectedCmpAlias(), omit);
+
+    public boolean isShowExtendedConfiguration() {
+        return getEjbcaWebBean().isRunningEnterprise();
     }
 }

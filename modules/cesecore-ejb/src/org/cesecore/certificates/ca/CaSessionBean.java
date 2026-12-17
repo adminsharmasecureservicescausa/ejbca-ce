@@ -12,10 +12,29 @@
  *************************************************************************/
 package org.cesecore.certificates.ca;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
+import static java.util.Objects.nonNull;
+
+import java.io.Serializable;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateNotYetValidException;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
-import org.bouncycastle.util.encoders.Base64;
 import org.bouncycastle.util.encoders.Hex;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.enums.EventTypes;
@@ -34,66 +53,40 @@ import org.cesecore.certificates.ca.internal.CaIDCacheBean;
 import org.cesecore.certificates.certificate.BaseCertificateData;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.certificates.certificate.CertificateWrapper;
 import org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration;
 import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.internal.InternalResources;
 import org.cesecore.internal.UpgradeableDataHashMap;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.keybind.InternalKeyBindingInfo;
 import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
 import org.cesecore.keybind.InternalKeyBindingNonceConflictException;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenFactory;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenNameInUseException;
 import org.cesecore.keys.token.CryptoTokenSessionLocal;
-import org.cesecore.keys.token.PKCS11CryptoToken;
-import org.cesecore.keys.token.p11.exception.NoSuchSlotException;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
-import org.cesecore.util.EJBTools;
 import org.cesecore.util.QueryResultWrapper;
 import org.cesecore.util.ui.DynamicUiProperty;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.Resource;
-import javax.ejb.EJB;
-import javax.ejb.SessionContext;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.Query;
-import javax.persistence.TypedQuery;
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.io.Serializable;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateExpiredException;
-import java.security.cert.CertificateNotYetValidException;
-import java.security.cert.X509Certificate;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Date;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Properties;
-import java.util.TreeMap;
-import java.util.TreeSet;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.certificate.CertificateWrapper;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import jakarta.ejb.EJB;
+import jakarta.ejb.SessionContext;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.Query;
+import jakarta.persistence.TypedQuery;
 
 /**
  * Implementation of CaSession, i.e takes care of all CA related CRUD operations.
- *
- * @version $Id$
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CaSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
 
@@ -201,10 +194,19 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
         }
     }
 
+    /** @return return the query results as a List of CA ids. */
+    @Override
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    public List<Integer> getAllCaIdsWithoutCache() {
+        final TypedQuery<Integer> query = entityManager.createQuery("SELECT a.caId FROM CAData a", Integer.class);
+        return query.getResultList();
+    }
+
     @Override
     public void addCA(final AuthenticationToken admin, final CACommon ca) throws CAExistsException, AuthorizationDeniedException {
         if (ca != null) {
             final int cryptoTokenId = ca.getCAToken().getCryptoTokenId();
+            log.info("cryptoTokenId: " + cryptoTokenId);
             if (!authorizationSession.isAuthorized(admin, StandardRules.CAADD.resource(), CryptoTokenRules.USE.resource() + "/" + cryptoTokenId)) {
                 String msg = intres.getLocalizedMessage("caadmin.notauthorizedtoaddca", admin.toString(), ca.getCAId());
                 throw new AuthorizationDeniedException(msg);
@@ -230,9 +232,15 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
             String msg = intres.getLocalizedMessage("caadmin.addedca", ca.getCAId(), cainfo.getName(), cainfo.getStatus());
             final Map<String, Object> details = new LinkedHashMap<>();
             details.put("msg", msg);
-            details.put("tokenproperties", ca.getCAToken().getProperties());
-            details.put("tokensequence", ca.getCAToken().getKeySequence());
+            if (ca.nonNullCaToken()) {
+                CAToken caToken = ca.getCAToken();
+                if (nonNull(caToken)) {
+                    details.put("tokenproperties", caToken.getProperties());
+                    details.put("tokensequence", caToken.getKeySequence());
+                }
+            }
             logSession.log(EventTypes.CA_CREATION, EventStatus.SUCCESS, ModuleTypes.CA, ServiceTypes.CORE, admin.toString(), String.valueOf(ca.getCAId()), null, null, details);
+            log.info("Created CA with subject DN: " + ca.getSubjectDN());
         } else {
             log.debug("Trying to add null CA, nothing done.");
         }
@@ -246,34 +254,39 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
         	}
     		try {
     			final CACommon ca = getCAInternal(cainfo.getCAId(), null, null, false);
-    			// Check if we can edit the CA (also checks authorization)
+                @SuppressWarnings("unchecked")
+                final Map<Object, Object> orgmap = (Map<Object, Object>)ca.saveData();
+
+                // Check if we can edit the CA (also checks authorization)
                 checkForPreProductionAndNonceConflict(cainfo, ca);
-    			int newCryptoTokenId = ca.getCAToken().getCryptoTokenId();
-    			if (cainfo.getCAToken() != null) {
-    			    newCryptoTokenId = cainfo.getCAToken().getCryptoTokenId();
-    			}
+                int newCryptoTokenId = ca.getCAToken().getCryptoTokenId();
+                if (cainfo.getCAToken() != null) {
+                    newCryptoTokenId = cainfo.getCAToken().getCryptoTokenId();
+                }
                 assertAuthorizationAndTarget(admin, cainfo.getName(), cainfo.getSubjectDN(), newCryptoTokenId, ca);
 
                 if (cainfo instanceof X509CAInfo && !((X509CAInfo)cainfo).isMsCaCompatible() && ca instanceof X509CA && ((X509CA)ca).isMsCaCompatible())
                     throw new CaMsCompatibilityIrreversibleException("MS Compatible CA setting is irreversible.");
 
-                @SuppressWarnings("unchecked")
-                final Map<Object, Object> orgmap = (Map<Object, Object>)ca.saveData();
-                AvailableCustomCertificateExtensionsConfiguration cceConfig = (AvailableCustomCertificateExtensionsConfiguration)
-                        globalConfigurationSession.getCachedConfiguration(AvailableCustomCertificateExtensionsConfiguration.CONFIGURATION_ID);
+                AvailableCustomCertificateExtensionsConfiguration cceConfig = null;
+                if (cainfo.getCAType() != CAInfo.CATYPE_PROXY) {
+                    cceConfig = (AvailableCustomCertificateExtensionsConfiguration)
+                    globalConfigurationSession.getCachedConfiguration(AvailableCustomCertificateExtensionsConfiguration.CONFIGURATION_ID);
+                }
                 ca.updateCA(cryptoTokenManagementSession.getCryptoToken(ca.getCAToken().getCryptoTokenId()), cainfo, cceConfig);
+                
                 // Audit log
                 @SuppressWarnings("unchecked")
                 final Map<Object, Object> newmap = (Map<Object, Object>)ca.saveData();
-    			// Get the diff of what changed
+                // Get the diff of what changed
                 final Map<Object, Object> diff = UpgradeableDataHashMap.diffMaps(orgmap, newmap);
                 final String msg = intres.getLocalizedMessage("caadmin.editedca", ca.getCAId(), ca.getName(), ca.getStatus());
-    			// Use a LinkedHashMap because we want the details logged (in the final log string) in the order we insert them, and not randomly
+                // Use a LinkedHashMap because we want the details logged (in the final log string) in the order we insert them, and not randomly
                 final Map<String, Object> details = new LinkedHashMap<>();
                 details.put("msg", msg);
-    			for (final Map.Entry<Object,Object> entry : diff.entrySet()) {
-    				details.put(entry.getKey().toString(), entry.getValue().toString());
-    			}
+                for (final Map.Entry<Object,Object> entry : diff.entrySet()) {
+                    details.put(entry.getKey().toString(), entry.getValue().toString());
+                }
                 details.put("tokenproperties", ca.getCAToken().getProperties());
                 details.put("tokensequence", ca.getCAToken().getKeySequence());
                 logSession.log(EventTypes.CA_EDITING, EventStatus.SUCCESS, ModuleTypes.CA, ServiceTypes.CORE,admin.toString(), String.valueOf(ca.getCAId()), null, null, details);
@@ -385,7 +398,7 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
 	private void assertAuthorizationAndTarget(AuthenticationToken admin, final String name, final String subjectDN, final int cryptoTokenId, final CACommon ca)
 			throws CADoesntExistsException, AuthorizationDeniedException {
 		assertAuthorizationAndTargetWithNewSubjectDn(admin, name, subjectDN, cryptoTokenId, ca);
-        if (!StringUtils.equals(subjectDN, ca.getSubjectDN()) && ca.getCAInfo().getStatus() != CAConstants.CA_UNINITIALIZED) {
+        if (!Strings.CS.equals(subjectDN, ca.getSubjectDN()) && ca.getCAInfo().getStatus() != CAConstants.CA_UNINITIALIZED) {
             throw new CADoesntExistsException("Not same CA subject DN.");
         }
 	}
@@ -409,7 +422,7 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
         // The CA needs the same name and subject DN in order to store it
         if (name == null || subjectDN == null) {
             throw new CADoesntExistsException("Null CA name or SubjectDN");
-        } else if (!StringUtils.equals(name, ca.getName())) {
+        } else if (!Strings.CS.equals(name, ca.getName())) {
             throw new CADoesntExistsException("Not same CA name.");
         }
     }
@@ -518,7 +531,7 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
     
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
-    public Collection<CertificateWrapper> getCaChain(AuthenticationToken authenticationToken, String caName)
+    public List<CertificateWrapper> getCaChain(AuthenticationToken authenticationToken, String caName)
             throws AuthorizationDeniedException, CADoesntExistsException {
         final CAInfo info = getCAInfo(authenticationToken, caName);
         if(info == null) {
@@ -532,6 +545,17 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
             log.debug("CA chain request by admin " + authenticationToken.getUniqueId() + " " + result);
         }
         return result;
+    }
+    
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    @Override
+    public List<Certificate> getCertificateChain(int caid) {
+        final CAInfo cainfo = getCAInfoInternal(caid);
+        if (cainfo != null) {
+            return cainfo.getCertificateChain();
+        } else {
+            return new ArrayList<>();
+        }
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
@@ -663,6 +687,17 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
     @Override
     public TreeMap<String,Integer> getAuthorizedCaNamesToIds(final AuthenticationToken admin) {
         final Collection<Integer> availableCaIds = getAllCaIds();
+        return getNamesFromIds(admin, availableCaIds);
+    }
+
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    @Override
+    public TreeMap<String,Integer> getAuthorizedCaNamesToIdsWithoutCache(final AuthenticationToken admin) {
+        final Collection<Integer> availableCaIds = getAllCaIdsWithoutCache();
+        return getNamesFromIds(admin, availableCaIds);
+    }
+
+    private TreeMap<String, Integer> getNamesFromIds(AuthenticationToken admin, Collection<Integer> availableCaIds) {
         final TreeMap<String,Integer> names = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         for (Integer caid : availableCaIds) {
             if (authorizedToCANoLogging(admin, caid)) {
@@ -673,6 +708,22 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
             }
         }
         return names;
+    }
+
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    @Override
+    public TreeMap<Integer,String> getAuthorizedCaIdsToNames(final AuthenticationToken admin) {
+        final Collection<Integer> availableCaIds = getAllCaIds();
+        final TreeMap<Integer,String> ids = new TreeMap<>();
+        for (Integer caid : availableCaIds) {
+            if (authorizedToCANoLogging(admin, caid)) {
+                final CAInfo caInfo = getCAInfoInternal(caid);
+                if (caInfo != null) {
+                    ids.put(caInfo.getCAId(), caInfo.getName());
+                }
+            }
+        }
+        return ids;
     }
 
 
@@ -829,7 +880,7 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
                 // If this CA didn't have any certificates, it surely wasn't the right one if we are looking for a specific key sequence
                 sequence = null;
             }
-            if (!StringUtils.equals(keySequence, sequence)) {
+            if (!Strings.CS.equals(keySequence, sequence)) {
                 // it was not the right CA, remove it from cache so we will find the right one instead
                 if (log.isDebugEnabled()) {
                     log.debug("We had a cached CA already for " + caid + "/" + name + " but it was not the right with the right keySequence (" + keySequence + "), so ignoring this find and looking again...");
@@ -880,7 +931,7 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
                             if (caCert.getType().equals("CVC")) {
                                 // It's a CVC certificate, check that the sequence (if we passed one as argument) matches the CA
                                 if (StringUtils.isNotEmpty(keySequence)) {
-                                    if (StringUtils.equals(keySequence, caKeySeq)) {
+                                    if (Strings.CS.equals(keySequence, caKeySeq)) {
                                         // Yes, we were looking for exactly this CA certificate
                                         if (log.isDebugEnabled()) {
                                             log.debug("We were looking for a CA with ID " + caid + " and keySequence " + keySequence + ", and found another CA to map to with the same keySequence and CA ID " + currentUpgradedCaData.getCaId());
@@ -956,7 +1007,7 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
             final CACommon ca = CaCache.INSTANCE.getEntry(caId);
             if (ca != null && CollectionUtils.isNotEmpty(ca.getCertificateChain())) {
                 final String sequence = CertTools.getSerialNumberAsString(ca.getCertificateChain().get(0));
-                if (!StringUtils.equals(keySequence, sequence)) {
+                if (!Strings.CS.equals(keySequence, sequence)) {
                     // it was not the right CA, remove it from cache so we will find the right one instead
                     if (log.isDebugEnabled()) {
                         log.debug("We had a cached CA already for " + caId + " but it was not the right with the right keySequence (" + keySequence + "), so purging from cache and looking in database.");
@@ -967,8 +1018,8 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
         }
         // 1. Check (new) CaCache if it is time to sync-up with database (or it does not exist)
         if (CaCache.INSTANCE.shouldCheckForUpdates(caId)) {
-            if (log.isDebugEnabled()) {
-                log.debug("CA with ID " + caId + " will be checked for updates.");
+            if (log.isTraceEnabled()) {
+                log.trace("CA with ID " + caId + " will be checked for updates.");
             }
             // 2. If cache is expired or missing, first thread to discover this reloads item from database and sends it to the cache         
             final CAData caData = getCAData(caId, null, keySequence);
@@ -991,8 +1042,8 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
             // 4. If database is different from cache, replace it in the cache
         }
         // 5. Get CA from cache (or null) and be merry
-        if (log.isDebugEnabled()) {
-            log.debug("Returning CA from cache for CA ID: " + caId);
+        if (log.isTraceEnabled()) {
+            log.trace("Returning CA from cache for CA ID: " + caId);
         }
         return CaCache.INSTANCE.getEntry(caId);
     }
@@ -1027,12 +1078,6 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
         // If CA-data is upgraded we want to save the new data, so we must get the old version before loading the data
         // and perhaps upgrading
         final float oldversion = ((Float) caDataMap.get(UpgradeableDataHashMap.VERSION)).floatValue();
-        // Perform "live" upgrade from 5.0.x and earlier
-        boolean adhocUpgrade = adhocUpgradeFrom50(cadata.getCaId().intValue(), caDataMap, cadata.getName());
-        if (adhocUpgrade) {
-            // Convert map into storage friendly format now since we changed it
-            cadata.setDataMap(caDataMap);
-        }
         // Fetching the CA object will trigger UpgradableHashMap upgrades
         CACommon ca = cadata.getCA();
         if (ca != null) {
@@ -1043,111 +1088,18 @@ public class CaSessionBean implements CaSessionLocal, CaSessionRemote {
             final boolean upgradedExtendedService = ca.upgradeExtendedCAServices();
             // Compare old version with current version and save the data if there has been a change
             final boolean upgradeCA = (Float.compare(oldversion, ca.getVersion()) != 0);
-            if (adhocUpgrade || upgradedExtendedService || upgradeCA || expired) {
+            if (upgradedExtendedService || upgradeCA || expired) {
                 if (log.isDebugEnabled()) {
-                    log.debug("Merging CA to database. Name: " + cadata.getName() + ", id: " + cadata.getCaId() +
-                            ", adhocUpgrade: " + adhocUpgrade+", upgradedExtendedService: " + upgradedExtendedService +
-                            ", upgradeCA: " + upgradeCA + ", expired: " + expired);
+                    log.debug("Merging CA to database. Name: " + cadata.getName() + ", id: " + cadata.getCaId() + ", upgradedExtendedService: "
+                            + upgradedExtendedService + ", upgradeCA: " + upgradeCA + ", expired: " + expired);
                 }
                 ca.getCAToken();
                 final int caId = caSession.mergeCa(ca);
                 caDataReturn = entityManager.find(CAData.class, caId);
-            }            
+            }
         }
         return caDataReturn;
-    }
 
-    /**
-     * Extract keystore or keystore reference and store it as a CryptoToken. Add a reference to the keystore.
-     * @return true if any changes where made
-     */
-    @SuppressWarnings("unchecked")
-    @Deprecated // Remove when we no longer need to support upgrades from 5.0.x
-    private boolean adhocUpgradeFrom50(int caid, LinkedHashMap<Object, Object> data, String caName) {
-        HashMap<String, String> tokendata = (HashMap<String, String>) data.get(CABase.CATOKENDATA);
-        if (tokendata.get(CAToken.CRYPTOTOKENID) != null) {
-            // Already upgraded
-            if (!CesecoreConfiguration.isKeepInternalCAKeystores()) {
-                // All nodes in the cluster has been upgraded so we can remove any internal CA keystore now
-                if (tokendata.get(CAToken.KEYSTORE)!=null) {
-                    tokendata.remove(CAToken.KEYSTORE);
-                    tokendata.remove(CAToken.CLASSPATH);
-                    log.info("Removed duplicate of upgraded CA's internal keystore for CA '" + caName + "' with id: " + caid);
-                    return true;
-                }
-            } else {
-                if (log.isDebugEnabled()) {
-                    log.debug("CA '" + caName + "' already has cryptoTokenId and will not have it's token split of to a different db table because db.keepinternalcakeystores=true: " + caid);
-                }
-            }
-            return false;
-        }
-        // Perform pre-upgrade of CATokenData to correct classpath changes (org.ejbca.core.model.ca.catoken.SoftCAToken)
-        tokendata = (LinkedHashMap<String, String>) new CAToken(tokendata).saveData();
-        data.put(CABase.CATOKENDATA, tokendata);
-        log.info("Pulling CryptoToken out of CA '" + caName + "' with id " + caid + " into a separate database table.");
-        final String str = tokendata.get(CAToken.KEYSTORE);
-        byte[] keyStoreData = null;
-        if (StringUtils.isNotEmpty(str)) {
-            keyStoreData = Base64.decode(str.getBytes());
-        }
-        String propertyStr = tokendata.get(CAToken.PROPERTYDATA);
-        final Properties prop = new Properties();
-        if (StringUtils.isNotEmpty(propertyStr)) {
-            try {
-                // If the input string contains \ (backslash on windows) we must convert it to \\
-                // Otherwise properties.load will parse it as an escaped character, and that is not good
-                propertyStr = StringUtils.replace(propertyStr, "\\", "\\\\");
-                prop.load(new ByteArrayInputStream(propertyStr.getBytes()));
-            } catch (IOException e) {
-                log.error("Error getting CA token properties: ", e);
-            }
-        }
-        final String classpath = tokendata.get(CAToken.CLASSPATH);
-        if (log.isDebugEnabled()) {
-            log.debug("CA token classpath: " + classpath);
-        }
-        // Upgrade the properties value
-        final Properties upgradedProperties = PKCS11CryptoToken.upgradePropertiesFileFrom5_0_x(prop);
-        // If it is an P11 we are using and the library and slot are the same as an existing CryptoToken we use that CryptoToken's id.
-        int cryptoTokenId = 0;
-        if (PKCS11CryptoToken.class.getName().equals(classpath)) {
-            if (upgradedProperties.getProperty(PKCS11CryptoToken.SLOT_LABEL_TYPE)==null) {
-                log.error("Upgrade of CA '" + caName + "' failed due to failed upgrade of PKCS#11 CA token properties.");
-                return false;
-            }
-            for (final Integer currentCryptoTokenId : cryptoTokenSession.getCryptoTokenIds()) {
-                final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(currentCryptoTokenId);
-                final Properties cryptoTokenProperties = cryptoToken.getProperties();
-                if (StringUtils.equals(upgradedProperties.getProperty(PKCS11CryptoToken.SHLIB_LABEL_KEY), cryptoTokenProperties.getProperty(PKCS11CryptoToken.SHLIB_LABEL_KEY))
-                        && StringUtils.equals(upgradedProperties.getProperty(PKCS11CryptoToken.ATTRIB_LABEL_KEY), cryptoTokenProperties.getProperty(PKCS11CryptoToken.ATTRIB_LABEL_KEY))
-                        && StringUtils.equals(upgradedProperties.getProperty(PKCS11CryptoToken.SLOT_LABEL_VALUE), cryptoTokenProperties.getProperty(PKCS11CryptoToken.SLOT_LABEL_VALUE))
-                        && StringUtils.equals(upgradedProperties.getProperty(PKCS11CryptoToken.SLOT_LABEL_TYPE), cryptoTokenProperties.getProperty(PKCS11CryptoToken.SLOT_LABEL_TYPE))) {
-                    // The current CryptoToken point to the same HSM slot in the same way.. re-use this id!
-                    cryptoTokenId = currentCryptoTokenId;
-                    break;
-                }
-            }
-        }
-        if (cryptoTokenId == 0) {
-            final String cryptoTokenName = "Upgraded CA CryptoToken for " + caName;
-            try {
-                cryptoTokenId = cryptoTokenSession.mergeCryptoToken(CryptoTokenFactory.createCryptoToken(classpath, upgradedProperties, keyStoreData, caid, cryptoTokenName, true));
-            } catch (CryptoTokenNameInUseException e) {
-                final String msg = "Crypto token name already in use upgrading (adhocUpgradeFrom50) crypto token for CA '"+caName+"', cryptoTokenName '"+cryptoTokenName+"'.";
-                log.info(msg, e);
-                throw new RuntimeException(msg, e);  // Since we have a constraint on CA names to be unique, this should never happen
-            } catch (NoSuchSlotException e) {
-                final String msg = "Slot as defined by " + upgradedProperties.getProperty(PKCS11CryptoToken.SLOT_LABEL_VALUE) + " for CA '" + caName + "' could not be found.";
-                log.error(msg, e);
-                throw new RuntimeException(msg, e);
-            }
-        }
-        // Mark this CA as upgraded by setting a reference to the CryptoToken if the merge was successful
-        tokendata.put(CAToken.CRYPTOTOKENID, String.valueOf(cryptoTokenId));
-        // Note: We did not remove the keystore in the CA properties here, so old versions running in parallel will still work
-        log.info("CA '" + caName + "' with id " + caid + " is now using CryptoToken with cryptoTokenId " + cryptoTokenId);
-        return true;
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)

@@ -12,12 +12,17 @@
  *************************************************************************/
 package org.ejbca.core.model.services.workers;
 
-import org.apache.commons.lang.StringUtils;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
+import org.cesecore.util.PropertyTools;
 import org.ejbca.core.ejb.ca.publisher.PublisherQueueSessionLocal;
 import org.ejbca.core.ejb.ca.publisher.PublisherSessionLocal;
 import org.ejbca.core.ejb.ca.publisher.PublishingResult;
-import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.model.ca.publisher.BasePublisher;
 import org.ejbca.core.model.ca.publisher.FatalPublisherConnectionException;
 import org.ejbca.core.model.ca.publisher.PublisherConnectionException;
@@ -25,27 +30,27 @@ import org.ejbca.core.model.services.ServiceExecutionFailedException;
 import org.ejbca.core.model.services.ServiceExecutionResult;
 import org.ejbca.core.model.services.ServiceExecutionResult.Result;
 
-import java.util.HashMap;
-import java.util.Map;
-
 /**
  * Class processing the publisher queue. Can only run on instance in one VM on
  * one node. See method docs below for information about algorithms used.
  * 
- * @version $Id$
  */
 public class PublishQueueProcessWorker extends EmailSendingWorker {
 
     private static final Logger log = Logger.getLogger(PublishQueueProcessWorker.class);
 
     public static final String PROP_PUBLISHER_IDS = "publisherids";
+    public static final String PROP_MAX_WORKER_JOBS = "maxWorkerJobs";
+    
+    public static final long DEFAULT_QUEUE_WORKER_JOBS = 20000L;
 
     /**
      * Semaphore making sure not two identical services run at the same time.
      * This must be decided by serviceName, since we can configure one of these
      * services for every publisher.
      */
-    private static HashMap<String, Boolean> runmap = new HashMap<String, Boolean>();
+    private static final ConcurrentMap<String, AtomicBoolean> runningServices = new ConcurrentHashMap<>();
+
 
     @Override
     public void canWorkerRun(Map<Class<?>, Object> ejbs) throws ServiceExecutionFailedException {
@@ -70,79 +75,78 @@ public class PublishQueueProcessWorker extends EmailSendingWorker {
             }
         }
     }
-    
+
+    protected ServiceExecutionResult getServiceExecutionResult(Map<Class<?>, Object> ejbs) {
+        final PublisherSessionLocal publisherSession = ((PublisherSessionLocal)ejbs.get(PublisherSessionLocal.class));
+        final PublisherQueueSessionLocal publisherQueueSession = ((PublisherQueueSessionLocal)ejbs.get(PublisherQueueSessionLocal.class));
+        final PublishingResult publishingResult = new PublishingResult();
+        Object publiserIdsObject = properties.get(PROP_PUBLISHER_IDS);
+        if (publiserIdsObject == null) {
+            log.debug("No publisher IDs configured for worker.");
+        }
+        else {
+            final long maxNumberOfEntriesToCheck = PropertyTools.get(properties, PROP_MAX_WORKER_JOBS, DEFAULT_QUEUE_WORKER_JOBS);
+            String publisherIdsString = (String) publiserIdsObject;
+            if (log.isDebugEnabled()) {
+                log.debug("Publisher IDs: " + publisherIdsString);
+            }
+            // Loop through all handled publisher ids and process
+            // anything in the queue
+            String[] publisherIds = StringUtils.split(publisherIdsString, ';');
+            if(publisherIds.length == 0) {
+                return new ServiceExecutionResult(Result.NO_ACTION, "Publishing Queue Service " + serviceName + " ran with no active publishers.");
+            }
+            for (int i = 0; i < publisherIds.length; i++) {
+                int publisherId = Integer.valueOf(publisherIds[i]);
+                // Get everything from the queue for this publisher id
+                BasePublisher publisher = publisherSession.getPublisher(publisherId);
+                publishingResult.append(publisherQueueSession.plainFifoTryAlwaysLimit100EntriesOrderByTimeCreated(getAdmin(), publisher, maxNumberOfEntriesToCheck));
+            }
+        }
+        if (publishingResult.getSuccesses() == 0 && publishingResult.getFailures() == 0) {
+            return new ServiceExecutionResult(Result.NO_ACTION,
+                    "Publishing Queue Service " + serviceName + " ran, but the publishing queue was either empty or the publisher(s) could not connect.");
+        }
+        else {
+            if (publishingResult.getFailures() != 0) {
+                return new ServiceExecutionResult(Result.FAILURE,
+                        "Publishing Queue Service " + serviceName + " ran with " + publishingResult.getFailures() + " failed publishing operations"
+                                + (publishingResult.getSuccesses() == 0 ? "."
+                                : " and " + publishingResult.getSuccesses() + " successful publishing operations."));
+            } else {
+                return new ServiceExecutionResult(Result.SUCCESS, "Publishing Queue Service " + serviceName + " ran with "
+                        + publishingResult.getSuccesses() + " successful publishing operations.");
+            }
+        }
+    }
+
     /**
      * Checks if there are any publishing jobs in the publisher queue that should be
      * published.
      * 
-     * @see org.ejbca.core.model.services.IWorker#work()
+     * @see org.ejbca.core.model.services.IWorker#work(Map<Class<?>, Object>)
      */
     @Override
     public ServiceExecutionResult work(Map<Class<?>, Object> ejbs) {
-        log.trace(">work");
-        final PublisherSessionLocal publisherSession = ((PublisherSessionLocal)ejbs.get(PublisherSessionLocal.class));
-        final PublisherQueueSessionLocal publisherQueueSession = ((PublisherQueueSessionLocal)ejbs.get(PublisherQueueSessionLocal.class));
-        // A semaphore used to not run parallel processing jobs
-        boolean running = false;
-        synchronized (runmap) {
-            Boolean b = runmap.get(this.serviceName);
-            if (b != null) {
-                running = b.booleanValue();
-            }
+        if (log.isTraceEnabled()) {
+            log.trace(">work");
         }
-        final PublishingResult publishingResult = new PublishingResult();
         final ServiceExecutionResult ret;
-        if (!running) {
+        final AtomicBoolean isServiceRunning = runningServices.computeIfAbsent(serviceName, k -> new AtomicBoolean(false));
+        if (isServiceRunning.compareAndSet(false, true)) {
             try {
-                synchronized (runmap) {
-                    runmap.put(this.serviceName, Boolean.TRUE);
-                }
-                Object o = properties.get(PROP_PUBLISHER_IDS);
-                if (o != null) {
-                    String idstr = (String) o;
-                    if (log.isDebugEnabled()) {
-                        log.debug("Publisher IDs: " + idstr);
-                    }
-                    // Loop through all handled publisher ids and process
-                    // anything in the queue
-                    String[] ids = StringUtils.split(idstr, ';');
-                    if(ids.length == 0) {
-                        return new ServiceExecutionResult(Result.NO_ACTION, "Publishing Queue Service " + serviceName + " ran with no active publishers.");
-                    }
-                    for (int i = 0; i < ids.length; i++) {
-                        int publisherId = Integer.valueOf(ids[i]);
-                        // Get everything from the queue for this publisher id
-                        BasePublisher publisher = publisherSession.getPublisher(publisherId);                  
-                        publishingResult.append(publisherQueueSession.plainFifoTryAlwaysLimit100EntriesOrderByTimeCreated(getAdmin(), publisher));
-                    }
-                } else {
-                    log.debug("No publisher IDs configured for worker.");
-                }
+                ret = getServiceExecutionResult(ejbs);
             } finally {
-                synchronized (runmap) {
-                    runmap.put(this.serviceName, Boolean.FALSE);
-                }
-            }
-            if (publishingResult.getSuccesses() == 0 && publishingResult.getFailures() == 0) {
-                ret = new ServiceExecutionResult(Result.NO_ACTION,
-                        "Publishing Queue Service " + serviceName + " ran, but the publishing queue was either empty or the publisher(s) could not connect.");
-            } else {
-                if (publishingResult.getFailures() != 0) {
-                    ret = new ServiceExecutionResult(Result.FAILURE,
-                            "Publishing Queue Service " + serviceName + " ran with " + publishingResult.getFailures() + " failed publishing operations"
-                                    + (publishingResult.getSuccesses() == 0 ? "."
-                                            : " and " + publishingResult.getSuccesses() + " successful publishing operations."));
-                } else {
-                    ret = new ServiceExecutionResult(Result.SUCCESS, "Publishing Queue Service " + serviceName + " ran with "
-                            + publishingResult.getSuccesses() + " successful publishing operations.");
-                }
+                isServiceRunning.set(false);
             }
         } else {
-            final String msg = InternalEjbcaResources.getInstance().getLocalizedMessage("services.alreadyrunninginvm", PublishQueueProcessWorker.class.getName());
+            final String msg = "Service " + PublishQueueProcessWorker.class.getName() + " is already running in this VM! Not starting work.";
             log.info(msg);
             ret = new ServiceExecutionResult(Result.NO_ACTION, msg);
         }
-        log.trace("<work");
+        if (log.isTraceEnabled()) {
+            log.trace("<work");
+        }
         return ret;
     }
 
@@ -155,6 +159,7 @@ public class PublishQueueProcessWorker extends EmailSendingWorker {
      * @param status
      *            status to update to
      */
+    @Override
     protected void updateStatus(String pk, int status) {
     }
 

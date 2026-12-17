@@ -18,18 +18,36 @@ import java.security.SignatureException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Objects;
 
-import org.apache.commons.lang.StringUtils;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
+import org.bouncycastle.asn1.ASN1OctetString;
+import org.bouncycastle.asn1.ASN1Sequence;
+import org.bouncycastle.asn1.util.ASN1Dump;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.Extensions;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralNames;
+import org.bouncycastle.asn1.x509.GeneralSubtree;
+import org.bouncycastle.asn1.x509.NameConstraints;
 import org.bouncycastle.jce.X509KeyUsage;
+import org.bouncycastle.jce.provider.PKIXNameConstraintValidator;
+import org.bouncycastle.jce.provider.PKIXNameConstraintValidatorException;
 import org.bouncycastle.operator.OperatorCreationException;
+import org.cesecore.certificates.KeyEncryptionPaddingAlgorithm;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAService;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceNotActiveException;
@@ -41,11 +59,10 @@ import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.IllegalKeyException;
 import org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration;
 import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
+import org.cesecore.certificates.certificate.certextensions.standard.NameConstraint;
 import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.util.ValidityDate;
 
 /**
@@ -62,18 +79,15 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
     // protected fields.
     private static final String FINISHUSER = "finishuser";
 
-    /**
-     * @deprecated since 6.8.0, replaced by the approvals Action:ApprovalProfile mapping
-     */
-    @Deprecated
     private static final String DO_ENFORCE_UNIQUE_PUBLIC_KEYS = "doEnforceUniquePublicKeys";
     private static final String DO_ENFORCE_KEY_RENEWAL = "doEnforceKeyRenewal";
     private static final String DO_ENFORCE_UNIQUE_DISTINGUISHED_NAME = "doEnforceUniqueDistinguishedName";
     private static final String DO_ENFORCE_UNIQUE_SUBJECTDN_SERIALNUMBER = "doEnforceUniqueSubjectDNSerialnumber";
+    private static final String DO_ENFORCE_NAME_CONSTRAINTS = "doEnforceNameConstraints";
     private static final String USE_CERTREQ_HISTORY = "useCertreqHistory";
     private static final String USE_CERTIFICATE_STORAGE = "useCertificateStorage";
     private static final String ACCEPT_REVOCATION_NONEXISTING_ENTRY = "acceptRevocationNonExistingEntry";
-    private static final String KEEPEXPIREDCERTSONCRL = "keepExpiredCertsOnCRL";
+    private static final String KEEP_EXPIRED_CERTS_ON_CRL = "keepExpiredCertsOnCRL"; // Keep the CRL in uppercase for backward compatibility
 
     protected static final String INCLUDEINHEALTHCHECK = "includeinhealthcheck";
     private static final String USE_USER_STORAGE = "useUserStorage";
@@ -101,24 +115,30 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
         setDoEnforceKeyRenewal(cainfo.isDoEnforceKeyRenewal());
         setDoEnforceUniqueDistinguishedName(cainfo.isDoEnforceUniqueDistinguishedName());
         setDoEnforceUniqueSubjectDNSerialnumber(cainfo.isDoEnforceUniqueSubjectDNSerialnumber());
+        setDoEnforceNameConstraints(cainfo.isDoEnforceNameConstraints());
         setUseCertReqHistory(cainfo.isUseCertReqHistory());
         setUseUserStorage(cainfo.isUseUserStorage());
         setUseCertificateStorage(cainfo.isUseCertificateStorage());
         setAcceptRevocationNonExistingEntry(cainfo.isAcceptRevocationNonExistingEntry());
-        setKeepExpiredCertsOnCRL(cainfo.getKeepExpiredCertsOnCRL());
         setCRLPeriod(cainfo.getCRLPeriod());
         setCRLIssueInterval(cainfo.getCRLIssueInterval());
         setCRLOverlapTime(cainfo.getCRLOverlapTime());
         setDeltaCRLPeriod(cainfo.getDeltaCRLPeriod());
         setGenerateCrlUponRevocation(cainfo.isGenerateCrlUponRevocation());
-        
+        setAllowChangingRevocationReason(cainfo.isAllowChangingRevocationReason());
+        setAllowInvalidityDate(cainfo.isAllowInvalidityDate());
+        setKeyEncryptionPaddingAlgorithm(cainfo.getKeyEncryptionPaddingAlgorithm());
+        setAddCompromisedKeysToBlockList(cainfo.isAddCompromisedKeysToBlockList());
+
         List<Integer> extendedservicetypes = new ArrayList<>();
-        for(ExtendedCAServiceInfo next : cainfo.getExtendedCAServiceInfos()) {
-            createExtendedCAService(next);
-            if (log.isDebugEnabled()) {
-                log.debug("Adding extended service to CA '"+cainfo.getName()+"': "+next.getType()+", "+next.getImplClass());
+        if (cainfo.getExtendedCAServiceInfos() != null) {
+            for(ExtendedCAServiceInfo next : cainfo.getExtendedCAServiceInfos()) {
+                createExtendedCAService(next);
+                if (log.isDebugEnabled()) {
+                    log.debug("Adding extended service to CA '"+cainfo.getName()+"': "+next.getType()+", "+next.getImplClass());
+                }
+                extendedservicetypes.add(next.getType());
             }
-            extendedservicetypes.add(next.getType());
         }
         data.put(EXTENDEDCASERVICES, extendedservicetypes);
         setApprovals(cainfo.getApprovals());
@@ -136,6 +156,8 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
         data.put(CRLPERIOD, cainfo.getCRLPeriod());
         data.put(DELTACRLPERIOD, cainfo.getDeltaCRLPeriod());
         data.put(GENERATECRLUPONREVOCATION, cainfo.isGenerateCrlUponRevocation());
+        data.put(ALLOWCHANGINGREVOCATIONREASON, cainfo.isAllowChangingRevocationReason());
+        data.put(ALLOWINVALIDITYDATE, cainfo.isAllowInvalidityDate());
         data.put(CRLISSUEINTERVAL, cainfo.getCRLIssueInterval());
         data.put(CRLOVERLAPTIME, cainfo.getCRLOverlapTime());
         data.put(CRLPUBLISHERS, cainfo.getCRLPublishers());
@@ -144,17 +166,19 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
         if (cainfo.getDefaultCertificateProfileId() > 0 && !cainfo.isUseCertificateStorage()) {
             data.put(DEFAULTCERTIFICATEPROFILEID, cainfo.getDefaultCertificateProfileId());
         }
-        setKeepExpiredCertsOnCRL(cainfo.getKeepExpiredCertsOnCRL());
         setFinishUser(cainfo.getFinishUser());
         setIncludeInHealthCheck(cainfo.getIncludeInHealthCheck());
         setDoEnforceUniquePublicKeys(cainfo.isDoEnforceUniquePublicKeys());
         setDoEnforceKeyRenewal(cainfo.isDoEnforceKeyRenewal());
         setDoEnforceUniqueDistinguishedName(cainfo.isDoEnforceUniqueDistinguishedName());
         setDoEnforceUniqueSubjectDNSerialnumber(cainfo.isDoEnforceUniqueSubjectDNSerialnumber());
+        setDoEnforceNameConstraints(cainfo.isDoEnforceNameConstraints());
         setUseCertReqHistory(cainfo.isUseCertReqHistory());
         setUseUserStorage(cainfo.isUseUserStorage());
         setUseCertificateStorage(cainfo.isUseCertificateStorage());
         setAcceptRevocationNonExistingEntry(cainfo.isAcceptRevocationNonExistingEntry());
+        setAddCompromisedKeysToBlockList(cainfo.isAddCompromisedKeysToBlockList());
+        setKeyEncryptionPaddingAlgorithm(cainfo.getKeyEncryptionPaddingAlgorithm());
         // Update or create extended CA services
         final Collection<ExtendedCAServiceInfo> infos = cainfo.getExtendedCAServiceInfos();
         if (infos != null) {
@@ -188,6 +212,50 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
         }
     }
 
+    /**
+     * Sets the padding algorithm used for PKCS#12 encryption
+     *
+     * @param keyEncryptionPaddingAlgorithm one of CAInfo.KEY_ENCRYPT_ALGORITHM_RSA_PKCS_1_5, etc
+     */
+    public void setKeyEncryptionPaddingAlgorithm(final KeyEncryptionPaddingAlgorithm keyEncryptionPaddingAlgorithm) {
+        if(keyEncryptionPaddingAlgorithm == null) {
+            //null check – if this value is being passed as null, it's by a non-X509 CA-
+            data.put(KEY_ENCRYPTION_PADDING_ALGORITHM, null);
+        } else {
+            //This was originally written as a serialized object (9.3.0) instead of a string (9.3.2), which originally
+            //cause 100% uptime issues. To not cause further upgrade issues for users upgrading from 9.3.0, we need to
+            //write the same object to the database as is written, while the changeover is handled in post-upgrade
+            Object currentPadding = data.get(KEY_ENCRYPTION_PADDING_ALGORITHM);
+            if (currentPadding instanceof KeyEncryptionPaddingAlgorithm) {
+                data.put(KEY_ENCRYPTION_PADDING_ALGORITHM, keyEncryptionPaddingAlgorithm);
+            } else {
+                data.put(KEY_ENCRYPTION_PADDING_ALGORITHM, keyEncryptionPaddingAlgorithm.getName());
+            }
+        }
+    }
+
+    /**
+     * @return padding algorithm chosen for PKCS#12 encryption
+     */
+    @Override
+    public KeyEncryptionPaddingAlgorithm getKeyEncryptionPaddingAlgorithm() {
+        Object algorithm = data.get(KEY_ENCRYPTION_PADDING_ALGORITHM);
+        if (algorithm == null) {
+            //Return PKCS#1.5 as default
+            return KeyEncryptionPaddingAlgorithm.PKCS_1_5;
+        } else {
+            // For 9.3 the enum object was serialized, but this was changed in 9.3.2 to a string to not cause issues during upgrade.
+            // Thus we have a soft fail here if we encounter the serialized object.
+            // TODO: Mainly here to not cause issues in dev environments – can be removed later in the 9.4 cycle
+            if(algorithm instanceof KeyEncryptionPaddingAlgorithm) {
+                return (KeyEncryptionPaddingAlgorithm) algorithm;
+            } else {
+                return KeyEncryptionPaddingAlgorithm.getByName((String) algorithm);
+            }
+        }
+
+    }
+
     @Override
     public long getCRLPeriod() {
         return (long) data.get(CRLPERIOD);
@@ -210,7 +278,7 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
     public void setDeltaCRLPeriod(long deltacrlperiod) {
         data.put(DELTACRLPERIOD, deltacrlperiod);
     }
-    
+
     @Override
     public boolean getGenerateCrlUponRevocation() {
         return getBoolean(GENERATECRLUPONREVOCATION, false);
@@ -219,6 +287,35 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
     @Override
     public void setGenerateCrlUponRevocation(boolean generate) {
         data.put(GENERATECRLUPONREVOCATION, generate);
+    }
+
+    public void setAddCompromisedKeysToBlockList(boolean addCompromisedKeysBlockList) {
+        data.put(ADD_COMPROMISED_KEYS_TO_BLOCK_LIST, addCompromisedKeysBlockList);
+    }
+
+    @Override
+    public boolean isAddCompromisedKeysToBlockList() {
+        return getBoolean(ADD_COMPROMISED_KEYS_TO_BLOCK_LIST, false);
+    }
+
+    @Override
+    public boolean getAllowChangingRevocationReason() {
+        return getBoolean(ALLOWCHANGINGREVOCATIONREASON, false);
+    }
+
+    @Override
+    public void setAllowChangingRevocationReason(boolean allow) {
+        data.put(ALLOWCHANGINGREVOCATIONREASON, allow);
+    }
+
+    @Override
+    public boolean getAllowInvalidityDate() {
+        return getBoolean(ALLOWINVALIDITYDATE, false);
+    }
+
+    @Override
+    public void setAllowInvalidityDate(boolean allow) {
+        data.put(ALLOWINVALIDITYDATE, allow);
     }
 
     @Override
@@ -249,7 +346,17 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
         }
         return 0;
     }
-    
+
+    @Override
+    public boolean getKeepExpiredCertsOnCrl() {
+        return getBoolean(KEEP_EXPIRED_CERTS_ON_CRL, false);
+    }
+
+    @Override
+    public void setKeepExpiredCertsOnCrl(boolean keepExpiredCertsOnCrl) {
+        data.put(KEEP_EXPIRED_CERTS_ON_CRL, keepExpiredCertsOnCrl);
+    }
+
     private void createExtendedCAService(ExtendedCAServiceInfo info) {
         // Create implementation using reflection
         try {
@@ -260,7 +367,7 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
             log.warn("failed to add extended CA service: ", e);
         }
     }
-    
+
     /**
      * Method used to perform the service.
      * @throws OperatorCreationException
@@ -274,13 +381,13 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
         if (service == null) {
             final String msg = "Extended CA service is null for service request: "+request.getClass().getName();
             log.error(msg);
-            throw new IllegalExtendedCAServiceRequestException();
+            throw new IllegalExtendedCAServiceRequestException(msg);
         }
         // Enrich request with CA in order for the service to be able to use CA keys and certificates
         service.setCA(this);
         return service.extendedService(cryptoToken, request);
     }
-    
+
     // Methods used with extended services
     /**
      * Initializes the ExtendedCAService
@@ -298,11 +405,11 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
             setExtendedCAService(service);
         }
     }
-    
+
     private void setFinishUser(boolean finishuser) {
         putBoolean(FINISHUSER, finishuser);
     }
-    
+
     protected void setIncludeInHealthCheck(boolean includeInHealthCheck) {
         putBoolean(INCLUDEINHEALTHCHECK, includeInHealthCheck);
     }
@@ -313,23 +420,27 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
     private void setDoEnforceKeyRenewal(boolean doEnforceKeyRenewal) {
         putBoolean(DO_ENFORCE_KEY_RENEWAL, doEnforceKeyRenewal);
     }
-    
+
     private void setDoEnforceUniqueDistinguishedName(boolean doEnforceUniqueDistinguishedName) {
         putBoolean(DO_ENFORCE_UNIQUE_DISTINGUISHED_NAME, doEnforceUniqueDistinguishedName);
     }
-    
+
     private void setDoEnforceUniqueSubjectDNSerialnumber(boolean doEnforceUniqueSubjectDNSerialnumber) {
         putBoolean(DO_ENFORCE_UNIQUE_SUBJECTDN_SERIALNUMBER, doEnforceUniqueSubjectDNSerialnumber);
     }
-    
+
+    private void setDoEnforceNameConstraints(boolean doEnforceNameConstraints) {
+        putBoolean(DO_ENFORCE_NAME_CONSTRAINTS, doEnforceNameConstraints);
+    }
+
     private void setUseCertReqHistory(boolean useCertReqHistory) {
         putBoolean(USE_CERTREQ_HISTORY, useCertReqHistory);
     }
-    
+
     private void setUseUserStorage(boolean useUserStorage) {
         putBoolean(USE_USER_STORAGE, useUserStorage);
     }
-    
+
     private void setUseCertificateStorage(boolean useCertificateStorage) {
         putBoolean(USE_CERTIFICATE_STORAGE, useCertificateStorage);
     }
@@ -337,7 +448,7 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
     private void setAcceptRevocationNonExistingEntry(boolean acceptRevocationNonExistingEntry) {
         putBoolean(ACCEPT_REVOCATION_NONEXISTING_ENTRY, acceptRevocationNonExistingEntry);
     }
-    
+
     public CABase(HashMap<Object, Object> data) {
         init(data);
     }
@@ -370,6 +481,11 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
         return getBoolean(DO_ENFORCE_UNIQUE_SUBJECTDN_SERIALNUMBER, false);
     }
 
+    @Override
+    public boolean isDoEnforceNameConstraints() {
+        return getBoolean(DO_ENFORCE_NAME_CONSTRAINTS, true);
+    }
+
     /**
      * Whether certificate request history should be used or not. The default value here is
      * used when the value is missing in the database, and is true for compatibility with
@@ -393,22 +509,11 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
         return getBoolean(ACCEPT_REVOCATION_NONEXISTING_ENTRY, false);
     }
 
-    @Override
-    public boolean getKeepExpiredCertsOnCRL() {
-        return getBoolean(KEEPEXPIREDCERTSONCRL, false);
-    }
-
-    @Override
-    public void setKeepExpiredCertsOnCRL(boolean keepexpiredcertsoncrl) {
-        data.put(KEEPEXPIREDCERTSONCRL, keepexpiredcertsoncrl);
-    }
-    
     /** whether users should be stored or not, default true as was the case before 3.10.x */
     @Override
     public boolean isUseUserStorage() {
         return getBoolean(USE_USER_STORAGE, true);
     }
-
 
     /**
      *
@@ -425,7 +530,9 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
      */
     @Override
     public Certificate generateCertificate(CryptoToken cryptoToken, EndEntityInformation subject, PublicKey publicKey, int keyusage, Date notBefore,
-            String encodedValidity, CertificateProfile certProfile, String sequence, AvailableCustomCertificateExtensionsConfiguration cceConfig) throws CryptoTokenOfflineException, CAOfflineException, InvalidAlgorithmException, IllegalValidityException, IllegalNameException, OperatorCreationException, CertificateCreateException, SignatureException, IllegalKeyException, CertificateExtensionException {
+            String encodedValidity, CertificateProfile certProfile, String sequence, AvailableCustomCertificateExtensionsConfiguration cceConfig)
+            throws CryptoTokenOfflineException, CAOfflineException, InvalidAlgorithmException, IllegalValidityException, IllegalNameException,
+            OperatorCreationException, CertificateCreateException, SignatureException, IllegalKeyException, CertificateExtensionException {
         // Calculate the notAfter date
         if (notBefore == null) {
             notBefore = new Date();
@@ -456,6 +563,166 @@ public abstract class CABase extends CABaseCommon implements Serializable, CA {
             OperatorCreationException, CertificateCreateException, CertificateExtensionException, SignatureException, IllegalKeyException {
         return generateCertificate(cryptoToken, subject, request, publicKey, keyusage, notBefore, notAfter, certProfile, extensions, sequence, null,
                 cceConfig);
+    }
+
+    /**
+     * Checks that the given SubjectDN / SAN satisfies the Name Constraints of the given issuer (if there are any).
+     * This method checks the Name Constraints in the given issuer only. A complete implementation of
+     * name constraints should check the whole certificate chain.
+     *
+     * @param subjectDNName Subject DN to check. Optional.
+     * @param subjectAltName Subject Alternative Name to check. Optional.
+     * @throws IllegalNameException if the name(s) didn't pass naming constraints
+     */
+    public static void checkNameConstraints(final CAInfo cainfo, final X509Certificate issuer, final X500Name subjectDNName, final GeneralNames subjectAltName) throws IllegalNameException {
+            final byte[] ncbytes = issuer.getExtensionValue(Extension.nameConstraints.getId());
+            final ASN1OctetString ncstr = (ncbytes != null ? ASN1OctetString.getInstance(ncbytes) : null);
+            final ASN1Sequence ncseq = (ncbytes != null ? ASN1Sequence.getInstance(ncstr.getOctets()) : null);
+            final NameConstraints nc = (ncseq != null ? NameConstraints.getInstance(ncseq) : null);
+            if (nc != null) {
+                // If the CA is configured to not enforce name constraints, just return with logging
+                if (cainfo.isDoEnforceNameConstraints()) {
+                    if (subjectDNName != null) {
+                        // Skip check for root CAs
+                        final X500Name issuerDNName = X500Name.getInstance(issuer.getSubjectX500Principal().getEncoded());
+                        if (issuerDNName.equals(subjectDNName)) {
+                            if (log.isTraceEnabled()) {
+                                log.trace("Skipping test for Root CA: " + subjectDNName);
+                            }
+                            return;
+                        }
+                    }
+
+                    final PKIXNameConstraintValidator validator = new PKIXNameConstraintValidator();
+
+                    GeneralSubtree[] permitted = nc.getPermittedSubtrees();
+                    GeneralSubtree[] excluded = nc.getExcludedSubtrees();
+
+                    if (permitted != null) {
+
+                        GeneralSubtree[] permittedFormatted = new GeneralSubtree[permitted.length];
+
+                        for (int i = 0; i < permitted.length; i++) {
+                            GeneralSubtree subtree = permitted[i];
+                            if (log.isTraceEnabled()) {
+                                log.trace("Permitted subtree: " + subtree.getBase());
+                                log.trace(ASN1Dump.dumpAsString(subtree.getBase()));
+                            }
+
+                            if(subtree.getBase().getTagNo() != GeneralName.uniformResourceIdentifier) {
+                                permittedFormatted[i] = subtree;
+                            } else {
+                                String uri = subtree.getBase().getName().toString();
+                                String host = extractHostFromURL(uri);
+                                permittedFormatted[i] = new GeneralSubtree(
+                                        new GeneralName(GeneralName.uniformResourceIdentifier, host));
+                            }
+                        }
+
+                        validator.intersectPermittedSubtree(permittedFormatted);
+                    }
+
+                    if (excluded != null) {
+                        for (GeneralSubtree subtree : excluded) {
+                            if (log.isTraceEnabled()) {
+                                log.trace("Excluded subtree: " + subtree.getBase());
+                                log.trace(ASN1Dump.dumpAsString(subtree.getBase()));
+                            }
+                            if(subtree.getBase().getTagNo() != GeneralName.uniformResourceIdentifier) {
+                                validator.addExcludedSubtree(subtree);
+                            } else {
+                                String uri = subtree.getBase().getName().toString();
+                                String host = extractHostFromURL(uri);
+                                validator.addExcludedSubtree(new GeneralSubtree(
+                                        new GeneralName(GeneralName.uniformResourceIdentifier, host)));
+                            }
+                        }
+                    }
+
+                    if (subjectDNName != null) {
+                        GeneralName dngn = new GeneralName(subjectDNName);
+                        try {
+                            validator.checkPermitted(dngn);
+                            validator.checkExcluded(dngn);
+                        } catch (PKIXNameConstraintValidatorException e) {
+                            final String dnStr = subjectDNName.toString();
+                            final boolean isLdapOrder = DnComponents.dnHasMultipleComponents(dnStr) && !DnComponents.isDNReversed(dnStr);
+                            if (isLdapOrder) {
+                                throw new IllegalNameException("Must use X.500 DN order (not LDAP DN order) when issuing a certificate with Name Constraints, subject DN '" + subjectDNName + "'");
+                            } else {
+                                final String msg = "Subject DN '" + subjectDNName + "' does not fulfill Name Constraints of issuing CA.";
+                                throw new IllegalNameException(msg, e);
+                            }
+                        }
+                    }
+
+                    if (subjectAltName != null) {
+                        for (GeneralName sangn : subjectAltName.getNames()) {
+                            try {
+                                validator.checkPermitted(sangn);
+                                if (sangn.getTagNo() == 2 && isAllDNSNamesExcluded(excluded)) {
+                                    final String msg = "Subject Alternative Name '" +
+                                            NameConstraint.getNameConstraintFromType(sangn.getTagNo()) + ":" + sangn.toString().substring(2)
+                                            + "' does not fulfill Name Constraints of issuing CA.";
+                                    throw new IllegalNameException(msg);
+                                }
+                                validator.checkExcluded(sangn);
+                            } catch (PKIXNameConstraintValidatorException e) {
+                                final String msg = "Subject Alternative Name '" +
+                                        NameConstraint.getNameConstraintFromType(sangn.getTagNo()) + ":" + sangn.toString().substring(2)
+                                        + "' does not fulfill Name Constraints of issuing CA.";
+                                throw new IllegalNameException(msg, e);
+                            }
+                        }
+                    }
+                } else {
+                    log.info("CA '" + cainfo.getCAId() + "' is configured to not check name constraints on issuance, passing subject DN '" + subjectDNName + "'.");
+                }
+            }
+    }
+
+    // Check if we should exclude all dns names
+    private static boolean isAllDNSNamesExcluded(GeneralSubtree[] excluded) {
+        if (Objects.isNull(excluded)) {
+            return false;
+        }
+
+        for (int i = 0; i < excluded.length; i++) {
+            if (excluded[i].getBase().toString().equals("2: ")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Refers private method from org.bouncycastle.asn1.x509.PKIXNameConstraintValidator.
+     * It is used here to extract host from name constraint in CA. Bouncy Castle extracts host
+     * from the URIs in subjectDN or subjectAlternativeName.
+     *
+     * @param url
+     * @return
+     */
+    private static String extractHostFromURL(String url) {
+        // see RFC 1738
+        // remove ':' after protocol, e.g. https:
+        String sub = url.substring(url.indexOf(':') + 1);
+        // extract host from Common Internet Scheme Syntax, e.g. https://
+        if (sub.indexOf("//") != -1) {
+            sub = sub.substring(sub.indexOf("//") + 2);
+        }
+        // first remove port, e.g. https://test.com:21
+        if (sub.lastIndexOf(':') != -1) {
+            sub = sub.substring(0, sub.lastIndexOf(':'));
+        }
+        // remove user and password, e.g. https://john:password@test.com
+        sub = sub.substring(sub.indexOf(':') + 1);
+        sub = sub.substring(sub.indexOf('@') + 1);
+        // remove local parts, e.g. https://test.com/bla
+        if (sub.indexOf('/') != -1) {
+            sub = sub.substring(0, sub.indexOf('/'));
+        }
+        return sub;
     }
 
 }

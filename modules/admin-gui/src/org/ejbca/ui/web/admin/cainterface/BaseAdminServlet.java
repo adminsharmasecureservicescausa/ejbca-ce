@@ -12,13 +12,14 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin.cainterface;
 
-import javax.servlet.ServletConfig;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
+import jakarta.servlet.ServletConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
-import org.cesecore.util.CryptoProviderTools;
+
+import com.keyfactor.util.CryptoProviderTools;
 
 import static org.ejbca.ui.web.admin.attribute.AttributeMapping.REQUEST;
 

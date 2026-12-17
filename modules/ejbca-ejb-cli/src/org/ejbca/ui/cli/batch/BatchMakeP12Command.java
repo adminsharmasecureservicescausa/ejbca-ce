@@ -13,39 +13,6 @@
 
 package org.ejbca.ui.cli.batch;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.log4j.Logger;
-import org.cesecore.certificates.ca.CaSessionRemote;
-import org.cesecore.certificates.certificate.IllegalKeyException;
-import org.cesecore.certificates.endentity.EndEntityConstants;
-import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.config.GlobalCesecoreConfiguration;
-import org.cesecore.configuration.GlobalConfigurationSessionRemote;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
-import org.cesecore.util.EJBTools;
-import org.cesecore.util.EjbRemoteHelper;
-import org.ejbca.config.GlobalConfiguration;
-import org.ejbca.core.ejb.ca.sign.SignSessionRemote;
-import org.ejbca.core.ejb.keyrecovery.KeyRecoverySessionRemote;
-import org.ejbca.core.ejb.ra.EndEntityAccessSessionRemote;
-import org.ejbca.core.ejb.ra.EndEntityManagementSession;
-import org.ejbca.core.ejb.ra.EndEntityManagementSessionRemote;
-import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
-import org.ejbca.core.model.InternalEjbcaResources;
-import org.ejbca.core.model.SecConst;
-import org.ejbca.core.model.keyrecovery.KeyRecoveryInformation;
-import org.ejbca.ui.cli.infrastructure.command.CommandResult;
-import org.ejbca.ui.cli.infrastructure.command.EjbcaCliUserCommandBase;
-import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
-import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
-import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
-import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
-import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
-import org.ejbca.util.keystore.P12toPEM;
-
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -55,10 +22,48 @@ import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.UnrecoverableKeyException;
-import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.certificate.SimpleCertGenerator;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.KeyStoreTools;
+import com.keyfactor.util.keys.KeyTools;
+
+import org.apache.commons.lang3.StringUtils;
+import org.apache.log4j.Logger;
+import org.bouncycastle.util.Properties;
+import org.cesecore.certificates.ca.CaSessionRemote;
+import org.cesecore.certificates.certificate.CertificateConstants;
+import org.cesecore.certificates.certificate.IllegalKeyException;
+import org.cesecore.certificates.endentity.EndEntityConstants;
+import org.cesecore.certificates.endentity.EndEntityInformation;
+import org.cesecore.config.GlobalCesecoreConfiguration;
+import org.cesecore.configuration.GlobalConfigurationSessionRemote;
+import org.cesecore.util.EjbRemoteHelper;
+import org.ejbca.config.GlobalConfiguration;
+import org.ejbca.core.ejb.ca.sign.SignSessionRemote;
+import org.ejbca.core.ejb.keyrecovery.KeyRecoverySessionRemote;
+import org.ejbca.core.ejb.ra.EndEntityAccessSessionRemote;
+import org.ejbca.core.ejb.ra.EndEntityManagementSessionRemote;
+import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
+import org.ejbca.core.model.InternalEjbcaResources;
+import org.ejbca.core.model.SecConst;
+import org.ejbca.core.model.keyrecovery.KeyRecoveryInformation;
+import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
+import org.ejbca.ui.cli.infrastructure.command.CommandResult;
+import org.ejbca.ui.cli.infrastructure.command.EjbcaCliUserCommandBase;
+import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
+import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
+import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
+import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
+import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
+import org.ejbca.util.keystore.P12toPEM;
 
 /**
  * This class generates keys and request certificates for all users with status NEW. The result is
@@ -142,10 +147,10 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
             final String keyAlg = parameters.get(END_ENTITY_KEY_ALG);
             final String keySpec = parameters.get(END_ENTITY_KEY_SPEC);
             if (StringUtils.isEmpty(keyAlg) && !StringUtils.isEmpty(keySpec)) {
-                log.info("If specifying --keyalg or --keyspec, both must be specified, see --help' for additional options.");                
+                log.info("If specifying --keyalg or --keyspec, both must be specified, see --help' for additional options.");
             }
             if (!StringUtils.isEmpty(keyAlg) && StringUtils.isEmpty(keySpec)) {
-                log.info("If specifying --keyalg or --keyspec, both must be specified, see --help' for additional options.");                
+                log.info("If specifying --keyalg or --keyspec, both must be specified, see --help' for additional options.");
             }
             if (!StringUtils.isEmpty(keyAlg) && !StringUtils.isEmpty(keySpec)) {
                 getProps().setKeyAlg(keyAlg);
@@ -184,12 +189,12 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
         return usekeyrecovery;
     }
 
-  
+
 
     /**
      * Sets the location where generated P12-files will be stored, full name
      * will be: mainStoreDir/username.p12.
-     * 
+     *
      * @param dir
      *            existing directory
      */
@@ -199,7 +204,7 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
 
     /**
      * Stores keystore.
-     * 
+     *
      * @param ks
      *            KeyStore
      * @param username
@@ -226,21 +231,19 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
 
         String keyStoreFilename = mainStoreDir + "/" + username;
 
-        if (keystoreType == SecConst.TOKEN_SOFT_JKS) {
+        if (keystoreType == EndEntityConstants.TOKEN_SOFT_JKS) {
             keyStoreFilename += ".jks";
         } else {
             keyStoreFilename += ".p12";
         }
 
         // If we should also create PEM-files, do that
-        if (keystoreType == SecConst.TOKEN_SOFT_PEM) {
+        if (keystoreType == EndEntityConstants.TOKEN_SOFT_PEM) {
             String PEMfilename = mainStoreDir + "/pem";
-            P12toPEM p12topem = new P12toPEM(ks, kspassword);
-            p12topem.setExportPath(PEMfilename);
-            p12topem.createPEM();
+            P12toPEM.createPEM(ks, kspassword, PEMfilename);
         } else {
             try (final FileOutputStream fileOutputStream = new FileOutputStream(keyStoreFilename);) {
-                ks.store(fileOutputStream, kspassword.toCharArray());
+                KeyStoreTools.storeKeyStore(ks, fileOutputStream, kspassword.toCharArray());
             }
         }
 
@@ -253,7 +256,7 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
     /**
      * Creates files for a user, sends request to CA, receives reply and creates
      * P12.
-     * 
+     *
      * @param username
      *            username
      * @param password
@@ -286,15 +289,14 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
         }
 
         X509Certificate cert = null;
-
+        EndEntityInformation userdata = EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityAccessSessionRemote.class).findUser(
+                getAuthenticationToken(), username);
         if (orgCert != null) {
             cert = orgCert;
             boolean finishUser = EjbRemoteHelper.INSTANCE.getRemoteSession(CaSessionRemote.class).getCAInfo(getAuthenticationToken(), caId)
                     .getFinishUser();
             if (finishUser) {
-                EndEntityInformation userdata = EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityAccessSessionRemote.class).findUser(
-                        getAuthenticationToken(), username);
-                EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityManagementSession.class).finishUser(userdata);
+                EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityManagementSessionRemote.class).finishUser(userdata);
             }
 
         } else {
@@ -303,31 +305,33 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
             String sigAlg = AlgorithmConstants.SIGALG_SHA256_WITH_RSA;
             if (getProps().getKeyAlg().equals("ECDSA")) {
                 sigAlg = AlgorithmConstants.SIGALG_SHA256_WITH_ECDSA;
-            } else if (getProps().getKeyAlg().equals("DSA")) {
-                sigAlg = AlgorithmConstants.SIGALG_SHA1_WITH_DSA;
             } else if (getProps().getKeyAlg().equalsIgnoreCase(AlgorithmConstants.SIGALG_ED25519)) {
                 sigAlg = AlgorithmConstants.SIGALG_ED25519;
             } else if (getProps().getKeyAlg().equalsIgnoreCase(AlgorithmConstants.SIGALG_ED448)) {
                 sigAlg = AlgorithmConstants.SIGALG_ED448;
-            } else if (getProps().getKeyAlg().equals(AlgorithmConstants.KEYALGORITHM_ECGOST3410)) {
-                sigAlg = AlgorithmConstants.SIGALG_GOST3411_WITH_ECGOST3410;
-            } else if (getProps().getKeyAlg().equals(AlgorithmConstants.KEYALGORITHM_DSTU4145)) {
-                sigAlg = AlgorithmConstants.SIGALG_GOST3411_WITH_DSTU4145;
             }
 
-            X509Certificate selfcert = CertTools.genSelfCert("CN=selfsigned", 1, null, keyPair.getPrivate(), keyPair.getPublic(), sigAlg, false);
+            X509Certificate selfcert = SimpleCertGenerator.forTESTLeafCert()
+                    .setSubjectDn("CN=selfsigned")
+                    .setIssuerDn("CN=selfsigned")
+                    .setValidityDays(1)
+                    .setIssuerPrivKey(keyPair.getPrivate())
+                    .setEntityPubKey(keyPair.getPublic())
+                    .setSignatureAlgorithm(sigAlg)
+                    .generateCertificate();
+
             cert = (X509Certificate) EjbRemoteHelper.INSTANCE.getRemoteSession(SignSessionRemote.class).createCertificate(getAuthenticationToken(),
                     username, password, selfcert);
         }
 
         // Make a certificate chain from the certificate and the CA-certificate
-        Certificate[] cachain = EjbRemoteHelper.INSTANCE.getRemoteSession(SignSessionRemote.class).getCertificateChain(caId).toArray(new Certificate[0]);
+        X509Certificate[] cachain = EjbRemoteHelper.INSTANCE.getRemoteSession(CaSessionRemote.class).getCertificateChain(caId).toArray(new X509Certificate[0]);
         // Verify CA-certificate
         if (CertTools.isSelfSigned(cachain[cachain.length - 1])) {
             try {
                 // Make sure we have BC certs, otherwise SHA256WithRSAAndMGF1
                 // will not verify (at least not as of jdk6)
-                Certificate cacert = CertTools.getCertfromByteArray(cachain[cachain.length - 1].getEncoded(), Certificate.class);
+                X509Certificate cacert = CertTools.getCertfromByteArray(cachain[cachain.length - 1].getEncoded(), X509Certificate.class);
                 cacert.verify(cacert.getPublicKey());
             } catch (GeneralSecurityException se) {
                 String errMsg = InternalEjbcaResources.getInstance().getLocalizedMessage("batch.errorrootnotverify");
@@ -342,8 +346,8 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
         try {
             // Make sure we have BC certs, otherwise SHA256WithRSAAndMGF1 will
             // not verify (at least not as of jdk6)
-            Certificate cacert = CertTools.getCertfromByteArray(cachain[0].getEncoded(), Certificate.class);
-            Certificate usercert = CertTools.getCertfromByteArray(cert.getEncoded(), Certificate.class);
+            X509Certificate cacert = CertTools.getCertfromByteArray(cachain[0].getEncoded(), X509Certificate.class);
+            X509Certificate usercert = CertTools.getCertfromByteArray(cert.getEncoded(), X509Certificate.class);
             usercert.verify(cacert.getPublicKey());
         } catch (GeneralSecurityException se) {
             String errMsg = InternalEjbcaResources.getInstance().getLocalizedMessage("batch.errorgennotverify");
@@ -357,7 +361,7 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
         }
 
         // Use CN if as alias in the keystore, if CN is not present use username
-        String alias = CertTools.getPartFromDN(CertTools.getSubjectDN(cert), "CN");
+        String alias = DnComponents.getPartFromDN(CertTools.getSubjectDN(cert), "CN");
         if (alias == null) {
             alias = username;
         }
@@ -365,12 +369,13 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
         // Store keys and certificates in keystore.
         KeyStore ks = null;
 
-        if (keystoreType == SecConst.TOKEN_SOFT_JKS) {
+        if (keystoreType == EndEntityConstants.TOKEN_SOFT_JKS) {
             ks = KeyTools.createJKS(alias, keyPair.getPrivate(), password, cert, cachain);
-        } else if (keystoreType == SecConst.TOKEN_SOFT_BCFKS) {
+        } else if (keystoreType == EndEntityConstants.TOKEN_SOFT_BCFKS) {
             ks = KeyTools.createBcfks(alias, keyPair.getPrivate(), cert, cachain);
         } else {
-            ks = KeyTools.createP12(alias, keyPair.getPrivate(), cert, cachain);
+            EndEntityProfile endEntityProfile = EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityProfileSessionRemote.class).getEndEntityProfile(userdata.getEndEntityProfileId());
+            ks = KeyTools.createP12(alias, keyPair.getPrivate(), cert, cachain, endEntityProfile.getP12Cipher());
         }
 
         storeKeyStore(ks, username, password, keystoreType);
@@ -383,7 +388,7 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
 
     /**
      * Recovers or generates new keys for the user and generates keystore
-     * 
+     *
      * @param data
      *            user data for user
      * @param keystoreType the type of keystore, one of the constants from {@link SecConst}
@@ -396,23 +401,29 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
         KeyPair rsaKeys = null;
         X509Certificate orgCert = null;
         if (getUseKeyRecovery() && keyrecoverflag) {
-            boolean reusecertificate = EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityProfileSessionRemote.class)
-                    .getEndEntityProfile(data.getEndEntityProfileId()).getReUseKeyRecoveredCertificate();
-            // Recover Keys
+            try {
+                Properties.setThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS, true);
+                boolean reusecertificate = EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityProfileSessionRemote.class)
+                        .getEndEntityProfile(data.getEndEntityProfileId()).getReUseKeyRecoveredCertificate();
+                // Recover Keys
 
-            KeyRecoveryInformation recoveryData = EjbRemoteHelper.INSTANCE.getRemoteSession(KeyRecoverySessionRemote.class).recoverKeys(
-                    getAuthenticationToken(), data.getUsername(), data.getEndEntityProfileId());
-            if (reusecertificate) {
-                EjbRemoteHelper.INSTANCE.getRemoteSession(KeyRecoverySessionRemote.class).unmarkUser(getAuthenticationToken(), data.getUsername());
-            }
-            if (recoveryData != null) {
-                rsaKeys = recoveryData.getKeyPair();
+                KeyRecoveryInformation recoveryData = EjbRemoteHelper.INSTANCE.getRemoteSession(KeyRecoverySessionRemote.class)
+                        .recoverKeys(getAuthenticationToken(), data.getUsername(), data.getEndEntityProfileId());
                 if (reusecertificate) {
-                    orgCert = (X509Certificate) recoveryData.getCertificate();
+                    EjbRemoteHelper.INSTANCE.getRemoteSession(KeyRecoverySessionRemote.class).unmarkUser(getAuthenticationToken(),
+                            data.getUsername());
                 }
-            } else {
-                String errMsg = InternalEjbcaResources.getInstance().getLocalizedMessage("batch.errornokeyrecoverydata", data.getUsername());
-                throw new Exception(errMsg);
+                if (recoveryData != null) {
+                    rsaKeys = recoveryData.getKeyPair();
+                    if (reusecertificate) {
+                        orgCert = (X509Certificate) recoveryData.getCertificate();
+                    }
+                } else {
+                    String errMsg = InternalEjbcaResources.getInstance().getLocalizedMessage("batch.errornokeyrecoverydata", data.getUsername());
+                    throw new Exception(errMsg);
+                }
+            } finally {
+                Properties.removeThreadOverride(CertificateConstants.ENABLE_UNSAFE_RSA_KEYS);
             }
         } else {
             rsaKeys = KeyTools.genKeys(getProps().getKeySpec(), getProps().getKeyAlg());
@@ -428,9 +439,9 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
         boolean ret = false;
         // get users Token Type.
         int tokentype = data.getTokenType();
-        boolean createJKS = (tokentype == SecConst.TOKEN_SOFT_JKS);
-        boolean createPEM = (tokentype == SecConst.TOKEN_SOFT_PEM);
-        boolean createP12 = tokentype == SecConst.TOKEN_SOFT_P12 || tokentype == SecConst.TOKEN_SOFT_BCFKS;
+        boolean createJKS = (tokentype == EndEntityConstants.TOKEN_SOFT_JKS);
+        boolean createPEM = (tokentype == EndEntityConstants.TOKEN_SOFT_PEM);
+        boolean createP12 = tokentype == EndEntityConstants.TOKEN_SOFT_P12 || tokentype == EndEntityConstants.TOKEN_SOFT_BCFKS;
         // Only generate supported tokens
         if (createP12 || createPEM || createJKS) {
             if (status == EndEntityConstants.STATUS_KEYRECOVERY) {
@@ -512,7 +523,7 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
 
     /**
      * Creates P12-files for all users with status in the local database.
-     * 
+     *
      * Since authentication tokens from the CLI are single use only, this method will take multiple (until a better design is reached).
      */
     private void createAllWithStatus(int status) throws Exception {
@@ -520,14 +531,14 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
             log.trace(">createAllWithStatus: " + status);
         }
         CryptoProviderTools.installBCProviderIfNotAvailable(); // If this is invoked directly
-        ArrayList<EndEntityInformation> result = new ArrayList<EndEntityInformation>();
+        ArrayList<EndEntityInformation> result = new ArrayList<>();
 
         boolean stopnow = false;
         do {
             for (EndEntityInformation data : EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityAccessSessionRemote.class)
                     .findAllBatchUsersByStatusWithLimit(status)) {
-                if (data.getTokenType() == SecConst.TOKEN_SOFT_JKS || data.getTokenType() == SecConst.TOKEN_SOFT_PEM
-                        || data.getTokenType() == SecConst.TOKEN_SOFT_P12) {
+                if (data.getTokenType() == EndEntityConstants.TOKEN_SOFT_JKS || data.getTokenType() == EndEntityConstants.TOKEN_SOFT_PEM
+                        || data.getTokenType() == EndEntityConstants.TOKEN_SOFT_P12) {
                     result.add(data);
                 }
             }
@@ -540,7 +551,7 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
 
             final GlobalConfigurationSessionRemote globalConfigurationSession = EjbRemoteHelper.INSTANCE.getRemoteSession(GlobalConfigurationSessionRemote.class);
             final GlobalCesecoreConfiguration globalConfiguration = (GlobalCesecoreConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCesecoreConfiguration.CESECORE_CONFIGURATION_ID);
-            
+
             if (result.size() > 0) {
                 if (result.size() < globalConfiguration.getMaximumQueryCount()) {
                     stopnow = true;
@@ -606,7 +617,7 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
 
     /**
      * Creates P12-files for one end entity in the local database.
-     * 
+     *
      * @param username
      *            username
      * @throws Exception
@@ -665,7 +676,7 @@ public class BatchMakeP12Command extends EjbcaCliUserCommandBase {
     /**
      * Return environment variable EJBCA_HOME or an empty string if the variable
      * isn't set.
-     * 
+     *
      * @return Environment variable EJBCA_HOME
      */
     private static String getHomeDir() {

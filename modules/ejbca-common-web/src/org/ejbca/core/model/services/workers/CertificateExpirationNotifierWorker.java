@@ -21,6 +21,7 @@ import java.util.Map;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificate.CertificateConstants;
@@ -28,7 +29,6 @@ import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.ejbca.core.ejb.ra.EndEntityAccessSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.ra.UserNotificationParamGen;
 import org.ejbca.core.model.services.ServiceExecutionFailedException;
 import org.ejbca.core.model.services.ServiceExecutionResult;
@@ -66,16 +66,16 @@ public class CertificateExpirationNotifierWorker extends EmailSendingWorker {
         certificateStoreSession = ((CertificateStoreSessionLocal) ejbs.get(CertificateStoreSessionLocal.class));
         final EndEntityAccessSessionLocal endEntityAccessSession = ((EndEntityAccessSessionLocal) ejbs.get(EndEntityAccessSessionLocal.class));
 
-        List<EmailCertData> userEmailQueue = new ArrayList<EmailCertData>();
-        List<EmailCertData> adminEmailQueue = new ArrayList<EmailCertData>();
+        List<EmailCertData> userEmailQueue = new ArrayList<>();
+        List<EmailCertData> adminEmailQueue = new ArrayList<>();
 
         // Build Query
-        Collection<String> cas = new ArrayList<String>();
+        Collection<String> cas = new ArrayList<>();
         Collection<Integer> caIds = getCAIdsToCheck(false);
         Collection<Integer> certificateProfileIds = getCertificateProfileIdsToCheck();
         if (!caIds.isEmpty()) {
-            //if caIds contains SecConst.ALLCAS, reassign caIds to contain just that.
-            if(caIds.contains(SecConst.ALLCAS)) {
+            //if caIds contains CAConstants.ALLCAS, reassign caIds to contain just that.
+            if(caIds.contains(CAConstants.ALLCAS)) {
                 caIds = caSession.getAllCaIds();
             }
             for(Integer caid : caIds) {
@@ -83,7 +83,7 @@ public class CertificateExpirationNotifierWorker extends EmailSendingWorker {
                 try {
                     caInfo = caSession.getCAInfo(getAdmin(), caid);
                     if(caInfo == null) {
-                        log.info(InternalEjbcaResources.getInstance().getLocalizedMessage("services.errorworker.errornoca", caid, null));
+                        log.info("CA with id " + caid + " does not exist. Has it been removed?");
                         continue;
                     }
                 }  catch (AuthorizationDeniedException e) {
@@ -158,7 +158,7 @@ public class CertificateExpirationNotifierWorker extends EmailSendingWorker {
                         if (userData != null) {
                             if (isSendToEndUsers()) {
                                 if (userData.getEmail() == null || userData.getEmail().trim().equals("")) {
-                                    log.info(InternalEjbcaResources.getInstance().getLocalizedMessage("services.errorworker.errornoemail", username));
+                                    log.info("Sending email notification to user " + username + " failed, no email address configured.");
                                 } else {
                                     // Populate end user message
                                     if(log.isDebugEnabled()) {
@@ -261,7 +261,7 @@ public class CertificateExpirationNotifierWorker extends EmailSendingWorker {
      */
     private Collection<Integer>getCertificateProfileIdsToCheck() {
         if (this.certificateProfileIds == null) {
-            this.certificateProfileIds = new ArrayList<Integer>();
+            this.certificateProfileIds = new ArrayList<>();
             String idString = properties.getProperty(PROP_CERTIFICATE_PROFILE_IDS_TO_CHECK);
             if (idString != null) {
                 for (String id : idString.split(";")) {

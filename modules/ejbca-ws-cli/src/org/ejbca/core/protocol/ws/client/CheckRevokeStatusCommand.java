@@ -16,12 +16,13 @@ package org.ejbca.core.protocol.ws.client;
 import java.math.BigInteger;
 
 import org.cesecore.certificates.crl.RevokedCertInfo;
-import org.cesecore.util.CertTools;
 import org.ejbca.core.protocol.ws.client.gen.AuthorizationDeniedException_Exception;
 import org.ejbca.core.protocol.ws.client.gen.RevokeStatus;
 import org.ejbca.ui.cli.ErrorAdminCommandException;
 import org.ejbca.ui.cli.IAdminCommand;
 import org.ejbca.ui.cli.IllegalAdminCommandException;
+
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Revokes a given certificate
@@ -56,7 +57,7 @@ public class CheckRevokeStatusCommand extends EJBCAWSRABaseCommand implements IA
             	System.exit(-1); // NOPMD, this is not a JEE app
             }
             
-            String issuerdn = CertTools.stringToBCDNString(args[ARG_ISSUERDN]);            
+            String issuerdn = DnComponents.stringToBCDNString(args[ARG_ISSUERDN]);            
             String certsn = getCertSN(args[ARG_CERTSN]);                                   
                    
             try{

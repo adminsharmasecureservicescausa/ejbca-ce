@@ -15,17 +15,17 @@ package org.ejbca.core.protocol.ws.client;
 
 import java.math.BigInteger;
 
-import org.cesecore.util.CertTools;
 import org.ejbca.core.protocol.ws.client.gen.AlreadyRevokedException_Exception;
 import org.ejbca.core.protocol.ws.client.gen.ApprovalException_Exception;
 import org.ejbca.core.protocol.ws.client.gen.AuthorizationDeniedException_Exception;
-import org.ejbca.core.protocol.ws.client.gen.DateNotValidException_Exception;
 import org.ejbca.core.protocol.ws.client.gen.RevokeBackDateNotAllowedForProfileException_Exception;
 import org.ejbca.core.protocol.ws.client.gen.RevokeStatus;
 import org.ejbca.core.protocol.ws.client.gen.WaitingForApprovalException_Exception;
 import org.ejbca.ui.cli.ErrorAdminCommandException;
 import org.ejbca.ui.cli.IAdminCommand;
 import org.ejbca.ui.cli.IllegalAdminCommandException;
+
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Revokes a given certificate
@@ -60,7 +60,7 @@ public class RevokeCertCommand extends EJBCAWSRABaseCommand implements IAdminCom
 				System.exit(-1); // NOPMD, it's not a JEE app
 			}
 
-			final String issuerdn = CertTools.stringToBCDNString(this.args[ARG_ISSUERDN]);
+			final String issuerdn = DnComponents.stringToBCDNString(this.args[ARG_ISSUERDN]);
 			final String certsn = getCertSN(this.args[ARG_CERTSN]);
 			final int reason = getRevokeReason(this.args[ARG_REASON]);
 			final String time = this.args.length>ARG_TIME ? this.args[ARG_TIME] : null;
@@ -82,9 +82,6 @@ public class RevokeCertCommand extends EJBCAWSRABaseCommand implements IAdminCom
 				getPrintStream().println("The revocation request has been sent for approval.");
 			} catch (ApprovalException_Exception e) {
 				getPrintStream().println("This revocation has already been requested.");
-			} catch (DateNotValidException_Exception e) {
-				getPrintStream().println(e.getMessage());
-				getPrintStream().println(justRevoke);
 			} catch (RevokeBackDateNotAllowedForProfileException_Exception e) {
 				getPrintStream().println(e.getMessage());
 				getPrintStream().println(justRevoke);

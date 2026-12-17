@@ -15,12 +15,9 @@ package org.cesecore.keys.token;
 import java.util.List;
 import java.util.Map;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
-/**
- * 
- * @version $Id$
- */
+
 @Local
 public interface CryptoTokenSessionLocal extends CryptoTokenSession {
 
@@ -47,4 +44,16 @@ public interface CryptoTokenSessionLocal extends CryptoTokenSession {
 
     /** @return true if the specified name is used by exactly one CryptoToken and that cryptoToken has the same id (checks the database, not the cache) */
     boolean isCryptoTokenNameUsedByIdOnly(String cryptoTokenName, int cryptoTokenId);
+
+    /** clear one item from cache */
+    void flushId(Integer id);
+
+    /**
+     * Checks whether the database contains any crypto tokens of a type not supported in Community Edition.
+     * Only {@link SoftCryptoToken} and {@link NullCryptoToken} are supported in Community Edition.
+     * Used at startup to detect HSM token types that require Enterprise Edition.
+     *
+     * @return true if at least one crypto token with a non-CE-supported type exists in the database
+     */
+    boolean hasNonCeSupportedTokenTypes();
 }

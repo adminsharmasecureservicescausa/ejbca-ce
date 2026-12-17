@@ -18,12 +18,20 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
+import jakarta.xml.bind.annotation.XmlAccessType;
+import jakarta.xml.bind.annotation.XmlAccessorType;
+import jakarta.xml.bind.annotation.XmlType;
+
 /**
- * Class used to represent userdatasource in the WebService API.
- * because of profile names is used instead of ID's.
+ * Class used to represent userdatasource in the WebService API because profile names are used instead of ID's.
  * 
- * @version $Id$
  */
+@XmlAccessorType(XmlAccessType.FIELD)
+@XmlType(name = "userDataSourceVOWS", propOrder = {
+        "isModifyable",
+        "userDataVOWS"
+})
+@Deprecated(since = "9.3")
 public class UserDataSourceVOWS implements Serializable{
 
 	private static final long serialVersionUID = 4582471233805101416L;

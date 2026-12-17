@@ -20,7 +20,10 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 
-import org.apache.commons.lang.StringUtils;
+import com.nimbusds.jwt.JWTClaimsSet;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
+import org.apache.log4j.Logger;
 
 /**
  * OAuth2 principal that contains the JWT claim attributes.
@@ -41,19 +44,26 @@ public class OAuth2Principal implements Principal, Serializable {
     private final String email;
     private final boolean emailVerified;
     private HashSet<String> roles;
+    private HashSet<String> kfRoles;
+    private final String givenName;
+    private final String familyName;
+    private final String keyId;
 
-    private OAuth2Principal(int oauthProviderId, String issuer, String subject, String oid, Collection<String> audience, String preferredUsername, String name,
-            String email, final boolean emailVerified, Collection<String> roles) {
-        this.oauthProviderId = oauthProviderId;
-        this.issuer = issuer;
-        this.subject = subject;
-        this.oid = oid;
-        this.audience = audience != null ? audience : Collections.emptySet();
-        this.preferredUsername = preferredUsername;
-        this.name = name;
-        this.email = email;
-        this.emailVerified = emailVerified;
-        this.roles = new HashSet<>(roles);
+    private OAuth2Principal(final Builder builder) {
+        this.oauthProviderId = builder.oauthProviderId;
+        this.issuer = builder.issuer;
+        this.subject = builder.subject;
+        this.oid = builder.oid;
+        this.audience = builder.audience != null ? builder.audience : Collections.emptySet();
+        this.preferredUsername = builder.preferredUsername;
+        this.name = builder.name;
+        this.email = builder.email;
+        this.emailVerified = builder.emailVerified;
+        this.roles = new HashSet<>(builder.roles);
+        this.kfRoles = new HashSet<>(builder.kfRoles);
+        this.givenName = builder.givenName;
+        this.familyName = builder.familyName;
+        this.keyId = builder.keyId;
     }
 
     /**
@@ -70,6 +80,7 @@ public class OAuth2Principal implements Principal, Serializable {
     }
 
     public String getDisplayName() {
+        if (StringUtils.isNotBlank(givenName) && StringUtils.isNotBlank(familyName)) return givenName + " " + familyName;
         if (StringUtils.isNotBlank(name)) return name; // prefer display name over username
         if (StringUtils.isNotBlank(preferredUsername)) return preferredUsername;
         if (StringUtils.isNotBlank(email)) return email;
@@ -89,6 +100,10 @@ public class OAuth2Principal implements Principal, Serializable {
     /** Returns the audience list (corresponding to the "aud" attribute in the token). Never null. */
     public Collection<String> getAudience() { return audience; }
 
+    public String getKeyId() {
+        return keyId;
+    }
+
     public String getPreferredUsername() { return preferredUsername; }
     public String getEmail() { return email; }
     public String getNameAttribute() { return name; }
@@ -96,7 +111,15 @@ public class OAuth2Principal implements Principal, Serializable {
 
     @Override
     public String toString() {
-        return "[OAuth2 Principal, iss:" + issuer + " sub:" + subject + " oid:" + oid + " aud:" + audience + " roles:" + roles + "]";
+        return "[OAuth2 Principal, iss:" + issuer +
+                " givenName:" + givenName +
+                " familyName:" + familyName +
+                " sub:" + subject +
+                " oid:" + oid +
+                " aud:" + audience +
+                " roles:" + roles +
+                " kf.roles" + kfRoles +
+                " email: " + email + "]";
     }
 
     @Override
@@ -104,20 +127,29 @@ public class OAuth2Principal implements Principal, Serializable {
         if (obj == this) {
             return true;
         }
-        if (!(obj instanceof OAuth2Principal)) {
+        if (!(obj instanceof OAuth2Principal other)) {
             return false;
         }
-        final OAuth2Principal other = (OAuth2Principal)obj;
-        return StringUtils.equals(subject, other.subject) &&
-                StringUtils.equals(issuer, other.issuer) &&
-                StringUtils.equals(oid, other.oid) &&
-                roles.equals(roles) &&
-                audience.equals(other.audience);
+        return oauthProviderId == other.oauthProviderId &&
+                Strings.CS.equals(issuer, other.issuer) &&
+                Strings.CS.equals(subject, other.subject) &&
+                Strings.CS.equals(oid, other.oid) &&
+                audience.equals(other.audience) &&
+                Strings.CS.equals(preferredUsername, other.preferredUsername) &&
+                Strings.CS.equals(name, other.name) &&
+                Strings.CS.equals(email, other.email) &&
+                emailVerified == other.emailVerified &&
+                roles.equals(other.roles) &&
+                kfRoles.equals(other.kfRoles) &&
+                StringUtils.equals(givenName, other.givenName) &&
+                StringUtils.equals(familyName, other.familyName) &&
+                StringUtils.equals(keyId, other.keyId);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(subject, issuer, audience, roles);
+        return Objects.hash(oauthProviderId, issuer, subject, oid, audience, preferredUsername, name, email,
+                emailVerified, roles, kfRoles, givenName, familyName);
     }
 
     public static Builder builder() {
@@ -125,6 +157,7 @@ public class OAuth2Principal implements Principal, Serializable {
     }
 
     public static class Builder {
+        private static final Logger log = Logger.getLogger(Builder.class);
         private int oauthProviderId;
         private String issuer;
         private String subject;
@@ -134,9 +167,13 @@ public class OAuth2Principal implements Principal, Serializable {
         private String name;
         private String email;
         private boolean emailVerified;
-        private Collection<String> roles = new HashSet<>();
+        private final Collection<String> roles = new HashSet<>();
+        private final Collection<String> kfRoles = new HashSet<>();
+        private String givenName;
+        private String familyName;
+        private String keyId;
 
-        public Builder setOauthProviderId(int oauthProviderId) {
+        public Builder setOauthProviderId(final int oauthProviderId) {
             this.oauthProviderId = oauthProviderId;
             return this;
         }
@@ -158,11 +195,11 @@ public class OAuth2Principal implements Principal, Serializable {
             this.audience = audience;
             return this;
         }
-        public Builder setPreferredUsername(String preferredUsername) {
+        public Builder setPreferredUsername(final String preferredUsername) {
             this.preferredUsername = preferredUsername;
             return this;
         }
-        public Builder setEmail(String email) {
+        public Builder setEmail(final String email) {
             this.email = email;
             return this;
         }
@@ -175,16 +212,65 @@ public class OAuth2Principal implements Principal, Serializable {
             return this;
         }
 
-        public OAuth2Principal build() {
-            return new OAuth2Principal(oauthProviderId, issuer, subject, oid, audience, preferredUsername, name, email, emailVerified, roles);
+        public Builder setGivenName(final String givenName) {
+            this.givenName = givenName;
+            return this;
         }
 
-        public void addRole(String role) {
-            roles.add(role);
+        public Builder setFamilyName(final String familyName) {
+            this.familyName = familyName;
+            return this;
+        }
+
+        public Builder setKeyId(final String keyId) {
+            this.keyId = keyId;
+            return this;
+        }
+
+        public OAuth2Principal build() {
+            return new OAuth2Principal(this);
+        }
+
+        public Builder addRoles(final JWTClaimsSet claims) {
+            roles.addAll(extractClaims(claims, "roles"));
+            return this;
+        }
+
+        public Builder addKfRoles(final JWTClaimsSet claims) {
+            kfRoles.addAll(extractClaims(claims, "kf.roles"));
+            return this;
+        }
+
+        private Collection<String> extractClaims(final JWTClaimsSet claims, final String key) {
+            final Collection<String> result = new HashSet<>();
+
+            // extract claims if they exist in the JWT and are of the expected type.  All this type checking may be overly paranoid,
+            // but this is an external value used in authentication, and there's no schema for JSON
+            if (!claims.getClaims().containsKey(key)) {
+                return result;
+            }
+            final Object rolesClaimObject = claims.getClaim(key);
+            if (rolesClaimObject instanceof Collection) {
+                ((Collection<?>) rolesClaimObject).forEach(r -> {
+                    if (r instanceof String) {
+                        result.add((String) r);
+                    }
+                });
+            } else {
+                if (log.isDebugEnabled()) {
+                    log.debug(String.format("unexpected type of '%s' claim: %s", key, rolesClaimObject.getClass()));
+                }
+            }
+
+            return result;
         }
     }
 
     public Set<String> getRoles() {
         return roles;
+    }
+
+    public Set<String> getKfRoles() {
+        return kfRoles;
     }
 }

@@ -24,8 +24,8 @@ import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.certificates.ca.CaSession;
+import org.cesecore.config.GlobalEndEntityProfileConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSession;
-import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSession;
 import org.ejbca.core.model.approval.ApprovalDataVO;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
@@ -33,10 +33,26 @@ import org.ejbca.core.model.authorization.AccessRulesConstants;
 /**
  * A class that looks up the which CA:s or end entity profiles the administrator is authorized to view.
  *
- * @version $Id$
  */
 public class RAAuthorization implements Serializable {
 
+    /**
+     * Compare strings without case to start, then case sensitive.  Needs to be serializable
+     * since views keep the related TreeMap as member variables.
+     */
+    static public class CaseInsensitiveFirst implements Comparator<String>, Serializable {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public int compare(String o1, String o2) {
+            int result = o1.compareToIgnoreCase(o2);
+            if (result == 0) {
+                result = o1.compareTo(o2);
+            }
+            return result;
+        }
+    }
+    
     private static final long serialVersionUID = -3195162814492440326L;
     private String authendentityprofilestring = null;
     private TreeMap<String, String> authprofilenames = null;
@@ -103,8 +119,8 @@ public class RAAuthorization implements Serializable {
         }
 
     	String endentityauth = null;
-        GlobalConfiguration globalconfiguration = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
-        if (globalconfiguration.getEnableEndEntityProfileLimitations()){
+        final GlobalEndEntityProfileConfiguration globalEEPConfiguration = (GlobalEndEntityProfileConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalEndEntityProfileConfiguration.EEP_CONFIGURATION_ID);
+        if (globalEEPConfiguration.getEnableEndEntityProfileLimitations()){
         	endentityauth = getEndEntityProfileAuthorizationString(true, endentityAccessRule);
         	if(authorizedToApproveCAActions && authorizedToApproveRAActions){
         		endentityauth = getEndEntityProfileAuthorizationString(true, endentityAccessRule);
@@ -153,16 +169,7 @@ public class RAAuthorization implements Serializable {
 
     public TreeMap<String, String> getAuthorizedEndEntityProfileNames(final String endentityAccessRule) {
     	if (authprofilenames==null){
-            authprofilenames = new TreeMap<String, String>(new Comparator<String>() {
-                @Override
-                public int compare(String o1, String o2) {
-                    int result = o1.compareToIgnoreCase(o2);
-                    if (result == 0) {
-                        result = o1.compareTo(o2);
-                    }
-                    return result;
-                }
-            });
+            authprofilenames = new TreeMap<>(new CaseInsensitiveFirst());
     		final Map<Integer, String> idtonamemap = endEntityProfileSession.getEndEntityProfileIdToNameMap();
     		for (final Integer id : endEntityProfileSession.getAuthorizedEndEntityProfileIds(admin, endentityAccessRule)) {
                 authprofilenames.put(idtonamemap.get(id), String.valueOf(id));

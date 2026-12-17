@@ -13,6 +13,7 @@
 
 package org.ejbca.core.protocol.cmp;
 
+import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.InvalidKeyException;
@@ -22,9 +23,8 @@ import java.security.NoSuchProviderException;
 import java.util.Arrays;
 import java.util.List;
 
-import javax.ejb.EJBException;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
@@ -34,7 +34,6 @@ import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.asn1.x9.ECNamedCurveTable;
 import org.bouncycastle.asn1.x9.X962Parameters;
 import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
-import org.cesecore.CesecoreException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSession;
@@ -53,11 +52,7 @@ import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.certificates.endentity.ExtendedInformation;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.config.CmpConfiguration;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.ejb.EjbBridgeSessionLocal;
@@ -69,7 +64,6 @@ import org.ejbca.core.ejb.ra.EndEntityAccessSession;
 import org.ejbca.core.ejb.ra.EndEntityExistsException;
 import org.ejbca.core.ejb.ra.EndEntityManagementSession;
 import org.ejbca.core.model.InternalEjbcaResources;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.ca.AuthLoginException;
 import org.ejbca.core.model.ra.NotFoundException;
@@ -82,6 +76,15 @@ import org.ejbca.core.protocol.cmp.authentication.ICMPAuthenticationModule;
 import org.ejbca.core.protocol.cmp.authentication.VerifyPKIMessage;
 import org.ejbca.util.passgen.IPasswordGenerator;
 import org.ejbca.util.passgen.PasswordGeneratorFactory;
+
+import com.keyfactor.CesecoreException;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyTools;
+
+import jakarta.ejb.EJBException;
 
 /**
  * Message handler for certificate request messages in the CRMF format.
@@ -167,7 +170,7 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
         }
         if (result == null) {
             // ECA-6435 Overwrite the EE DN with the request DN fails here, independent from CertificateProile.setAllowDnOverride, 
-            // if the request DN does not contain the VCs DN component to extract, but fails anyway (see VendorAuthenticationTest.test3GPPModeWithUserFromVendorCertUIDOrRequestFullDN()).
+            // if the request DN does not contain the VCs DN component to extract, but fails anyway (see VendorAuthenticationSystemTest.test3GPPModeWithUserFromVendorCertUIDOrRequestFullDN()).
             result = getEndEntityByDn(dn);
         }
         return result;
@@ -188,7 +191,8 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
                     if (LOG.isDebugEnabled()) {
                         LOG.debug("CRMF request message header has protection alg: " + crmfreq.getHeader().getProtectionAlg().getAlgorithm().getId());
                     }
-                    crmfreq.setPreferredDigestAlg(AlgorithmTools.getDigestFromSigAlg(crmfreq.getHeader().getProtectionAlg().getAlgorithm().getId()));
+                    // We don't need a default digest algorithm, if setPreferredDigestAlg is null, the sender cert's algorithm will be used
+                    crmfreq.setPreferredDigestAlg(AlgorithmTools.getDigestFromSigAlgAndHandleParameters(crmfreq.getHeader().getProtectionAlg(), null));
                 } else if (LOG.isDebugEnabled()) {
                     LOG.debug("CRMF request message header has no protection alg, using default alg in response.");
                 }
@@ -216,7 +220,7 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
 						if(authenticationModule == null) {
 						    String errmsg = messageVerifyer.getErrorMessage();
 						    LOG.info(errmsg);
-						    return CmpMessageHelper.createUnprotectedErrorMessage(cmpRequestMessage, FailInfo.BAD_REQUEST, errmsg);
+						    return sendSignedErrorMessage(cmpRequestMessage, FailInfo.BAD_REQUEST, errmsg);
 						}
 						
 						crmfreq.setPassword(authenticationModule.getAuthenticationString());
@@ -224,7 +228,7 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
 		                enrichWithServerGeneratedKeyOrThrow(crmfreq, endEntityInformation.getCertificateProfileId());
 		                resp = signSession.createCertificate(admin, crmfreq, CmpResponseMessage.class, endEntityInformation);
 					} else {
-						final String errMsg = INTRES.getLocalizedMessage("cmp.infonouserfordn", dn);
+						final String errMsg = INTRES.getLocalizedMessage("cmp.infonouserfordn", LogRedactionUtils.getSubjectDnLogSafe(dn));
 						LOG.info(errMsg);						
 		                // If we didn't find the entity return error message
 		                final String failText = INTRES.getLocalizedMessage("ra.wrongusernameorpassword");
@@ -246,29 +250,29 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
 		} catch (NoSuchProviderException e) {
 		    // Thrown checking for the public key in the request, if this is thrown there is something missing in the system 
             final String errMsg = INTRES.getLocalizedMessage(CMP_ERRORGENERAL, e.getMessage());
-            LOG.error(errMsg, e);    
-            resp = CmpMessageHelper.createUnprotectedErrorMessage(cmpRequestMessage, FailInfo.SYSTEM_UNAVAILABLE, e.getMessage());
+            LOG.error(errMsg, e);
+                resp = sendSignedErrorMessage(cmpRequestMessage, FailInfo.SYSTEM_UNAVAILABLE, e.getMessage());
 		} catch (AuthorizationDeniedException | AuthLoginException e) {
 			final String errMsg = INTRES.getLocalizedMessage(CMP_ERRORGENERAL, e.getMessage());
 			LOG.info(errMsg, e);	
-			resp = CmpMessageHelper.createUnprotectedErrorMessage(cmpRequestMessage, FailInfo.NOT_AUTHORIZED, e.getMessage());
+                resp = sendSignedErrorMessage(cmpRequestMessage, FailInfo.NOT_AUTHORIZED, e.getMessage());
 		} catch (CADoesntExistsException e) {
 			final String errMsg = INTRES.getLocalizedMessage(CMP_ERRORGENERAL, e.getMessage());
 			LOG.info(errMsg, e); // info because this is something we should expect and we handle it	
-			resp = CmpMessageHelper.createUnprotectedErrorMessage(cmpRequestMessage, FailInfo.WRONG_AUTHORITY, e.getMessage());
+                resp = sendSignedErrorMessage(cmpRequestMessage, FailInfo.WRONG_AUTHORITY, e.getMessage());
 		} catch (SignRequestSignatureException e) {
 			final String errMsg = INTRES.getLocalizedMessage(CMP_ERRORGENERAL, e.getMessage());
 			LOG.info(errMsg, e); // info because this is something we should expect and we handle it
-			resp = CmpMessageHelper.createUnprotectedErrorMessage(cmpRequestMessage, FailInfo.BAD_POP, e.getMessage());
+                resp = sendSignedErrorMessage(cmpRequestMessage, FailInfo.BAD_POP, e.getMessage());
         } catch (InvalidKeyException | NoSuchAlgorithmException | InvalidAlgorithmParameterException | CesecoreException | EjbcaException | CertificateExtensionException e) {
             // Thrown checking for the public key in the request, if these are thrown there is something wrong with the key in the request
-            final String errMsg = INTRES.getLocalizedMessage(CMP_ERRORGENERAL, e.getMessage());
-            LOG.info(errMsg, e); // info because this is something we should expect and we handle it
-            resp = CmpMessageHelper.createUnprotectedErrorMessage(cmpRequestMessage, FailInfo.BAD_REQUEST, e.getMessage());
+            final String errMsg = INTRES.getLocalizedMessage(CMP_ERRORGENERAL, LogRedactionUtils.getRedactedMessage(e.getMessage()));
+            LOG.info(errMsg, LogRedactionUtils.getRedactedException(e)); // info because this is something we should expect and we handle it
+            resp = sendSignedErrorMessage(cmpRequestMessage, FailInfo.BAD_REQUEST, e.getMessage());
         } catch (EJBException e) {
 			// Fatal error
 			final String errMsg = INTRES.getLocalizedMessage(CMP_ERRORADDUSER);
-			LOG.error(errMsg, e);			
+			LOG.error(errMsg, LogRedactionUtils.getRedactedException(e));			
 			resp = null;
 		}
         if (LOG.isTraceEnabled()) {
@@ -321,8 +325,8 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
         ICMPAuthenticationModule authenticationModule = messageVerifyer.getUsedAuthenticationModule(crmfreq.getPKIMessage(),  null,  authenticated);
         if (authenticationModule == null) {
             String errmsg = messageVerifyer.getErrorMessage();
-            LOG.info(errmsg);
-            return CmpMessageHelper.createUnprotectedErrorMessage(crmfreq, FailInfo.BAD_REQUEST, errmsg);
+            LOG.info(LogRedactionUtils.getRedactedMessage(errmsg, eeProfileId));
+            return sendSignedErrorMessage(crmfreq, FailInfo.BAD_REQUEST, errmsg);
         }        
         // Create a username and password and register the new user in EJBCA
         final UsernameGenerator gen = UsernameGenerator.getInstance(this.usernameGenParams);      
@@ -334,15 +338,16 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
         //Only run if value hasn't been set in CAInfo, which should be done during the 7.4.0 upgrade
         if (!StringUtils.isEmpty(preProcessorClass) && StringUtils.isEmpty(cainfo.getRequestPreProcessor())) {
             try {
-                ExtendedUserDataHandler extendedUserDataHandler = (ExtendedUserDataHandler) Class.forName(preProcessorClass).newInstance();
+                ExtendedUserDataHandler extendedUserDataHandler = (ExtendedUserDataHandler) Class.forName(preProcessorClass).getDeclaredConstructor().newInstance();
                 req = extendedUserDataHandler.processRequestMessage(crmfreq, certProfileName);
-            } catch (InstantiationException | IllegalAccessException | ClassNotFoundException e) {
+            } catch (InstantiationException | IllegalAccessException | ClassNotFoundException | IllegalArgumentException | InvocationTargetException
+                    | NoSuchMethodException | SecurityException e) {
                 throw new IllegalStateException("Request Preprocessor implementation " + preProcessorClass + " could not be instansiated.");
             }
         } else {
             req = crmfreq;
         }
-        // Don't convert this DN to an ordered EJBCA DN string with CertTools.stringToBCDNString because we don't want double escaping of some characters
+        // Don't convert this DN to an ordered EJBCA DN string with DnComponents.stringToBCDNString because we don't want double escaping of some characters
         final X500Name dnname = req.getRequestX500Name();
         if (dnname == null) {
             final String nullMsg = "Request DN Name can not be null";
@@ -353,14 +358,14 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
                     this.responseProt);
         }
         if (LOG.isDebugEnabled()) {
-            LOG.debug("Creating username from base dn: " + dnname.toString());
+            LOG.debug("Creating username from base dn: " + LogRedactionUtils.getSubjectDnLogSafe(dnname.toString(), eeProfileId));
         }
         final String username = StringTools.stripUsername(gen.generateUsername(dnname.toString()));
         final String pwd;
-        if (StringUtils.equals(authenticationModule.getName(), CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE)) {
+        if (Strings.CS.equals(authenticationModule.getName(), CmpConfiguration.AUTHMODULE_ENDENTITY_CERTIFICATE)) {
             pwd = authenticationModule.getAuthenticationString();
-        } else if (StringUtils.equals(authenticationModule.getName(), CmpConfiguration.AUTHMODULE_HMAC)) {
-            if (StringUtils.equals(this.userPwdParams, "random")) {
+        } else if (Strings.CS.equals(authenticationModule.getName(), CmpConfiguration.AUTHMODULE_HMAC)) {
+            if (Strings.CS.equals(this.userPwdParams, "random")) {
                 if (LOG.isDebugEnabled()) {
                     LOG.debug("Setting 12 char random user password.");
                 }
@@ -376,12 +381,12 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
             //This should not run since an error would have occurred earlier if the authentication module was unknown 
             final String errMsg = "Unknown authentication module.";
             LOG.error(errMsg);
-            return CmpMessageHelper.createUnprotectedErrorMessage(crmfreq, FailInfo.BAD_MESSAGE_CHECK, errMsg);
+            return sendSignedErrorMessage(crmfreq, FailInfo.BAD_MESSAGE_CHECK, errMsg);
         }
         // AltNames may be in the request template
         final String altNames = req.getRequestAltNames();
-        final List<String> emails = CertTools.getEmailFromDN(altNames);
-        emails.addAll(CertTools.getEmailFromDN(dnname.toString()));
+        final List<String> emails = DnComponents.getEmailFromDN(altNames);
+        emails.addAll(DnComponents.getEmailFromDN(dnname.toString()));
         // Use rfc822name or first SubjectDN email address as user email address if available
         final String email = emails.isEmpty() ? null : emails.get(0);
         ExtendedInformation ei = null;
@@ -399,29 +404,46 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
         }
         final EndEntityInformation userdata = new EndEntityInformation(username, dnname.toString(), caId, altNames, email,
                 EndEntityConstants.STATUS_NEW, new EndEntityType(EndEntityTypes.ENDUSER), eeProfileId, certProfileId, null, null,
-                SecConst.TOKEN_SOFT_BROWSERGEN, ei);
+                EndEntityConstants.TOKEN_USERGEN, ei);
         userdata.setPassword(pwd);
         // Set so we have the right params in the call to processCertReq. 
         // Username and pwd in the EndEntityInformation and the IRequestMessage must match
         crmfreq.setUsername(username);
         crmfreq.setPassword(pwd);
         // Set all protection parameters
-        CmpPbeVerifyer verifyer = null;
-        if (StringUtils.equals(authenticationModule.getName(), CmpConfiguration.AUTHMODULE_HMAC)) {
+        CmpMessageProtectionVerifyer verifyer = null;
+        if (Strings.CS.equals(authenticationModule.getName(), CmpConfiguration.AUTHMODULE_HMAC)) {
             final HMACAuthenticationModule hmacmodule = (HMACAuthenticationModule) authenticationModule;
-            verifyer = hmacmodule.getCmpPbeVerifyer();
-            final String pbeDigestAlg = verifyer.getOwfOid();
-            final String pbeMacAlg = verifyer.getMacOid();
-            final int pbeIterationCount = verifyer.getIterationCount();
-            final String raSecret = verifyer.getLastUsedRaSecret();
-            if (LOG.isDebugEnabled()) {
-                LOG.debug("responseProt=" + this.responseProt + ", pbeDigestAlg=" + pbeDigestAlg + ", pbeMacAlg=" + pbeMacAlg + ", keyId=" + keyId
-                        + ", raSecret=" + (raSecret == null ? "null" : "not null"));
+            verifyer = hmacmodule.getPasswordBasedProtectionVerifyer();
+            if (verifyer instanceof CmpPbeVerifyer) { 
+                final CmpPbeVerifyer pbeVerifyer = (CmpPbeVerifyer) verifyer;
+                final String pbeDigestAlg = pbeVerifyer.getOwfOid();
+                final String pbeMacAlg = pbeVerifyer.getMacOid();
+                final int pbeIterationCount = pbeVerifyer.getIterationCount();
+                final String raSecret = pbeVerifyer.getLastUsedRaSecret();
+                if (LOG.isDebugEnabled()) {
+                    LOG.debug("responseProt=" + this.responseProt + ", pbeDigestAlg=" + pbeDigestAlg + ", pbeMacAlg=" + pbeMacAlg + ", keyId=" + keyId
+                            + ", raSecret=" + (raSecret == null ? "null" : "not null"));
+                }
+                if (Strings.CS.equals(this.responseProt, "pbe")) {
+                    crmfreq.setPbeParameters(keyId, raSecret, pbeDigestAlg, pbeMacAlg, pbeIterationCount);
+                }
+            } else if (verifyer instanceof CmpPbmac1Verifyer) {
+                final CmpPbmac1Verifyer pbmac1Verifyer = (CmpPbmac1Verifyer) verifyer;
+                final String pbmac1PrfAlg = pbmac1Verifyer.getPrfOid();
+                final String pbmac1MacAlg = pbmac1Verifyer.getMacOid();
+                final int pbmac1IterationCount = pbmac1Verifyer.getIterationCount();
+                final int pbmac1DkLen = pbmac1Verifyer.getDkLen();
+                final String raSecret = pbmac1Verifyer.getLastUsedRaSecret();
+                if (LOG.isDebugEnabled()) {
+                    LOG.debug("responseProt=" + this.responseProt + ", pbmac1PrfAlg=" + pbmac1PrfAlg + ", pbmac1MacAlg=" + pbmac1MacAlg
+                            + ", keyId=" + keyId + ", raSecret=" + (raSecret == null ? "null" : "not null"));
+                }
+                if (Strings.CS.equals(this.responseProt, "pbe")) {
+                    crmfreq.setPbmac1Parameters(keyId, raSecret, pbmac1PrfAlg, pbmac1MacAlg, pbmac1IterationCount, pbmac1DkLen);
+                }
             }
 
-            if (StringUtils.equals(this.responseProt, "pbe")) {
-                crmfreq.setPbeParameters(keyId, raSecret, pbeDigestAlg, pbeMacAlg, pbeIterationCount);
-            }
         }
         try {
             // Do we have a public key in the request? If not we may be trying to do server generated keys
@@ -463,15 +485,15 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
             resp = CmpMessageHelper.createErrorMessage(crmfreq, FailInfo.SYSTEM_UNAVAILABLE, e.getMessage(), requestId, requestType, null, keyId,
                     this.responseProt);
         } catch (EndEntityProfileValidationException e) {
-            LOG.info(INTRES.getLocalizedMessage(CMP_ERRORADDUSER, username), e);
+            LOG.info(INTRES.getLocalizedMessage(CMP_ERRORADDUSER, username), LogRedactionUtils.getRedactedException(e, eeProfileId));
             resp = CmpMessageHelper.createErrorMessage(crmfreq, FailInfo.INCORRECT_DATA, e.getMessage(), requestId, requestType, verifyer, keyId,
                     this.responseProt);
         } catch (ApprovalException | EndEntityExistsException e) {
-            LOG.info(INTRES.getLocalizedMessage(CMP_ERRORADDUSER, username), e);
+            LOG.info(INTRES.getLocalizedMessage(CMP_ERRORADDUSER, username), LogRedactionUtils.getRedactedException(e, eeProfileId));
             resp = CmpMessageHelper.createErrorMessage(crmfreq, FailInfo.NOT_AUTHORIZED, e.getMessage(), requestId, requestType, verifyer, keyId,
                     this.responseProt);
         } catch (CertificateExtensionException e) {
-            LOG.info(INTRES.getLocalizedMessage(CMP_ERRORADDUSER, username), e);
+            LOG.info(INTRES.getLocalizedMessage(CMP_ERRORADDUSER, username), LogRedactionUtils.getRedactedException(e, eeProfileId));
             resp = CmpMessageHelper.createErrorMessage(crmfreq, FailInfo.BAD_REQUEST, e.getMessage(), requestId, requestType, verifyer, keyId,
                     this.responseProt);
         }
@@ -548,9 +570,7 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
                     } else {
                         try {
                             X962Parameters params = X962Parameters.getInstance(pkInfo.getAlgorithm().getParameters());
-                            if (params.isImplicitlyCA()) {
-                                LOG.debug("ECDSA key generation parameters is implicitlyCA, will try to use certificate profile parameters.");
-                            } else if (params.isNamedCurve()) {
+                            if (params.isNamedCurve()) {
                                 ASN1ObjectIdentifier oid = ASN1ObjectIdentifier.getInstance(params.getParameters());
                                 final String curveName = ECNamedCurveTable.getName(oid);
                                 if (curveName == null) {
@@ -578,7 +598,7 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
                                 curves.clear();
                                 curves.add(curveName);
                             } else {
-                                final String msg = "ECDSA key generation requested, but X962Parameters is none of the supported options implicitlyCA or namedCurve";
+                                final String msg = "ECDSA key generation requested, but X962Parameters is not a namedCurve";
                                 throw new InvalidKeyException(msg);                                                                                                            
                             }
                         } catch (IllegalArgumentException e) {
@@ -647,13 +667,14 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
     private EndEntityInformation getEndEntityByDn(String dn) throws AuthorizationDeniedException {
 	    EndEntityInformation endEntityInformation = null;
 	    if (LOG.isDebugEnabled()) {
-	        LOG.debug("looking for user with dn: "+dn);
+	        LOG.debug("looking for user with dn: "+ LogRedactionUtils.getSubjectDnLogSafe(dn));
 	    }
 	    List<EndEntityInformation> endEntityInformations = endEntityAccessSession.findUserBySubjectDN(admin, dn);
 	    if (!endEntityInformations.isEmpty()) {
 	        endEntityInformation = endEntityInformations.get(0);
 	        if (endEntityInformations.size() > 1) {
-	            LOG.warn("Multiple end entities with subject DN " + dn + " were found. This may lead to unexpected behavior.");
+	            LOG.warn("Multiple end entities with subject DN " +  LogRedactionUtils.getSubjectDnLogSafe(dn)
+                        + " were found. This may lead to unexpected behavior.");
 	        }
 	    }
         return endEntityInformation;
@@ -672,7 +693,7 @@ public class CrmfMessageHandler extends BaseCmpMessageHandler implements ICmpMes
             LOG.debug("extractUsernameComponent: "+usernameComp);
         }
         if(StringUtils.isNotEmpty(usernameComp)) {
-            String username = CertTools.getPartFromDN(dn,usernameComp);
+            String username = DnComponents.getPartFromDN(dn,usernameComp);
             String fix = cmpConfiguration.getRANameGenPrefix(this.confAlias);
             if (StringUtils.isNotBlank(fix)) {
                 LOG.info("Preceded RA name prefix '" + fix + "' to username '" + username + "' in CMP vendor mode.");

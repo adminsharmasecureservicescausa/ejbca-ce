@@ -14,19 +14,22 @@ package org.cesecore.certificates.certificate;
 
 import java.math.BigInteger;
 import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.Query;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.Query;
 
 import org.apache.log4j.Logger;
 import org.cesecore.audit.enums.EventStatus;
@@ -38,19 +41,22 @@ import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.authorization.control.StandardRules;
+import org.cesecore.certificates.certificate.internal.CaCertificateCacheLocal;
 import org.cesecore.certificates.crl.CRLData;
+import org.cesecore.certificates.crl.CrlStoreSessionLocal;
 import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.internal.InternalResources;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.util.CertTools;
 import org.ejbca.util.DatabaseIndexUtil;
 import org.ejbca.util.DatabaseIndexUtil.DatabaseIndex;
 import org.ejbca.util.JDBCUtil;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+
 /**
- * @version $Id$
+ *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "InternalCertificateStoreSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class InternalCertificateStoreSessionBean implements InternalCertificateStoreSessionRemote {
 
@@ -64,6 +70,8 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
     @EJB
     private AuthorizationSessionLocal authorizationSession;
     @EJB
+    private CaCertificateCacheLocal caCertificateCache;
+    @EJB
     private CertificateDataSessionLocal certificateDataSession;
     @EJB
     private CertificateStoreSessionLocal certStore;
@@ -75,6 +83,8 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
     private SecurityEventsLoggerSessionLocal logSession;
     @EJB
     private IncompleteIssuanceJournalDataSessionLocal incompleteIssuanceJournalDataSession;
+    @EJB
+    private CrlStoreSessionLocal crlStoreSession;
 
     @Override
     public void removeCertificate(BigInteger serno) {
@@ -108,6 +118,7 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
 
     @Override
     public int removeCertificate(String fingerPrint) {
+        deleteRow("NoConflictCertificateData", fingerPrint);
         deleteRow("CertificateData", fingerPrint);
         return deleteRow("Base64CertData", fingerPrint);
     }
@@ -195,7 +206,7 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
 	@Override
     @TransactionAttribute(TransactionAttributeType.REQUIRED)
     public void removeCRL(final AuthenticationToken admin, final String fingerprint) throws AuthorizationDeniedException {
-        final CRLData crld = CRLData.findByFingerprint(entityManager, fingerprint);
+        final CRLData crld = crlStoreSession.findByFingerprint(fingerprint);
         if (crld == null) {
             if (log.isDebugEnabled()) {
                 log.debug("Trying to remove a CRL that does not exist: " + fingerprint);
@@ -208,7 +219,7 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
 	@Override
     @TransactionAttribute(TransactionAttributeType.REQUIRED)
     public void removeCRLs(final AuthenticationToken admin, final String issuerDN) throws AuthorizationDeniedException {
-        List<CRLData> crls = CRLData.findByIssuerDN(entityManager, issuerDN);
+        List<CRLData> crls = crlStoreSession.findByIssuerDN(issuerDN);
         for(CRLData crl : crls){
             entityManager.remove(crl);
         }
@@ -224,13 +235,13 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
             }
             
             // Must be authorized to CA in order to change status is certificates issued by the CA
-            String bcdn = CertTools.stringToBCDNString(data.getIssuerDN());
+            String bcdn = DnComponents.stringToBCDNString(data.getIssuerDN());
             int caid = bcdn.hashCode();
             authorizedToCA(admin, caid);
 
             data.setStatus(status);
             final String serialNo = CertTools.getSerialNumberAsString(data.getCertificate(this.entityManager));
-            final String msg = INTRES.getLocalizedMessage("store.setstatus", data.getUsername(), fingerprint, status, data.getSubjectDnNeverNull(), data.getIssuerDN(), serialNo);
+            final String msg = INTRES.getLocalizedMessage("store.setstatus", data.getUsername(), fingerprint, status, data.getLogSafeSubjectDn(), data.getIssuerDN(), serialNo);
             logSession.log(EventTypes.CERT_CHANGEDSTATUS, EventStatus.SUCCESS, ModuleTypes.CERTIFICATE, ServiceTypes.CORE, admin.toString(), String.valueOf(caid), serialNo, data.getUsername(), msg);
         } else {
             if (log.isDebugEnabled()) {
@@ -276,17 +287,49 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
     public void reloadCaCertificateCache() {
         certStore.reloadCaCertificateCache();
     }
+    
+    private void getCachedCaCertEntries(X509Certificate root, Set<X509Certificate> allCaCerts) {
+        X509Certificate[] subCaCerts = caCertificateCache.findLatestByIssuerDN(HashID.getFromDNString(CertTools.getSubjectDN(root)));
+        if (subCaCerts==null) {
+            return;
+        }
+        for (X509Certificate subCa: subCaCerts) {
+            getCachedCaCertEntries(subCa, allCaCerts);
+            allCaCerts.add(subCa);
+        }
+    }
+    
+    @Override
+    public List<CertificateDataWrapper> getCaCertificateCacheEntries() {
+        final Set<X509Certificate> allCaCerts = new HashSet<>();
+        X509Certificate[] rootCerts = caCertificateCache.getRootCertificates();
+        for (X509Certificate root: rootCerts) {
+            allCaCerts.add(root);
+            getCachedCaCertEntries(root, allCaCerts);
+        }
+        List<CertificateDataWrapper> certificateWrappers = new ArrayList<>();
+        for (X509Certificate cert: allCaCerts) {
+            certificateWrappers.add(new CertificateDataWrapper(cert, null, null));
+        }
+        return certificateWrappers;
+    }
 
     @Override
     public void updateLimitedCertificateDataStatus(AuthenticationToken admin, int caId, String issuerDn, BigInteger serialNumber,
             Date revocationDate, int reasonCode, String caFingerprint) throws AuthorizationDeniedException {
-        certStore.updateLimitedCertificateDataStatus(admin, caId, issuerDn, serialNumber, revocationDate, reasonCode, caFingerprint);
+        certStore.updateLimitedCertificateDataStatus(admin, caId, issuerDn, serialNumber, revocationDate, reasonCode, caFingerprint, null);
     }
     
     @Override
     public void updateLimitedCertificateDataStatus(AuthenticationToken admin, int caId, String issuerDn, String subjectDn, String username, BigInteger serialNumber,
             int status, Date revocationDate, int reasonCode, String caFingerprint) throws AuthorizationDeniedException {
-        certStore.updateLimitedCertificateDataStatus(admin, caId, issuerDn, subjectDn, username, serialNumber, status, revocationDate, reasonCode, caFingerprint);
+        certStore.updateLimitedCertificateDataStatus(admin, caId, issuerDn, subjectDn, username, serialNumber, status, revocationDate, reasonCode, caFingerprint, null);
+    }
+    
+    @Override
+    public void updateLimitedCertificateDataStatus(AuthenticationToken admin, int caId, String issuerDn, String subjectDn, String username, BigInteger serialNumber,
+            int status, Date revocationDate, int reasonCode, String caFingerprint, Date invalidityDate) throws AuthorizationDeniedException {
+        certStore.updateLimitedCertificateDataStatus(admin, caId, issuerDn, subjectDn, username, serialNumber, status, revocationDate, reasonCode, caFingerprint, invalidityDate);
     }
 
     @Override
@@ -322,7 +365,7 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
     
     @Override
     @TransactionAttribute(TransactionAttributeType.REQUIRED)
-    public boolean setRevokeStatus(AuthenticationToken admin, String issuerdn, BigInteger serno, Date revokedDate, int reason) throws CertificateRevokeException, AuthorizationDeniedException {
+    public boolean setRevokeStatus(AuthenticationToken admin, String issuerdn, BigInteger serno, Date revokedDate, Date invalidityDate, int reason) throws CertificateRevokeException, AuthorizationDeniedException {
         // authorization is handled by setRevokeStatus(admin, certificate, reason, userDataDN);
         final CertificateDataWrapper cdw = certStore.getCertificateDataByIssuerAndSerno(issuerdn, serno);
         if (cdw == null) {
@@ -330,12 +373,12 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
             log.info(msg);
             throw new CertificateRevokeException(msg);
         }
-        return certStore.setRevokeStatus(admin, cdw, revokedDate, reason);
+        return certStore.setRevokeStatus(admin, cdw, revokedDate, invalidityDate, reason);
     }
 
     @Override
     @TransactionAttribute(TransactionAttributeType.REQUIRED)
-    public boolean setRevokeStatus(AuthenticationToken admin, Certificate certificate, Date revokedDate, int reason) throws CertificateRevokeException, AuthorizationDeniedException {
+    public boolean setRevokeStatus(AuthenticationToken admin, Certificate certificate, Date revokedDate, Date invalidityDate, int reason) throws CertificateRevokeException, AuthorizationDeniedException {
         // Must be authorized to CA in order to change status is certificates issued by the CA
         if (certificate == null) {
             throw new IllegalArgumentException("Passed certificate may not be null.");
@@ -361,7 +404,7 @@ public class InternalCertificateStoreSessionBean implements InternalCertificateS
         } else {
             cdw = new CertificateDataWrapper(certificateData, null);
         }
-        return noConflictCertificateStoreSession.setRevokeStatus(admin, cdw, revokedDate, reason);
+        return noConflictCertificateStoreSession.setRevokeStatus(admin, cdw, revokedDate, invalidityDate, reason);
     }
 
     @Override

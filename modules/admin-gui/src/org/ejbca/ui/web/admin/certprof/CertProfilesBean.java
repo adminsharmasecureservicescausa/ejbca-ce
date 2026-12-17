@@ -12,6 +12,7 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin.certprof;
 
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.Serializable;
@@ -20,6 +21,7 @@ import java.net.URLDecoder;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -27,80 +29,72 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-import javax.faces.application.FacesMessage;
-import javax.faces.context.FacesContext;
-import javax.faces.model.ListDataModel;
+import jakarta.ejb.EJB;
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.model.ListDataModel;
+import jakarta.inject.Named;
+import jakarta.servlet.http.Part;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.apache.myfaces.custom.fileupload.UploadedFile;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
+import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfileDoesNotExistException;
 import org.cesecore.certificates.certificateprofile.CertificateProfileExistsException;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
-import org.cesecore.util.FileTools;
+import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.util.SecureXMLDecoder;
-import org.cesecore.util.StringTools;
+import org.ejbca.config.GlobalConfiguration;
+import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionLocal;
+import org.ejbca.core.ejb.ca.publisher.PublisherSessionLocal;
+import org.ejbca.core.ejb.ra.EndEntityAccessSessionLocal;
+import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
+import org.ejbca.core.ejb.services.ServiceSessionLocal;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.core.model.ca.publisher.BasePublisher;
 import org.ejbca.ui.web.admin.BaseManagedBean;
+
+import com.keyfactor.util.FileTools;
+import com.keyfactor.util.StringTools;
 
 /**
  * JSF MBean backing the certificate profiles pages.
  *  
  */
-// Declarations in faces-config.xml
-//@javax.faces.bean.RequestScoped
-//@javax.faces.bean.ManagedBean(name="certProfilesBean")
+@Named("certProfilesBean")
+@SessionScoped
 public class CertProfilesBean extends BaseManagedBean implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Logger log = Logger.getLogger(CertProfilesBean.class);
-    
-    // This restriction in certificate profile naming can be removed when the current running version no longer has
-    // to be able to run side by side (share the db) with an EJBCA 6.1.x or earlier
-    @Deprecated
-    private static final String LEGACY_FIXED_MARKER = "(FIXED)";
 
-    public class CertificateProfileItem {
-        private final int id;
-        private final String name;
-        private final boolean fixed;
-        private final boolean missingCa;
-
-        public CertificateProfileItem(final int id, final String name, final boolean fixed, final boolean missingCa) {
-            this.id = id;
-            this.name = name;
-            this.fixed = fixed;
-            this.missingCa = missingCa;
-        }
-
-        public int getId() {
-            return id;
-        }
-
-        public String getName() {
-            return name;
-        }
-
-        public boolean isFixed() {
-            return fixed;
-        }
-
-        public boolean isMissingCa() {
-            return missingCa;
-        }
-    }
+    @EJB
+    private CAAdminSessionLocal caAdminSession;
+    @EJB
+    private CaSessionLocal caSession;
+    @EJB
+    private CertificateProfileSessionLocal certificateProfileSession;
+    @EJB
+    private EndEntityAccessSessionLocal endEntityAccessSession;
+    @EJB
+    private EndEntityProfileSessionLocal endEntityProfileSession;
+    @EJB
+    private GlobalConfigurationSessionLocal globalConfigurationSession;
+    @EJB
+    private PublisherSessionLocal publisherSession;
+    @EJB
+    private ServiceSessionLocal serviceSession;
 
     private Integer selectedCertProfileId = null;
-    private boolean renameInProgress = false;
-    private boolean deleteInProgress = false;
-    private boolean addFromTemplateInProgress = false;
     private String certProfileName = "";
-    private ListDataModel<CertificateProfileItem> certificateProfileItems = null;
+    private transient ListDataModel<CertificateProfileItem> certificateProfileItems = null;
+    private transient Part uploadFile;
 
     public CertProfilesBean() {
         super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.CERTIFICATEPROFILEVIEW.resource());
@@ -117,7 +111,7 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
     public String getSelectedCertProfileName() {
         final Integer profileId = getSelectedCertProfileId();
         if (profileId != null) {
-            return getEjbcaWebBean().getEjb().getCertificateProfileSession().getCertificateProfileName(profileId.intValue());
+            return certificateProfileSession.getCertificateProfileName(profileId.intValue());
         }
         return null;
     }
@@ -132,7 +126,6 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
     public ListDataModel<CertificateProfileItem> getCertificateProfiles() {
         if (certificateProfileItems == null) {
             final List<CertificateProfileItem> items = new ArrayList<>();
-            final CertificateProfileSessionLocal certificateProfileSession = getEjbcaWebBean().getEjb().getCertificateProfileSession();
             final List<Integer> authorizedProfileIds = new ArrayList<>();
 
             //Always include
@@ -152,13 +145,16 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
             
             final List<Integer> profileIdsWithMissingCA = certificateProfileSession.getAuthorizedCertificateProfileWithMissingCAs(getAdmin());
             final Map<Integer, String> idToNameMap = certificateProfileSession.getCertificateProfileIdToNameMap();
+
             final Set<Integer> existing = new HashSet<>();
             for(Integer profileId : authorizedProfileIds) {
+                CertificateProfile certificateProfile = certificateProfileSession.getCertificateProfile(profileId);
                 final boolean missingCa = profileIdsWithMissingCA.contains(profileId);
                 final boolean fixed = isCertProfileFixed(profileId);
                 final String name = idToNameMap.get(profileId);
+                final String type = getCertTypesMap().get(certificateProfile.getType());
                 if (existing.add(profileId)) { // Don't add twice!
-                    items.add(new CertificateProfileItem(profileId, name, fixed, missingCa));
+                    items.add(new CertificateProfileItem(profileId, name, fixed, missingCa, type));
                 }
             }
             // Sort list by name
@@ -177,6 +173,17 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
             certificateProfileItems = new ListDataModel<>(items);
         }
         return certificateProfileItems;
+    }
+
+    private Map<Integer,String> getCertTypesMap() {
+        final Map<Integer,String> certTypes = new HashMap<>();
+        certTypes.put(CertificateConstants.CERTTYPE_ENDENTITY, getEjbcaWebBean().getText("ENDENTITY"));
+        certTypes.put(CertificateConstants.CERTTYPE_ROOTCA, getEjbcaWebBean().getText("ROOTCA"));
+        certTypes.put(CertificateConstants.CERTTYPE_SUBCA, getEjbcaWebBean().getText("SUBCA"));
+        certTypes.put(CertificateConstants.CERTTYPE_SSH, getEjbcaWebBean().getText("SSH_TYPE"));
+        certTypes.put(CertificateConstants.CERTTYPE_ITS, getEjbcaWebBean().getText("ITS_TYPE"));
+        certTypes.put(CertificateConstants.CERTTYPE_UNKNOWN, "Unknown");
+        return certTypes;
     }
 
     /** @return true if the specified certificate profile id is fixed */
@@ -216,13 +223,12 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
     
     public void actionExportProfile() {
         selectCurrentRowData();
-        redirect(getEjbcaWebBean().getBaseUrl() + getEjbcaWebBean().getGlobalConfiguration().getAdminWebPath() + "profilesexport", "profileType",
-                "cp", "profileId", getSelectedCertProfileId().toString());
+        redirect(getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.ADMIN_WEB_PATH + "profilesexport", "profileType", "cp", "profileId",
+                getSelectedCertProfileId().toString());
     }
 
     public void actionExportProfiles() {
-        redirect(getEjbcaWebBean().getBaseUrl() + getEjbcaWebBean().getGlobalConfiguration().getAdminWebPath() + "profilesexport", "profileType",
-                "cp");
+        redirect(getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.ADMIN_WEB_PATH + "profilesexport", "profileType", "cp");
     }
     
     /** @return true if we are running EJBCA build that has CA functionality enabled. */
@@ -239,48 +245,22 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
         return getCertificateProfiles().getRowData().getId();
     }
 
-    public boolean isOperationInProgress() {
-        return isRenameInProgress() || isDeleteInProgress() || isAddFromTemplateInProgress();
-    }
-
     public void actionAdd() {
-        final String certProfileName = getCertProfileName();
-        if (certProfileName.endsWith(LEGACY_FIXED_MARKER)) {
-            addErrorMessage("YOUCANTEDITFIXEDCERTPROFS");
-        } else if (certProfileName.length() > 0) {
-            if (!StringTools.checkFieldForLegalChars(certProfileName)) {
-                addErrorMessage("ONLYCHARACTERS");
-            } else {
-                try {
-                    final CertificateProfile certificateProfile = new CertificateProfile(CertificateProfileConstants.CERTPROFILE_FIXED_ENDUSER);
-                    certificateProfile.setAvailableCAs(getEjbcaWebBean().getAuthorizedCAIds());
-                    getEjbcaWebBean().getEjb().getCertificateProfileSession().addCertificateProfile(getAdmin(), certProfileName, certificateProfile);
-                    setCertProfileName("");
-                } catch (CertificateProfileExistsException e) {
-                    addErrorMessage("CERTIFICATEPROFILEALREADY");
-                } catch (AuthorizationDeniedException e) {
-                    addNonTranslatedErrorMessage(e.getMessage());
-                }
-            }
-        }
-        certificateProfileItems = null;
-    }
-
-    public boolean isAddFromTemplateInProgress() {
-        return addFromTemplateInProgress;
+        clearMessages();
+        redirect("editcertificateprofile.xhtml", "id", CertificateProfileConstants.NO_CERTIFICATE_PROFILE);
     }
 
     public void actionAddFromTemplate() {
         selectCurrentRowData();
         if (selectedProfileExists()) {
-            addFromTemplateInProgress = true;
+            redirect("clonecertificateprofile.xhtml");
         }
     }
 
     public void actionAddFromTemplateConfirm() {
         final String certProfileName = getCertProfileName();
-        if (certProfileName.endsWith(LEGACY_FIXED_MARKER)) {
-            addErrorMessage("YOUCANTEDITFIXEDCERTPROFS");
+        if (StringUtils.isBlank(certProfileName)) {
+            addNonTranslatedErrorMessage("Error: Certificate profile name cannot be empty.");
         } else if (certProfileName.length() > 0) {
             if (!StringTools.checkFieldForLegalChars(certProfileName)) {
                 addErrorMessage("ONLYCHARACTERS");
@@ -290,14 +270,14 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
                 final List<Integer> authorizedCaIds;
                 if (isCertProfileFixed(getSelectedCertProfileId()) && !isAuthorizedTo(StandardRules.ROLE_ROOT.resource())) {
                     // Expand ANYCA to the current admin's list of authorized CA Ids
-                    authorizedCaIds = getEjbcaWebBean().getEjb().getCaSession().getAuthorizedCaIds(getAdmin());
+                    authorizedCaIds = caSession.getAuthorizedCaIds(getAdmin());
                 } else {
                     // Use null as authorizedCaIds, so we will copy the profile exactly as the template(, including ANY CA for SuperAdmin)
                     authorizedCaIds = null;
                 }
-                getEjbcaWebBean().getEjb().getCertificateProfileSession()
-                        .cloneCertificateProfile(getAdmin(), getSelectedCertProfileName(), certProfileName, authorizedCaIds);
+                certificateProfileSession.cloneCertificateProfile(getAdmin(), getSelectedCertProfileName(), certProfileName, authorizedCaIds);
                 setCertProfileName("");
+                actionCancel();
             } catch (CertificateProfileExistsException e) {
                 addErrorMessage("CERTIFICATEPROFILEALREADY");
             } catch (AuthorizationDeniedException e) {
@@ -305,96 +285,56 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
             } catch (CertificateProfileDoesNotExistException e) {
                 // NOPMD: ignore do nothing
             }
-            
-        }
-        actionCancel();
-    }
 
-    public boolean isDeleteInProgress() {
-        return deleteInProgress;
+        }
     }
 
     public void actionDelete() {
         selectCurrentRowData();
         if (selectedProfileExists()) {
-            deleteInProgress = true;
+            redirect("deletecertificateprofile.xhtml");
         }
     }
 
     public void actionDeleteConfirm() {
         if (canDeleteCertProfile()) {
             try {
-                getEjbcaWebBean().getEjb().getCertificateProfileSession().removeCertificateProfile(getAdmin(), getSelectedCertProfileName());
-                getEjbcaWebBean().getEjb().getCertificateProfileSession().flushProfileCache();
+                certificateProfileSession.removeCertificateProfile(getAdmin(), getSelectedCertProfileName());
+                certificateProfileSession.flushProfileCache();
+                actionCancel();
             } catch (AuthorizationDeniedException e) {
                 addNonTranslatedErrorMessage("Not authorized to remove certificate profile.");
             }
         } else {
             addErrorMessage("COULDNTDELETECERTPROF");
         }
-        actionCancel();
-    }
-
-    public boolean isRenameInProgress() {
-        return renameInProgress;
-    }
-
-    public void actionRename() {
-        selectCurrentRowData();
-        if (selectedProfileExists()) {
-            renameInProgress = true;
-        }
-    }
-
-    public void actionRenameConfirm() {
-        final String certProfileName = getCertProfileName();
-        if (certProfileName.endsWith(LEGACY_FIXED_MARKER)) {
-            addErrorMessage("YOUCANTEDITFIXEDCERTPROFS");
-        } else if (certProfileName.length() > 0) {
-            if (!StringTools.checkFieldForLegalChars(certProfileName)) {
-                addErrorMessage("ONLYCHARACTERS");
-                return;
-            }
-            try {
-                getEjbcaWebBean().getEjb().getCertificateProfileSession()
-                        .renameCertificateProfile(getAdmin(), getSelectedCertProfileName(), certProfileName);
-                setCertProfileName("");
-            } catch (CertificateProfileExistsException e) {
-                addErrorMessage("CERTIFICATEPROFILEALREADY");
-            } catch (AuthorizationDeniedException e) {
-                addNonTranslatedErrorMessage("Not authorized to rename certificate profile.");
-            }
-        }
-        actionCancel();
     }
 
     public void actionCancel() {
-        addFromTemplateInProgress = false;
-        deleteInProgress = false;
-        renameInProgress = false;
         certificateProfileItems = null;
         selectedCertProfileId = null;
         certProfileName = null;
+
+        redirect("editcertificateprofiles.xhtml");
     }
     
     /** @return true if there exists a certificate profile with the selected id */
     private boolean selectedProfileExists() {
-        return getEjbcaWebBean().getEjb().getCertificateProfileSession().getCertificateProfile(selectedCertProfileId) != null;
+        return certificateProfileSession.getCertificateProfile(selectedCertProfileId) != null;
     }
 
     private boolean canDeleteCertProfile() {
         boolean ret = true;
         final int certificateProfileId = getSelectedCertProfileId().intValue();
-        final CertificateProfile certProfile = getEjbcaWebBean().getEjb().getCertificateProfileSession().getCertificateProfile(certificateProfileId);
+        final CertificateProfile certProfile = certificateProfileSession.getCertificateProfile(certificateProfileId);
         final int certProfileType = certProfile.getType();
         // Count number of EEs that reference this CP
         if (certProfileType == CertificateConstants.CERTTYPE_ENDENTITY) {
-            final long numberOfEndEntitiesReferencingCP = getEjbcaWebBean().getEjb().getEndEntityAccessSession().countByCertificateProfileId(certificateProfileId);
+            final long numberOfEndEntitiesReferencingCP = endEntityAccessSession.countByCertificateProfileId(certificateProfileId);
             if (numberOfEndEntitiesReferencingCP > 0) {
                 ret = false;
                 addErrorMessage("CERTPROFILEUSEDINENDENTITIES");
-                final List<String> eeNames = getEjbcaWebBean().getEjb().getEndEntityAccessSession()
-                        .findByCertificateProfileId(certificateProfileId);
+                final List<String> eeNames = endEntityAccessSession.findByCertificateProfileId(certificateProfileId);
                 addNonTranslatedErrorMessage(getEjbcaWebBean().getText("DISPLAYINGFIRSTTENRESULTS") + " "
                         + getAsCommaSeparatedString(eeNames.subList(0, Math.min(eeNames.size(), 10))));
             }
@@ -404,8 +344,7 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
             }
         }
         // Check if certificate profile is in use by any service
-        final List<String> servicesReferencingCP = getEjbcaWebBean().getEjb().getServiceSession()
-                .getServicesUsingCertificateProfile(certificateProfileId);
+        final List<String> servicesReferencingCP = serviceSession.getServicesUsingCertificateProfile(certificateProfileId);
         if (!servicesReferencingCP.isEmpty()) {
             ret = false;
             addNonTranslatedErrorMessage(getEjbcaWebBean().getText("CERTPROFILEUSEDINSERVICES") + " "
@@ -413,8 +352,7 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
         }
         // Check if certificate profile is in use by any end entity profile
         if (certProfileType == CertificateConstants.CERTTYPE_ENDENTITY || certProfileType == CertificateConstants.CERTTYPE_SUBCA) {
-            final List<String> endEntityProfilesReferencingCP = getEjbcaWebBean().getEjb().getEndEntityProfileSession()
-                    .getEndEntityProfilesUsingCertificateProfile(certificateProfileId);
+            final List<String> endEntityProfilesReferencingCP = endEntityProfileSession.getEndEntityProfilesUsingCertificateProfile(certificateProfileId);
             if (!endEntityProfilesReferencingCP.isEmpty()) {
                 ret = false;
                 addNonTranslatedErrorMessage(getEjbcaWebBean().getText("CERTPROFILEUSEDINENDENTITYPROFILES") + " "
@@ -424,7 +362,7 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
         
         if (certProfileType != CertificateConstants.CERTTYPE_ENDENTITY) {
             // Check if certificate profile is in use by any CA
-            final List<String> casReferencingCP = getEjbcaWebBean().getEjb().getCaAdminSession().getCAsUsingCertificateProfile(certificateProfileId);
+            final List<String> casReferencingCP = caAdminSession.getCAsUsingCertificateProfile(certificateProfileId);
             if (!casReferencingCP.isEmpty()) {
                 ret = false;
                 addNonTranslatedErrorMessage(getEjbcaWebBean().getText("CERTPROFILEUSEDINCAS") + " " + getAsCommaSeparatedString(casReferencingCP));
@@ -455,13 +393,13 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
     //----------------------------------------------
     //                Import profiles
     //----------------------------------------------
-    private UploadedFile uploadFile;
 
-    public UploadedFile getUploadFile() {
+
+    public Part getUploadFile() {
         return uploadFile;
     }
 
-    public void setUploadFile(UploadedFile uploadFile) {
+    public void setUploadFile(Part uploadFile) {
         this.uploadFile = uploadFile;
     }
 
@@ -472,7 +410,8 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
             return;
         }
         try {
-            importProfilesFromZip(getUploadFile().getBytes());
+            final byte[] fileBytes = IOUtils.toByteArray(uploadFile.getInputStream(), uploadFile.getSize());
+            importProfilesFromZip(fileBytes);
             certificateProfileItems = null;
         } catch (IOException e) {
             FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, e.getMessage(), null));
@@ -504,7 +443,7 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
             if (FileTools.isEmptyZipFile(filebuffer)) {
                 printImportMessage(nrOfFiles, importedFiles, ignoredFiles);
             } else {
-                String msg = uploadFile.getName() + " is not a zip file.";
+                String msg = uploadFile.getSubmittedFileName() + " is not a zip file.";
                 log.info(msg);
                 FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_ERROR, msg, null));
             }
@@ -551,7 +490,7 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
                 continue;
             }
 
-            if (getEjbcaWebBean().getEjb().getCertificateProfileSession().getCertificateProfile(profileid) != null) {
+            if (certificateProfileSession.getCertificateProfile(profileid) != null) {
                 log.warn("Certificate profile id '" + profileid + "' already exist in database. Adding with a new profile id instead.");
                 profileid = -1; // means we should create a new id when adding the cert profile
             }
@@ -571,9 +510,9 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
             }
             
             if (profileid == -1) {
-                getEjbcaWebBean().getEjb().getCertificateProfileSession().addCertificateProfile(getAdmin(), profilename, certificateProfile);
+                certificateProfileSession.addCertificateProfile(getAdmin(), profilename, certificateProfile);
             } else {
-                getEjbcaWebBean().getEjb().getCertificateProfileSession().addCertificateProfile(getAdmin(), profileid, profilename, certificateProfile);                
+                certificateProfileSession.addCertificateProfile(getAdmin(), profileid, profilename, certificateProfile);                
             }
             importedFiles += filename + ", ";
             log.info("Added Certificate profile: " + profilename);
@@ -593,7 +532,7 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
      * @param ignoredFiles the files in the archive that were ignored
      */
     private void printImportMessage(int nrOfFiles, String importedFiles, String ignoredFiles) {
-        String msg = uploadFile.getName() + " contained " + nrOfFiles + " files. ";
+        String msg = uploadFile.getSubmittedFileName() + " contained " + nrOfFiles + " files. ";
         log.info(msg);
         FacesContext.getCurrentInstance().addMessage(null, new FacesMessage(FacesMessage.SEVERITY_INFO, msg, null));
 
@@ -638,11 +577,11 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
 
             // Make sure CAs in profile exist
             List<Integer> cas = cprofile.getAvailableCAs();
-            ArrayList<Integer> casToRemove = new ArrayList<>();
+            List<Integer> casToRemove = new ArrayList<>();
             for (Integer currentCA : cas) {
                 // If the CA is not ANYCA and the CA does not exist, remove it from the profile before import
                 if (currentCA != CertificateProfile.ANYCA) {
-                    if(!getEjbcaWebBean().getEjb().getCaSession().existsCa(currentCA)) {
+                    if(!caSession.existsCa(currentCA)) {
                         casToRemove.add(currentCA);
                     }
                 }
@@ -659,11 +598,11 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
             cprofile.setAvailableCAs(cas);
             // Remove and warn about unknown publishers
             List<Integer> publishers = cprofile.getPublisherList();
-            ArrayList<Integer> allToRemove = new ArrayList<>();
+            List<Integer> allToRemove = new ArrayList<>();
             for (Integer publisher : publishers) {
                 BasePublisher pub = null;
                 try {
-                    pub = getEjbcaWebBean().getEjb().getPublisherSession().getPublisher(publisher);
+                    pub = publisherSession.getPublisher(publisher);
                 } catch (Exception e) {
                     log.warn("Warning: There was an error loading publisher with id " + publisher + ". Use debug logging to see stack trace: "
                             + e.getMessage());
@@ -680,6 +619,18 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
                         + "'.");
                 publishers.remove(toRemove);
             }
+            //Make sure required defaults are set
+            cprofile.setAvailableKeyAlgorithmsAsList(AlgorithmTools.getAvailableKeyAlgorithms());
+            cprofile.setAvailableEcCurvesAsList(Collections.singletonList(CertificateProfile.ANY_EC_CURVE));
+            cprofile.setUseExpirationRestrictionForWeekdays(false);
+            cprofile.setStoreSubjectAlternativeName(true);
+            cprofile.setUseIssuerAlternativeName(true);
+            cprofile.setIssuerAlternativeNameCritical(false);
+            cprofile.setUseMsObjectSidSecurityExtension(true);
+            cprofile.setUseDocumentTypeList(false);
+            cprofile.setDocumentTypeListCritical(false);
+            cprofile.setEncodedValidity(CertificateProfile.DEFAULT_CERTIFICATE_VALIDITY);
+
             cprofile.setPublisherList(publishers);
 
         } finally {
@@ -715,10 +666,44 @@ public class CertProfilesBean extends BaseManagedBean implements Serializable {
             return true;
         }
         // Check if the profiles already exist
-        if (getEjbcaWebBean().getEjb().getCertificateProfileSession().getCertificateProfileId(profilename) != CertificateProfileConstants.CERTPROFILE_NO_PROFILE) {
+        if (certificateProfileSession.getCertificateProfileId(profilename) != CertificateProfileConstants.CERTPROFILE_NO_PROFILE) {
             log.info("Certificate profile '" + profilename + "' already exist in database. IGNORED");
             return true;
         }
         return false;
+    }
+    
+    public class CertificateProfileItem {
+        private final int id;
+        private final String name;
+        private final boolean fixed;
+        private final boolean missingCa;
+        private final String type;
+
+        public CertificateProfileItem(final int id, final String name, final boolean fixed, final boolean missingCa, final String type) {
+            this.id = id;
+            this.name = name;
+            this.fixed = fixed;
+            this.missingCa = missingCa;
+            this.type = type;
+        }
+
+        public int getId() {
+            return id;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public boolean isFixed() {
+            return fixed;
+        }
+
+        public boolean isMissingCa() {
+            return missingCa;
+        }
+
+        public String getType() {return type;}
     }
 }

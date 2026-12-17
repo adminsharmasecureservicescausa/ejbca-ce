@@ -30,10 +30,10 @@ import org.apache.log4j.Logger;
 import org.cesecore.CaTestUtils;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.certificates.ca.CaMsCompatibilityIrreversibleException;
 import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
+import org.cesecore.certificates.ca.CaMsCompatibilityIrreversibleException;
 import org.cesecore.certificates.ca.CaSessionRemote;
 import org.cesecore.certificates.ca.X509CAInfo;
 import org.cesecore.certificates.ca.catoken.CAToken;
@@ -49,14 +49,10 @@ import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityTypes;
-import org.cesecore.certificates.util.AlgorithmConstants;
 import org.cesecore.keybind.InternalKeyBindingNonceConflictException;
 import org.cesecore.keys.token.CryptoTokenTestUtils;
-import org.cesecore.keys.util.KeyTools;
 import org.cesecore.keys.util.PublicKeyWrapper;
 import org.cesecore.mock.authentication.tokens.TestAlwaysAllowLocalAuthenticationToken;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.cesecore.util.SimpleTime;
 import org.ejbca.core.ejb.ca.CaTestCase;
@@ -64,7 +60,6 @@ import org.ejbca.core.ejb.ca.auth.EndEntityAuthenticationSessionRemote;
 import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionRemote;
 import org.ejbca.core.ejb.ca.sign.SignSessionRemote;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.junit.After;
 import org.junit.AfterClass;
@@ -76,6 +71,12 @@ import org.junit.Test;
 import org.junit.rules.TestWatcher;
 import org.junit.runner.Description;
 import org.junit.runners.MethodSorters;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.KeyTools;
 
 /**
  * Tests CRL generation upon revocation (CA setting).
@@ -446,7 +447,7 @@ public class CrlGenerationUponRevocationSystemTest extends CaTestCase {
         final int endEntityProfileId = endEntityProfileSession.getEndEntityProfileId(endEntityProfileName);
         final int certificateProfileId = certificateProfileSession.getCertificateProfileId(certificateProfileName);
         final EndEntityInformation eeInfo = new EndEntityInformation(username, "C=SE, O=PrimeKey, CN=" + username, caId, "rfc822name=" + email, email,
-                EndEntityTypes.ENDUSER.toEndEntityType(), endEntityProfileId, certificateProfileId, SecConst.TOKEN_SOFT_P12, null);
+                EndEntityTypes.ENDUSER.toEndEntityType(), endEntityProfileId, certificateProfileId, EndEntityConstants.TOKEN_SOFT_P12, null);
         eeInfo.setStatus(EndEntityConstants.STATUS_NEW);
         eeInfo.setPassword(pwd);
         endEntityManagementSession.addUser(admin, eeInfo, false);
@@ -480,11 +481,11 @@ public class CrlGenerationUponRevocationSystemTest extends CaTestCase {
     }
  
     private final X509CAInfo createTestCAWithGenerateCrlUponRevocation(final String caName, final long deltaCrlPeriod) throws Exception {
-        final int cryptoTokenId = CryptoTokenTestUtils.createCryptoTokenForCA(admin, caName, "2048");
+        final int cryptoTokenId = CryptoTokenTestUtils.createCryptoTokenForCA(admin, caName, "2048", "2048", CAToken.SOFTPRIVATESIGNKEYALIAS, CAToken.SOFTPRIVATEDECKEYALIAS);
 
         log.debug("Creating CryptoToken with ID " + cryptoTokenId + " to be used by CA " + caName);
         final CAToken caToken = CaTestUtils.createCaToken(cryptoTokenId, AlgorithmConstants.SIGALG_SHA1_WITH_RSA,
-                AlgorithmConstants.SIGALG_SHA1_WITH_RSA);
+                AlgorithmConstants.SIGALG_SHA1_WITH_RSA, CAToken.SOFTPRIVATESIGNKEYALIAS, CAToken.SOFTPRIVATEDECKEYALIAS);
         X509CAInfo caInfo = X509CAInfo.getDefaultX509CAInfo("CN=" + caName, caName, CAConstants.CA_ACTIVE,
                 CertificateProfileConstants.CERTPROFILE_FIXED_ROOTCA, "3650d", CAInfo.SELFSIGNED, null, caToken);
         caInfo.setDescription("JUnit RSA CA");
@@ -504,8 +505,8 @@ public class CrlGenerationUponRevocationSystemTest extends CaTestCase {
         final X509Certificate cert = (X509Certificate) caInfo.getCertificateChain().iterator().next();
 
         // Re-factor.
-        final String normalizedDN = CertTools.stringToBCDNString("CN=" + caName);
-        final String normalizedCertDN = CertTools.stringToBCDNString(cert.getSubjectDN().toString());
+        final String normalizedDN = DnComponents.stringToBCDNString("CN=" + caName);
+        final String normalizedCertDN = DnComponents.stringToBCDNString(cert.getSubjectX500Principal().toString());
         String message = null;
         if (!normalizedCertDN.equals(normalizedDN)) {
             message = "CA certificate DN is not what it should. Is '" + normalizedDN + "'. Should be '" + normalizedCertDN + "'.";
@@ -586,7 +587,7 @@ public class CrlGenerationUponRevocationSystemTest extends CaTestCase {
     
     private void assertRevocationStatus(final X509Certificate certificate, final int revokedCertificateStatus) {
         final BigInteger serial = CertTools.getSerialNumber(certificate);
-        final CertificateStatus status = certificateStoreSession.getStatus(certificate.getIssuerDN().getName(), serial);
+        final CertificateStatus status = certificateStoreSession.getStatus(certificate.getIssuerX500Principal().getName(), serial);
         assertEquals(revokedCertificateStatus, status.revocationReason);
     }
     

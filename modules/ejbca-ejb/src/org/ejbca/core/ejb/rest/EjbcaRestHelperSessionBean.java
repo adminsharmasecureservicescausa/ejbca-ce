@@ -13,25 +13,19 @@
 
 package org.ejbca.core.ejb.rest;
 
-import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.text.ParseException;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Random;
 import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.ErrorCode;
 import org.cesecore.authentication.oauth.TokenExpiredException;
 import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
 import org.cesecore.authentication.tokens.AuthenticationSubject;
@@ -49,9 +43,9 @@ import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.certificates.util.cert.SubjectDirAttrExtension;
+import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.config.OAuthConfiguration;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.ejb.authentication.web.WebAuthenticationProviderSessionLocal;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
@@ -62,8 +56,18 @@ import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileNotFoundException;
 import org.ejbca.core.protocol.rest.EnrollPkcs10CertificateRequest;
 
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.certificate.DnComponents;
 
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "EjbcaRestHelperSessionRemote")
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+
+
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, EjbcaRestHelperSessionRemote {
 
@@ -86,11 +90,12 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
 
     // Only used to verify the Peers access to /protocol/rest. Will not affect authorization for individual admins.
     private final AuthenticationToken raRestAuthCheckToken = new AlwaysAllowLocalAuthenticationToken(new UsernamePrincipal("restServiceAuthCheck"));
-    
+
     @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
     @Override
-    public AuthenticationToken getAdmin(final boolean allowNonAdmins, final X509Certificate cert, String oauthBearerToken) throws AuthorizationDeniedException {
-        if (!raMasterApiProxyBean.isAuthorizedNoLogging(raRestAuthCheckToken, AccessRulesConstants.REGULAR_PEERPROTOCOL_REST)) {
+    public AuthenticationToken getAdmin(final boolean allowNonAdmins, final X509Certificate cert, String oauthBearerToken, boolean allowNoActiveCa) throws AuthorizationDeniedException {
+        if ((!allowNoActiveCa && !raMasterApiProxyBean.isAuthorizedNoLogging(raRestAuthCheckToken, AccessRulesConstants.REGULAR_PEERPROTOCOL_REST))
+                || (allowNoActiveCa && !raMasterApiProxyBean.isAuthorizedNoLoggingWithoutNeedingActiveLocalCA(raRestAuthCheckToken, AccessRulesConstants.REGULAR_PEERPROTOCOL_REST))) {
             throw new AuthorizationDeniedException("REST resources is not authorized for this Peer connection");
         }
 
@@ -101,13 +106,14 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
             final AuthenticationToken admin = authenticationSession.authenticate(subject);
 
             if ((admin != null) && (!allowNonAdmins)) {
-                if(!raMasterApiProxyBean.isAuthorizedNoLogging(admin, AccessRulesConstants.ROLE_ADMINISTRATOR)) {
+                if ((!allowNoActiveCa && !raMasterApiProxyBean.isAuthorizedNoLogging(admin, AccessRulesConstants.ROLE_ADMINISTRATOR))
+                        || (allowNoActiveCa && !raMasterApiProxyBean.isAuthorizedNoLoggingWithoutNeedingActiveLocalCA(raRestAuthCheckToken, AccessRulesConstants.ROLE_ADMINISTRATOR))) {
                     final String msg = intres.getLocalizedMessage("authorization.notauthorizedtoresource", AccessRulesConstants.ROLE_ADMINISTRATOR, null);
                     throw new AuthorizationDeniedException(msg);
                 }
             } else if (admin == null) {
                 final String msg = intres.getLocalizedMessage("authentication.failed", "No admin authenticated for certificate with serialNumber " +
-                        CertTools.getSerialNumber(cert) + " and issuerDN '" + CertTools.getIssuerDN(cert)+"'.");
+                        CertTools.getSerialNumber(cert) + " and issuerDN '" + CertTools.getIssuerDN(cert) + "'.");
                 throw new AuthorizationDeniedException(msg);
             }
 
@@ -116,7 +122,7 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
             final AuthenticationToken admin;
             final OAuthConfiguration oauthConfiguration = raMasterApiProxyBean.getGlobalConfiguration(OAuthConfiguration.class);
             try {
-                admin = authenticationSession.authenticateUsingOAuthBearerToken(oauthConfiguration, oauthBearerToken);
+                admin = authenticationSession.authenticateUsingOAuthBearerToken(oauthConfiguration, oauthBearerToken, null);
                 if (admin == null) {
                     throw new AuthorizationDeniedException("Authentication failed using OAuth Bearer Token");
                 }
@@ -155,6 +161,7 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
         Integer endEntityProfileId = getEndEntityProfileId(enrollcertificateRequest.getEndEntityProfileName());
         endEntityInformation.setEndEntityProfileId(endEntityProfileId);
 
+
         PKCS10CertificationRequest pkcs10CertificateRequest = CertTools.getCertificateRequestFromPem(enrollcertificateRequest.getCertificateRequest());
         if (pkcs10CertificateRequest == null) {
             throw new EjbcaException("Invalid certificate request");
@@ -163,8 +170,33 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
         extendedInformation.setSubjectDirectoryAttributes(getSubjectDirectoryAttribute(pkcs10CertificateRequest));
         extendedInformation.setAccountBindingId(enrollcertificateRequest.getAccountBindingId());
 
-        String subjectDn = getSubjectDn(pkcs10CertificateRequest);
-        endEntityInformation.setDN(subjectDn);
+        LinkedHashMap<String, String> extensions = enrollcertificateRequest.getExtendedData();
+        if (extensions != null && !extensions.isEmpty()) {
+            extensions.forEach((key, value) -> {extendedInformation.setExtensionData(key, value);});
+        }
+
+        LinkedHashMap<String, String> customData = enrollcertificateRequest.getCustomData();
+        if (customData != null && !customData.isEmpty()) {
+            customData.forEach((key, value) -> {extendedInformation.setStringKeyData(key, value);});
+        }
+
+        String startTime = enrollcertificateRequest.getStartTime();
+        if (StringUtils.isNotBlank(startTime)) {
+            extendedInformation.setCustomData(ExtendedInformation.CUSTOM_STARTTIME, startTime);
+        }
+
+        String endTime = enrollcertificateRequest.getEndTime();
+        if (StringUtils.isNotBlank(endTime)) {
+            extendedInformation.setCustomData(ExtendedInformation.CUSTOM_ENDTIME, endTime);
+        }
+
+        String overwriteSubjectDn = enrollcertificateRequest.getSubjectDn();
+        if (StringUtils.isNotBlank(overwriteSubjectDn)) {
+            endEntityInformation.setDN(overwriteSubjectDn);
+        } else {
+            String csrSubjectDn = getSubjectDn(pkcs10CertificateRequest);
+            endEntityInformation.setDN(csrSubjectDn);
+        }
 
         endEntityInformation.setCardNumber("");
         endEntityInformation.setStatus(EndEntityConstants.STATUS_NEW);
@@ -185,6 +217,7 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
         endEntityInformation.setTokenType(EndEntityConstants.TOKEN_USERGEN);
 
         endEntityInformation.setUsername(enrollcertificateRequest.getUsername());
+        endEntityInformation.setEmail(enrollcertificateRequest.getEmail());
 
         // Fill end-entity password
         if (endEntityProfile.useAutoGeneratedPasswd()) {
@@ -193,7 +226,7 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
         } else if (StringUtils.isEmpty(enrollcertificateRequest.getPassword())) {
             // If not needed just use some random data
             final byte[] randomData = new byte[16];
-            final Random random = new SecureRandom();
+            final Random random = RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm());
             random.nextBytes(randomData);
             endEntityInformation.setPassword(new String(Hex.encode(CertTools.generateSHA256Fingerprint(randomData))));
         } else {
@@ -207,7 +240,7 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
         String altName = null;
         final Extension subjectAlternativeNameExtension = CertTools.getExtension(pkcs10CertificateRequest, Extension.subjectAlternativeName.getId());
         if (subjectAlternativeNameExtension != null) {
-            altName = CertTools.getAltNameStringFromExtension(subjectAlternativeNameExtension);
+            altName = DnComponents.getAltNameStringFromExtension(subjectAlternativeNameExtension);
         }
         return altName;
     }
@@ -220,7 +253,7 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
             try {
                 subjectDirectoryAttributeString = SubjectDirAttrExtension.getSubjectDirectoryAttribute(parsedValue);
             } catch (ParseException | IllegalArgumentException e) {
-                throw new EjbcaException(ErrorCode.BAD_REQUEST, e.getMessage());
+                throw new EjbcaException(ErrorCode.BAD_REQUEST, LogRedactionUtils.getRedactedMessage(e.getMessage()));
             }
         }
         return subjectDirectoryAttributeString;
@@ -241,8 +274,8 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
     }
 
     public Integer getEndEntityProfileId(String endEntityProfileName) throws EndEntityProfileNotFoundException {
-            int endEntityProfileId = endEntityProfileSessionBean.getEndEntityProfileId(endEntityProfileName);
-            return endEntityProfileId;
+        int endEntityProfileId = endEntityProfileSessionBean.getEndEntityProfileId(endEntityProfileName);
+        return endEntityProfileId;
     }
 
     public EndEntityProfile getEndEntityProfile(int endEntityProfileId) {
@@ -253,9 +286,5 @@ public class EjbcaRestHelperSessionBean implements EjbcaRestHelperSessionLocal, 
     private int getCertificateProfileId(String certificateProfileName) {
         int certificateProfileId = certificateProfileSessionBean.getCertificateProfileId(certificateProfileName);
         return certificateProfileId;
-    }
-
-    public byte[] createCertificateRest(AuthenticationToken authenticationToken, EnrollPkcs10CertificateRequest request) {
-        return new byte[1337]; // TODO To the happy programmer who called this method without defining it first. Implement it!
     }
 }

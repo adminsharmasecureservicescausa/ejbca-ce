@@ -23,13 +23,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
+import org.cesecore.certificates.certificate.ssh.SshEndEntityProfileFields;
 import org.cesecore.certificates.util.dn.DNFieldsUtil;
 import org.cesecore.util.Base64GetHashMap;
 import org.cesecore.util.Base64PutHashMap;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.SecureXMLDecoder;
-import org.cesecore.util.StringTools;
 import org.cesecore.util.XmlSerializer;
+
+import com.keyfactor.util.StringTools;
 
 
 /**
@@ -38,6 +42,8 @@ import org.cesecore.util.XmlSerializer;
 public class EndEntityInformation implements Serializable {
 
     private static final Logger log = Logger.getLogger(EndEntityInformation.class);
+
+    public static final String VALID_USERNAME_REGEX = "[^\\u0041-\\u005a\\u0061-\\u007a\\u00a1-\\ud7ff\\ue000-\\uffff_ 0-9@\\&\\+\\.\\*\\,\\-:\\/\\'\\=\\(\\)\\|.]";
 
     /**
      * Determines if a de-serialized file is compatible with this class.
@@ -51,6 +57,9 @@ public class EndEntityInformation implements Serializable {
     private static final long serialVersionUID = 3837505643343885941L;
 
     private String username;
+    private String usernamePrefix;
+    private String usernameSuffix;
+    private String inputUsernameValue;
     private String subjectDN;
     transient private String subjectDNClean = null;
     private int caid;
@@ -83,6 +92,8 @@ public class EndEntityInformation implements Serializable {
      */
     public EndEntityInformation(final EndEntityInformation endEntityInformation) {
         this.username = endEntityInformation.getUsername();
+        this.usernamePrefix = endEntityInformation.getUsernamePrefix();
+        this.usernameSuffix = endEntityInformation.getUsernameSuffix();
         this.subjectDN = endEntityInformation.getDN();
         this.caid = endEntityInformation.getCAId();
         this.subjectAltName = endEntityInformation.getSubjectAltName();
@@ -141,8 +152,7 @@ public class EndEntityInformation implements Serializable {
     }
 
     /**
-     * Creates new EndEntityInformation. This constructor should only be used from UserDataSource
-     * implementations. Status and dates aren't used in these cases.
+     * Creates new EndEntityInformation. Status and dates aren't used in these cases.
      *
      * @param username the unique username.
      * @param dn the DN the subject is given in his certificate.
@@ -171,9 +181,29 @@ public class EndEntityInformation implements Serializable {
         setCardNumber(null);
     }
 
+    public void setInputUsernameValue(String inputUsernameValue) {
+        this.inputUsernameValue = StringTools.putBase64String(inputUsernameValue);
+        setUsername(inputUsernameValue);
+    }
 
-    public void setUsername(String user) { this.username=StringTools.putBase64String(StringTools.stripUsername(user));}
+    public String getInputUsernameValue() {
+        return StringTools.getBase64String(inputUsernameValue);
+    }
+
+    public void setUsername(String user) {
+        this.username = StringTools.putBase64String(StringTools.stripUsername(user));
+    }
+
     public String getUsername() {return StringTools.getBase64String(username);}
+
+    public String getUsernamePrefix() {return usernamePrefix;}
+
+    public void setUsernamePrefix(String usernamePrefix) {this.usernamePrefix = usernamePrefix;}
+
+    public String getUsernameSuffix() {return usernameSuffix;}
+
+    public void setUsernameSuffix(String usernameSuffix) {this.usernameSuffix = usernameSuffix;}
+
     public void setDN(String dn) {
         if (dn==null) {
             dn = "";
@@ -188,6 +218,13 @@ public class EndEntityInformation implements Serializable {
         	this.subjectDN=StringTools.putBase64String(removedTrailingEmpties.toString());
     	}
     }
+    
+    public String getLogSafeSubjectDn() {
+        if (StringUtils.isEmpty(getDN())) {
+            return "";
+        }
+        return LogRedactionUtils.getSubjectDnLogSafe(getDN(), endentityprofileid);
+    }
 
     /** User DN as stored in the database. If the registered DN has unused DN fields the empty ones are kept, i.e.
      * CN=Tomas,OU=,OU=PrimeKey,C=SE. See ECA-1841 for an explanation of this.
@@ -200,6 +237,14 @@ public class EndEntityInformation implements Serializable {
     public void setCAId(int caid){this.caid=caid;}
     public void setSubjectAltName( String subjectaltname) { this.subjectAltName=StringTools.putBase64String(subjectaltname); }
     public String getSubjectAltName() {return StringTools.getBase64String(subjectAltName);}
+    
+    public String getLogSafeSubjectAltName() {
+        if (StringUtils.isEmpty(subjectAltName)) {
+            return "";
+        }
+        return LogRedactionUtils.getSubjectAltNameLogSafe(subjectAltName, endentityprofileid);
+    }
+    
     public void setEmail(String email) {this.subjectEmail = StringTools.putBase64String(email);}
     public String getEmail() {return StringTools.getBase64String(subjectEmail);}
     public void setCardNumber(String cardNumber) {this.cardNumber =  StringTools.putBase64String(cardNumber);}
@@ -282,16 +327,46 @@ public class EndEntityInformation implements Serializable {
         setType(endEntityType);
     }
 
+    /**
+     * @deprecated Printing support was removed in 8.0.0
+     */
+    @Deprecated
     public boolean getPrintUserData(){
         return getType().contains(EndEntityTypes.PRINT);
     }
 
+    /**
+     * @deprecated Printing support was removed in 8.0.0
+     */
+    @Deprecated
     public void setPrintUserData(final boolean printUserData){
         final EndEntityType endEntityType = getType();
         if (printUserData) {
             endEntityType.addType(EndEntityTypes.PRINT);
         } else {
             endEntityType.removeType(EndEntityTypes.PRINT);
+        }
+        setType(endEntityType);
+    }
+    
+    public boolean isSshEndEntity(){
+        return getType().contains(EndEntityTypes.SSH);
+    }
+
+    public void setSshEndEntity(final boolean sshEndEntity){
+        final EndEntityType endEntityType = getType();
+        if (sshEndEntity) {
+            endEntityType.addType(EndEntityTypes.SSH);
+            if(extendedinformation==null) {
+                extendedinformation = new ExtendedInformation();
+            }
+            // sets to invalid value
+            extendedinformation.setSshCustomData(SshEndEntityProfileFields.SSH_CERTIFICATE_TYPE, 0);
+        } else {
+            endEntityType.removeType(EndEntityTypes.SSH);
+            if(extendedinformation!=null) {
+                extendedinformation.removeSshCustomData(SshEndEntityProfileFields.SSH_CERTIFICATE_TYPE);
+            }
         }
         setType(endEntityType);
     }
@@ -372,6 +447,14 @@ public class EndEntityInformation implements Serializable {
      * @return an information map about this end entity, listing all general fields.
      */
     public Map<String, String> getDetailMap() {
+        return getDetailMap(LogRedactionUtils.isRedactPii(endentityprofileid));
+    }
+      
+    /**
+     * @return an information map about this end entity, listing all general fields
+     *  and redacting subjectDn and SAN based end entity profile settings
+     */
+    public Map<String, String> getDetailMap(boolean tryRedact) {
         @SuppressWarnings("unchecked")
         Map<String, String> details = new Base64GetHashMap();
         details.put("caid", Integer.toString(caid));
@@ -382,6 +465,10 @@ public class EndEntityInformation implements Serializable {
             StringBuilder extendedInformationDump = new StringBuilder("{");
             LinkedHashMap<Object, Object> rawData = extendedinformation.getRawData();
             for (Object key : rawData.keySet()) {
+                if (tryRedact && ( ExtendedInformation.CERTIFICATE_REQUEST.equals(key) || 
+                        ExtendedInformation.SCEP_CACHED_REQUEST.equals(key)) ) {
+                    continue;
+                }
                 if (rawData.get(key) != null) {
                     extendedInformationDump.append(", [").append((String) key).append(':').append(rawData.get(key)).append(']');
                 }
@@ -390,8 +477,8 @@ public class EndEntityInformation implements Serializable {
             details.put("extendedInformation", extendedInformationDump.substring(2));
         }
         details.put("status", Integer.toString(status));
-        details.put("subjectAltName", subjectAltName);
-        details.put("subjectDN", subjectDN);
+        details.put("subjectAltName", tryRedact ? getLogSafeSubjectAltName() : getSubjectAltName());
+        details.put("subjectDN", tryRedact ? getLogSafeSubjectDn(): getDN());
         details.put("subjectEmail", subjectEmail);
         if (timecreated != null) {
             details.put("timecreated", timecreated.toString());
@@ -402,6 +489,8 @@ public class EndEntityInformation implements Serializable {
         details.put("tokentype", Integer.toString(tokentype));
         details.put("type", Integer.toString(type));
         details.put("username", username);
+        details.put("usernamePrefix", usernamePrefix);
+        details.put("usernameSuffix", usernameSuffix);
         return details;
     }
 
@@ -412,9 +501,13 @@ public class EndEntityInformation implements Serializable {
      * @return the differences between this map and the parameter, as <key, [thisValue, otherValue]>
      */
     public Map<String, String[]> getDiff(EndEntityInformation other) {
+        return getDiff(other, false);
+    }
+    
+    public Map<String, String[]> getDiff(EndEntityInformation other, boolean tryRedact) {
         Map<String, String[]> changedValues = new LinkedHashMap<>();
-        Map<String, String> thisValues = getDetailMap();
-        Map<String, String> otherValues = other.getDetailMap();
+        Map<String, String> thisValues = getDetailMap(tryRedact); // may receives non-redacted DN and SAN
+        Map<String, String> otherValues = other.getDetailMap(tryRedact);
         List<String> thisKeySet = new ArrayList<>(thisValues.keySet());
         for (String key : thisKeySet) {
             String thisValue = thisValues.get(key);

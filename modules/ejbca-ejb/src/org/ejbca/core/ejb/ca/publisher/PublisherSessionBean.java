@@ -13,9 +13,6 @@
 
 package org.ejbca.core.ejb.ca.publisher;
 
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.security.cert.CRLException;
 import java.security.cert.X509CRL;
 import java.util.ArrayList;
@@ -26,23 +23,28 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import javax.ejb.Asynchronous;
-import javax.ejb.CreateException;
-import javax.ejb.EJB;
-import javax.ejb.EJBException;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.TypedQuery;
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.Asynchronous;
+import jakarta.ejb.CreateException;
+import jakarta.ejb.EJB;
+import jakarta.ejb.EJBException;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.math.IntRange;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.IntegerRange;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.log.AuditRecordStorageException;
@@ -61,13 +63,18 @@ import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.certificates.util.cert.CrlExtensions;
 import org.cesecore.common.exception.ReferencesToItemExistException;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.oscp.OcspResponseData;
-import org.cesecore.util.Base64GetHashMap;
-import org.cesecore.util.CertTools;
+import org.cesecore.repository.Cache;
+import org.cesecore.repository.CachedDatabase;
+import org.cesecore.repository.Database;
+import org.cesecore.repository.exception.RecordIdAlreadyExistsException;
+import org.cesecore.repository.exception.RecordIndexAlreadyExistsException;
+import org.cesecore.repository.exception.RecordIndexDoesNotExistException;
+import org.cesecore.util.XmlUtil;
 import org.cesecore.util.EjbRemoteHelper;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.ProfileID;
-import org.cesecore.util.SecureXMLDecoder;
+import org.ejbca.config.EjbcaConfiguration;
 import org.ejbca.core.ejb.audit.enums.EjbcaEventTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaModuleTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaServiceTypes;
@@ -77,10 +84,10 @@ import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.core.model.ca.publisher.ActiveDirectoryPublisher;
 import org.ejbca.core.model.ca.publisher.BasePublisher;
 import org.ejbca.core.model.ca.publisher.CustomPublisherContainer;
+import org.ejbca.core.model.ca.publisher.CustomPublisherProperty;
 import org.ejbca.core.model.ca.publisher.FatalPublisherConnectionException;
 import org.ejbca.core.model.ca.publisher.LdapPublisher;
 import org.ejbca.core.model.ca.publisher.LdapSearchPublisher;
-import org.ejbca.core.model.ca.publisher.LegacyValidationAuthorityPublisher;
 import org.ejbca.core.model.ca.publisher.MultiGroupPublisher;
 import org.ejbca.core.model.ca.publisher.PublisherConnectionException;
 import org.ejbca.core.model.ca.publisher.PublisherConst;
@@ -90,10 +97,16 @@ import org.ejbca.core.model.ca.publisher.PublisherExistsException;
 import org.ejbca.core.model.ca.publisher.PublisherQueueData;
 import org.ejbca.core.model.ca.publisher.PublisherQueueVolatileInformation;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+import org.cesecore.dto.PublisherData;
+import org.ejbca.dto.PublisherDataBean;
+import org.cesecore.dto.PublisherDataBuilder;
+
 /**
  * Handles management of Publishers.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "PublisherSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class PublisherSessionBean implements PublisherSessionLocal, PublisherSessionRemote {
 
@@ -101,6 +114,8 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
 
     /** Internal localization of logs and errors */
     private static final InternalEjbcaResources intres = InternalEjbcaResources.getInstance();
+
+    private static final String PROPERTYKEY_STORECRL = "storeCRL";
 
     @PersistenceContext(unitName = "ejbca")
     private EntityManager entityManager;
@@ -120,10 +135,42 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
     @EJB
     private SecurityEventsLoggerSessionLocal auditSession;
 
+    private static final Lock INIT_LOCK = new ReentrantLock();
+    private static CachedDatabase<PublisherData, Integer, PublisherDataBean> repository;
+    private static ConcurrentMap<Integer, BasePublisher> basePublisherMap;
+
+    private PublisherDataBean dtoToBean(PublisherData dto) {
+        final PublisherDataBean bean = new PublisherDataBean();
+        bean.init(dto);
+        return bean;
+    }
+
+    @PostConstruct
+    public void postConstruct() {
+        if (repository == null) {
+            try {
+                INIT_LOCK.lock();
+                if (repository == null) {
+                    Database<PublisherData, Integer, PublisherDataBean> database = new Database<>(
+                            entityManager,
+                            PublisherDataBean.class,
+                            PublisherDataBean::toDto,
+                            this::dtoToBean,
+                            "name");
+                    final var cache = new Cache<PublisherData, Integer>(EjbcaConfiguration.getCachePublisherTime());
+                    repository = new CachedDatabase<>(database, cache);
+                    basePublisherMap = new ConcurrentHashMap<>();
+                }
+            } finally {
+                INIT_LOCK.unlock();
+            }
+        }
+    }
+
     @Override
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     public void flushPublisherCache() {
-        PublisherCache.INSTANCE.flush();
+        repository.clearCache();
         if (log.isDebugEnabled()) {
             log.debug("Flushed Publisher cache.");
         }
@@ -134,13 +181,15 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
     public void publishQueuedEntry(AuthenticationToken admin, int publisherId, PublisherQueueData entity) {
         final BasePublisher publisher = getPublisher(publisherId);
         final PublishingResult publisherResult = publisherQueueSession.doPublish(admin, publisher, entity);
-
-        boolean success = false;
-        success = publisherResult.getSuccesses() > 0;
+        final boolean success = publisherResult.getSuccesses() > 0;
         if (success) {
-            final String msg = intres.getLocalizedMessage("publisher.store", entity.getVolatileData().getUserDN(), publisher.getName(), success);
+            final int eepId = certificateStoreSession.getCertificateData(entity.getFingerprint()).getCertificateData().getEndEntityProfileId();
+            final String userDn = LogRedactionUtils.getSubjectDnLogSafe(entity.getVolatileData().getUserDN(), eepId);
+
+            final String msg = intres.getLocalizedMessage("publisher.store", userDn, publisher.getName(), success);
             final Map<String, Object> details = new LinkedHashMap<>();
             details.put("msg", msg);
+
             auditSession.log(EjbcaEventTypes.PUBLISHER_STORE_CERTIFICATE, EventStatus.SUCCESS, EjbcaModuleTypes.PUBLISHER,
                     EjbcaServiceTypes.EJBCA, admin.toString(), null, entity.getFingerprint(), entity.getVolatileData().getUsername(), details);
         } else {
@@ -176,27 +225,27 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
             return true;
         }
         final int status = certificateData.getStatus();
-        final int revocationReason = certificateData.getRevocationReason();
+        final long revocationDate = certificateData.getRevocationDate();
         final String username = certificateData.getUsername();
         boolean returnval = true;
         final List<BasePublisher> publishersToTryDirect = new ArrayList<>();
         final List<BasePublisher> publishersToQueuePending = new ArrayList<>();
         final List<BasePublisher> publishersToQueueSuccess = new ArrayList<>();
         for (final Integer id : publisherids) {
-            BasePublisher publ = getPublisherInternal(id, null, true);
-            if (publ != null) {
+            BasePublisher publisher = getPublisher(repository.findById(id));
+            if (publisher != null) {
                 // If the publisher will not publish the certificate, break out directly and do not call the publisher or queue the certificate
-                if (publ.willPublishCertificate(status, revocationReason)) {
-                    if (publ.getOnlyUseQueue() || publ.getSafeDirectPublishing()) {
-                        if (publ.getUseQueueForCertificates()) {
-                            publishersToQueuePending.add(publ);
+                if (publisher.willPublishCertificate(status, revocationDate)) {
+                    if (publisher.getOnlyUseQueue() || publisher.getSafeDirectPublishing()) {
+                        if (publisher.getUseQueueForCertificates()) {
+                            publishersToQueuePending.add(publisher);
                             // Publishing to the queue directly is not considered a successful write to the publisher (since we don't know that it will be)
                             returnval = false;
                         } else {
                             // NOOP: This publisher is configured to only write to the queue, but not for certificates
                         }
                     } else {
-                        publishersToTryDirect.add(publ);
+                        publishersToTryDirect.add(publisher);
                     }
                 } else {
                     if (log.isDebugEnabled()) {
@@ -216,7 +265,7 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
         for (int i = 0; i < publishersToTryDirect.size(); i++) {
             final Object publisherResult = publisherResults.get(i);
             final BasePublisher publ = publishersToTryDirect.get(i);
-            final int id = publ.getPublisherId();
+            final Integer id = publ.getPublisherId();
             final String name = getPublisherName(id);
             if (!(publisherResult instanceof PublisherException)) {
                 // If it wasn't an exception, it's a Boolean, but check it anyhow to avoid any chance of exception
@@ -226,7 +275,8 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
                 } else {
                     log.error("Return type from storeCertificateNonTransactionalInternal was not a Boolean but a " + result.getClass().getName() + ", this is an API error.");
                 }
-                final String msg = intres.getLocalizedMessage("publisher.store", certificateData.getSubjectDnNeverNull(), name, result);
+
+                final String msg = intres.getLocalizedMessage("publisher.store", certificateData.getLogSafeSubjectDn(), name, result);
                 final Map<String, Object> details = new LinkedHashMap<>();
                 details.put("msg", msg);
                 auditSession.log(EjbcaEventTypes.PUBLISHER_STORE_CERTIFICATE, EventStatus.SUCCESS, EjbcaModuleTypes.PUBLISHER,
@@ -238,7 +288,8 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
                 final String msg = intres.getLocalizedMessage("publisher.errorstore", name, fingerprint);
                 final Map<String, Object> details = new LinkedHashMap<>();
                 details.put("msg", msg);
-                details.put("error", ((PublisherException) publisherResult).getMessage());
+
+                details.put("error", LogRedactionUtils.getRedactedMessage(((PublisherException) publisherResult).getMessage()));
                 auditSession.log(EjbcaEventTypes.PUBLISHER_STORE_CERTIFICATE, EventStatus.FAILURE, EjbcaModuleTypes.PUBLISHER,
                         EjbcaServiceTypes.EJBCA, admin.toString(), null, certSerno, username, details);
                 if (publ.getUseQueueForCertificates()) {
@@ -291,7 +342,7 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
         if (log.isTraceEnabled()) {
             log.trace(">storeCRL");
         }
-        int caid = CertTools.stringToBCDNString(issuerDn).hashCode();
+        int caid = DnComponents.stringToBCDNString(issuerDn).hashCode();
         if (!authorizationSession.isAuthorized(admin, StandardRules.CAACCESS.resource() + caid)) {
             final String msg = intres.getLocalizedMessage("caadmin.notauthorizedtoca", admin.toString(), caid);
             throw new AuthorizationDeniedException(msg);
@@ -300,36 +351,62 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
         boolean returnval = true;
         for (Integer id : publisherids) {
             int publishStatus = PublisherConst.STATUS_PENDING;
-            final BasePublisher publ = getPublisherInternal(id, null, true);
+            final BasePublisher publ = getPublisher(id);
             if (publ != null) {
                 final String name = getPublisherName(id);
                 // If it should be published directly
                 if (!publ.getOnlyUseQueue()) {
-                    try {
+                    boolean publishCrl = true;
+                    if (isStoreCrlPropertyUsed(publ)) {
+                        final List<CustomPublisherProperty> properties = ((CustomPublisherContainer) publ).getCustomUiPropertyList(admin);
+                        publishCrl = properties.stream()
+                            .filter(property -> property.getName().equals(PROPERTYKEY_STORECRL))
+                            .map(property -> Boolean.valueOf(property.getValue()))
+                            .findFirst()
+                            .orElse(false);
+                    }
+
+                    if (publishCrl) {
                         try {
-                            if (publisherQueueSession.publishCRLNonTransactional(publ, admin, incrl, cafp, number, issuerDn)) {
-                                publishStatus = PublisherConst.STATUS_SUCCESS;
+                            try {
+                                if (publisherQueueSession.publishCRLNonTransactional(publ, admin, incrl, cafp, number, issuerDn)) {
+                                    publishStatus = PublisherConst.STATUS_SUCCESS;
+                                }
+                            } catch (EJBException e) {
+                                final Throwable t = e.getCause();
+                                if (t instanceof PublisherException) {
+                                    throw (PublisherException) t;
+                                } else {
+                                    throw e;
+                                }
                             }
-                        } catch (EJBException e) {
-                            final Throwable t = e.getCause();
-                            if (t instanceof PublisherException) {
-                                throw (PublisherException) t;
+                            final String msg;
+                            final Map<String, Object> details = new LinkedHashMap<>();
+                            EventStatus status;
+                            if (publishStatus == PublisherConst.STATUS_SUCCESS) {
+                                msg = intres.getLocalizedMessage("publisher.store", "CRL", name, publishStatus);
+                                status = EventStatus.SUCCESS;
                             } else {
-                                throw e;
+                                msg = intres.getLocalizedMessage("publisher.store.fail", "CRL", name, publishStatus);
+                                status = EventStatus.FAILURE;
                             }
+                            details.put("msg", msg);
+                            auditSession.log(EjbcaEventTypes.PUBLISHER_STORE_CRL, status, EjbcaModuleTypes.PUBLISHER,
+                                EjbcaServiceTypes.EJBCA, admin.toString(), null, null, null, details);
+                        } catch (PublisherException pe) {
+                            final String msg = intres.getLocalizedMessage("publisher.errorstore", name, "CRL");
+                            final Map<String, Object> details = new LinkedHashMap<>();
+                            details.put("msg", msg);
+
+                            details.put("error", LogRedactionUtils.getRedactedMessage(pe.getMessage()));
+                            auditSession.log(EjbcaEventTypes.PUBLISHER_STORE_CRL, EventStatus.FAILURE, EjbcaModuleTypes.PUBLISHER,
+                                EjbcaServiceTypes.EJBCA, admin.toString(), null, null, null, details);
                         }
-                        final String msg = intres.getLocalizedMessage("publisher.store", "CRL", name, publishStatus);
-                        final Map<String, Object> details = new LinkedHashMap<>();
-                        details.put("msg", msg);
-                        auditSession.log(EjbcaEventTypes.PUBLISHER_STORE_CRL, EventStatus.SUCCESS, EjbcaModuleTypes.PUBLISHER,
-                                EjbcaServiceTypes.EJBCA, admin.toString(), null, null, null, details);
-                    } catch (PublisherException pe) {
-                        final String msg = intres.getLocalizedMessage("publisher.errorstore", name, "CRL");
-                        final Map<String, Object> details = new LinkedHashMap<>();
-                        details.put("msg", msg);
-                        details.put("error", pe.getMessage());
-                        auditSession.log(EjbcaEventTypes.PUBLISHER_STORE_CRL, EventStatus.FAILURE, EjbcaModuleTypes.PUBLISHER,
-                                EjbcaServiceTypes.EJBCA, admin.toString(), null, null, null, details);
+                    } else {
+                        if (log.isDebugEnabled()) {
+                            log.debug("No CRL published. The VA publisher is not configured to do it.");
+                        }
+                        publishStatus = PublisherConst.STATUS_SUCCESS;
                     }
                 }
                 if (publishStatus != PublisherConst.STATUS_SUCCESS) {
@@ -385,7 +462,7 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
 
         for (final int id : publisherids) {
             int publishStatus = PublisherConst.STATUS_PENDING;
-            BasePublisher publ = getPublisherInternal(id, null, true);
+            BasePublisher publ = getPublisher(id);
             if (publ != null) {
                 if (isOcspResponsePublisher(publ)) {
                     final String name = getPublisherName(id);
@@ -463,16 +540,23 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
     
     private boolean isOcspResponsePublisher(final BasePublisher publisher) {
         return (publisher instanceof CustomPublisherContainer) && 
-        StringUtils.contains(((CustomPublisherContainer) publisher).getClassPath(), "PeerPublisher") ||
-        StringUtils.contains(((CustomPublisherContainer) publisher).getClassPath(), "EnterpriseValidationAuthorityPublisher");
+                Strings.CS.contains(((CustomPublisherContainer) publisher).getClassPath(), "PeerPublisher") ||
+                Strings.CS.contains(((CustomPublisherContainer) publisher).getClassPath(), "EnterpriseValidationAuthorityPublisher");
+    }
+
+
+    private boolean isStoreCrlPropertyUsed(final BasePublisher publisher) {
+        return (publisher instanceof CustomPublisherContainer) && (
+                Strings.CS.contains(((CustomPublisherContainer) publisher).getClassPath(), "PeerPublisher") ||
+                Strings.CS.contains(((CustomPublisherContainer) publisher).getClassPath(), "ValidationAuthorityPublisher"));
     }
     
     
     @Override
-    public boolean republishCrl(final AuthenticationToken admin, final Collection<Integer> publisherids, final String caFingerprint, final String issuerDn, final IntRange crlPartitionIndeces) throws AuthorizationDeniedException {
+    public boolean republishCrl(final AuthenticationToken admin, final Collection<Integer> publisherids, final String caFingerprint, final String issuerDn, final IntegerRange crlPartitionIndeces) throws AuthorizationDeniedException {
         boolean result = true;
         if(crlPartitionIndeces != null) {
-            for (int crlPartitionIndex = crlPartitionIndeces.getMinimumInteger(); crlPartitionIndex <= crlPartitionIndeces.getMaximumInteger(); crlPartitionIndex++) {
+            for (int crlPartitionIndex = crlPartitionIndeces.getMinimum(); crlPartitionIndex <= crlPartitionIndeces.getMaximum(); crlPartitionIndex++) {
                 result &= republishCrlPartition(admin, publisherids, caFingerprint, issuerDn, crlPartitionIndex);
             }
             result &=  republishCrlPartition(admin, publisherids, caFingerprint, issuerDn, CertificateConstants.NO_CRL_PARTITION);
@@ -483,8 +567,7 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
     }
 
     private boolean republishCrlPartition(final AuthenticationToken admin, final Collection<Integer> publisherids, final String caFingerprint, final String issuerDn, final int crlPartitionIndex) throws AuthorizationDeniedException {
-        final byte[] crlbytes = EjbRemoteHelper.INSTANCE.getRemoteSession(CrlStoreSessionRemote.class).getLastCRL(issuerDn,
-                crlPartitionIndex, false);
+        final byte[] crlbytes = EjbRemoteHelper.INSTANCE.getRemoteSession(CrlStoreSessionRemote.class).getLastCRL(issuerDn, crlPartitionIndex, false);
         boolean result = false;
         // Get the CRLnumber
         X509CRL crl;
@@ -505,28 +588,54 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
     }
 
     @Override
-    public void testConnection(int publisherid) throws PublisherConnectionException { // NOPMD: this is not a JUnit test
+    public void validateInput(int publisherId) throws PublisherException {
         if (log.isTraceEnabled()) {
-            log.trace(">testConnection(id: " + publisherid + ")");
+            log.trace(">validateInput(id: " + publisherId + ")");
         }
-        PublisherData pdl = PublisherData.findById(entityManager, publisherid);
-        if (pdl != null) {
-            String name = pdl.getName();
-            try {
-                getPublisher(pdl).testConnection();
-                String msg = intres.getLocalizedMessage("publisher.testedpublisher", name);
-                log.info(msg);
-            } catch (PublisherConnectionException | FatalPublisherConnectionException pe) {
-                String msg = intres.getLocalizedMessage("publisher.errortestpublisher", name);
-                log.info(msg);
-                throw new PublisherConnectionException(pe.getMessage(), pe);
-            }
-        } else {
-            String msg = intres.getLocalizedMessage("publisher.nopublisher", publisherid);
+        final var dto = repository.findById(publisherId);
+        if (dto == null) {
+            String msg = intres.getLocalizedMessage("publisher.nopublisher", publisherId);
             log.info(msg);
         }
+        else {
+            try {
+                getPublisher(dto).validateInput();
+                String msg = intres.getLocalizedMessage("publisher.validateinput", dto.name());
+                log.info(msg);
+            } catch (PublisherException e) {
+                String msg = intres.getLocalizedMessage("publisher.errorvalidateinputpublisher", dto.name());
+                log.info(msg);
+                throw e;
+            }
+        }
         if (log.isTraceEnabled()) {
-            log.trace("<testConnection(id: " + publisherid + ")");
+            log.trace("<validateInput(id: " + publisherId + ")");
+        }
+    }
+
+    @Override
+    public void testConnection(int publisherId) throws PublisherConnectionException { // NOPMD: this is not a JUnit test
+        if (log.isTraceEnabled()) {
+            log.trace(">testConnection(id: " + publisherId + ")");
+        }
+        final var dto = repository.findById(publisherId);
+        if (dto == null) {
+            String msg = intres.getLocalizedMessage("publisher.nopublisher", publisherId);
+            log.info(msg);
+        }
+        else {
+            try {
+                getPublisher(dto).testConnection();
+                String msg = intres.getLocalizedMessage("publisher.testedpublisher", dto.name());
+                log.info(msg);
+            } catch (PublisherConnectionException | FatalPublisherConnectionException e) {
+                String msg = intres.getLocalizedMessage("publisher.errortestpublisher", dto.name());
+                log.info(msg);
+                throw new PublisherConnectionException(e.getMessage(), e);
+            }
+        }
+        if (log.isTraceEnabled()) {
+            log.trace("<testConnection(id: " + publisherId + ")");
         }
     }
 
@@ -564,7 +673,7 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
     @Override
     public void addPublisherFromData(AuthenticationToken admin, int id, String name, Map<?, ?> data) throws PublisherExistsException,
             AuthorizationDeniedException {
-        final BasePublisher publisher = constructPublisher((Integer) (data.get(BasePublisher.TYPE)));
+        final BasePublisher publisher = PublisherDataUtil.constructPublisher((Integer) (data.get(BasePublisher.TYPE)));
         if (publisher != null) {
             publisher.setPublisherId(id);
             publisher.setName(name);
@@ -573,89 +682,156 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
         }
     }
 
-    private void addPublisherInternal(AuthenticationToken admin, int id, String name, BasePublisher publisher) throws AuthorizationDeniedException,
-            PublisherExistsException {
+    private void putBasePublisher(PublisherData dto, BasePublisher publisher) {
+        publisher.setPublisherId(dto.id());
+        publisher.setName(dto.name());
+        basePublisherMap.put(dto.id(), publisher);
+    }
+
+    private void addPublisherInternal(final AuthenticationToken admin, final int id, final String name, final BasePublisher publisher) throws PublisherExistsException, AuthorizationDeniedException {
         authorizedToEditPublishers(admin);
-        if (PublisherData.findByName(entityManager, name) == null) {
-            if (PublisherData.findById(entityManager, id) == null) {
-                entityManager.persist(new PublisherData(id, name, publisher));
-            } else {
-                final String msg = intres.getLocalizedMessage("publisher.erroraddpublisher", id);
-                log.info(msg);
-                throw new PublisherExistsException();
-            }
-        } else {
-            final String msg = intres.getLocalizedMessage("publisher.erroraddpublisher", name);
-            log.info(msg);
-            throw new PublisherExistsException();
+        var dto = new PublisherDataBuilder()
+                .setId(id)
+                .setName(name)
+                .setUpdateCounter(0)
+                .build();
+        dto = PublisherDataUtil.setPublisher(dto, publisher);
+        try {
+            repository.add(dto);
+            putBasePublisher(dto, publisher);
+        }
+        catch (RecordIdAlreadyExistsException e) {
+            throw new PublisherExistsException(intres.getLocalizedMessage("publisher.erroraddpublisher", id));
+        }
+        catch (RecordIndexAlreadyExistsException e) {
+            throw new PublisherExistsException(intres.getLocalizedMessage("publisher.erroraddpublisher", name));
         }
     }
 
+    List<PublisherData> setPublisherInDatabase(final int publisherId, final String name, final BasePublisher publisher) {
+        final String publisherData = PublisherDataUtil.toString(publisher);
+        final String selectSql = "SELECT bean FROM PublisherDataBean bean WHERE bean.id=:id";
+        return repository.execute((em)-> {
+            List<PublisherDataBean> originalBeans = em.createQuery(selectSql, PublisherDataBean.class)
+                    .setParameter("id", publisherId)
+                    .getResultList();
+            if (originalBeans.isEmpty()) {
+                return List.of();
+            }
+            final var bean = originalBeans.get(0);
+            final PublisherData originalDto = bean.toDto();
+            bean.setName(name);
+            bean.setData(publisherData);
+            bean.setUpdateCounter(bean.getUpdateCounter() + 1);
+            em.merge(bean);
+            final PublisherData updatedDto = bean.toDto();
+            publisher.setName(name);
+            return List.of(originalDto, updatedDto);
+        });
+    }
+
     @Override
-    public void changePublisher(AuthenticationToken admin, String name, BasePublisher publisher) throws AuthorizationDeniedException {
+    public void changePublisher(final AuthenticationToken admin, final String name, final BasePublisher publisher) throws AuthorizationDeniedException {
         if (log.isTraceEnabled()) {
             log.trace(">changePublisher(name: " + name + ")");
         }
-        authorizedToEditPublishers(admin);
 
-        PublisherData htp = PublisherData.findByName(entityManager, name);
-        if (htp != null) {
-            final Map<Object, Object> diff = getPublisher(htp).diff(publisher);
-            htp.setPublisher(publisher);
-            // Since loading a Publisher is quite complex, we simple purge the cache here
-            PublisherCache.INSTANCE.removeEntry(htp.getId());
-            final String msg = intres.getLocalizedMessage("publisher.changedpublisher", name);
-            final Map<String, Object> details = new LinkedHashMap<>();
-            details.put("msg", msg);
-            for (Map.Entry<Object, Object> entry : diff.entrySet()) {
-                // Strip passwords from log
-                final String key = entry.getKey().toString();
-                String value = entry.getValue().toString();
-                if (key.contains(LdapPublisher.LOGINPASSWORD)) {
-                    value = "hidden";
-                }
-                details.put(key, value);
-            }
-            auditSession.log(EjbcaEventTypes.PUBLISHER_CHANGE, EventStatus.SUCCESS, EjbcaModuleTypes.PUBLISHER, EjbcaServiceTypes.EJBCA,
-                    admin.toString(), null, null, null, details);
-        } else {
-            String msg = intres.getLocalizedMessage("publisher.errorchangepublisher", name);
-            log.info(msg);
-        }
+        final int publisherId = getPublisherId(name);
+        changePublisher(admin, publisherId, name, publisher);
+
         if (log.isTraceEnabled()) {
             log.trace("<changePublisher()");
         }
     }
 
     @Override
-    public void clonePublisher(AuthenticationToken admin, String oldname, String newname) throws PublisherDoesntExistsException,
-            AuthorizationDeniedException, PublisherExistsException {
+    public void changePublisher(final AuthenticationToken admin, final int id, final String name, final BasePublisher publisher) throws AuthorizationDeniedException {
         if (log.isTraceEnabled()) {
-            log.trace(">clonePublisher(name: " + oldname + ")");
+            log.trace(">changePublisher(id: " + id + ")");
         }
-        BasePublisher publisherdata = null;
-        PublisherData htp = PublisherData.findByName(entityManager, oldname);
-        if (htp == null) {
-            throw new PublisherDoesntExistsException("Could not find publisher " + oldname);
+        authorizedToEditPublishers(admin);
+        final List<PublisherData> publisherDataList = setPublisherInDatabase(id, name, publisher);
+        if (publisherDataList.isEmpty()) {
+            String msg = intres.getLocalizedMessage("publisher.errorchangepublisher", name);
+            log.info(msg);
         }
-        try {
-            publisherdata = (BasePublisher) getPublisher(htp).clone();
-            addPublisherInternal(admin, findFreePublisherId(), newname, publisherdata);
-            final String msg = intres.getLocalizedMessage("publisher.clonedpublisher", newname, oldname);
+        else {
+            final var originalDto = publisherDataList.get(0);
+            final var updatedDto = publisherDataList.get(1);
+            putBasePublisher(updatedDto, publisher);
+            final var diff = XmlUtil.getDiff(
+                    originalDto.data(),
+                    updatedDto.data());
+            final String msg = intres.getLocalizedMessage("publisher.changedpublisher", name);
             final Map<String, Object> details = new LinkedHashMap<>();
             details.put("msg", msg);
-            auditSession.log(EjbcaEventTypes.PUBLISHER_CREATION, EventStatus.SUCCESS, EjbcaModuleTypes.PUBLISHER, EjbcaServiceTypes.EJBCA,
+            for (Map.Entry<String, Object> entry : diff.entrySet()) {
+                // Strip passwords from log
+                final String key = entry.getKey().toString();
+                String value = key.contains(LdapPublisher.LOGINPASSWORD) ?
+                        "hidden" :
+                        entry.getValue().toString();
+                details.put(key, value);
+            }
+            auditSession.log(EjbcaEventTypes.PUBLISHER_CHANGE, EventStatus.SUCCESS, EjbcaModuleTypes.PUBLISHER, EjbcaServiceTypes.EJBCA,
                     admin.toString(), null, null, null, details);
-        } catch (PublisherExistsException f) {
-            final String msg = intres.getLocalizedMessage("publisher.errorclonepublisher", newname, oldname);
-            log.info(msg);
-            throw f;
-        } catch (CloneNotSupportedException e) {
-            // Severe error, should never happen
-            throw new EJBException(e);
+
         }
         if (log.isTraceEnabled()) {
-            log.trace("<clonePublisher()");
+            log.trace("<changePublisher()");
+        }
+    }
+
+    private PublisherDataBean getPublisherDataBeanByName(final EntityManager em, final String sql, final String name) {
+        final var beans = em.createQuery(sql, PublisherDataBean.class)
+                .setParameter("name", name)
+                .getResultList();
+        return beans.isEmpty() ?
+                null :
+                beans.get(0);
+    }
+
+    private void cloneDbBean(final String oldName, final String newName) {
+        final var sql = "SELECT bean FROM PublisherDataBean bean WHERE bean.name=:name";
+        repository.execute((em) -> {
+            final int newId = findFreePublisherIdNonSynchronized();
+            final PublisherDataBean originalBean = getPublisherDataBeanByName(em, sql, oldName);
+            if (originalBean == null) {
+                throw new RecordIndexDoesNotExistException("No publisher with name " + oldName + " found.");
+            }
+            final PublisherDataBean newBean = getPublisherDataBeanByName(em, sql, newName);
+            if (newBean != null) {
+                throw new RecordIndexAlreadyExistsException("There is already a publisher with the name " + newName + ".");
+            }
+            em.detach(originalBean);
+            originalBean.setId(newId);
+            originalBean.setName(newName);
+            em.persist(originalBean);
+            log.info("Cloning publisher: oldName=" + oldName + ", newId=" + newId + ", newName=" + newName);
+            return null;
+        });
+    }
+
+    @Override
+    public void clonePublisher(final AuthenticationToken admin, final String oldName, final String newName) throws PublisherDoesntExistsException,
+            AuthorizationDeniedException, PublisherExistsException {
+        if (log.isTraceEnabled()) {
+            log.trace(">clonePublisher(name: " + oldName + ")");
+        }
+        authorizedToEditPublishers(admin);
+        try {
+            cloneDbBean(oldName, newName);
+        }
+        catch (RecordIndexDoesNotExistException e) {
+            throw new PublisherDoesntExistsException(e.getMessage());
+        }
+        catch (RecordIndexAlreadyExistsException e) {
+            throw new PublisherExistsException(e.getMessage());
+        }
+        finally {
+            if (log.isTraceEnabled()) {
+                log.trace("<clonePublisher()");
+            }
         }
     }
 
@@ -666,15 +842,12 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
         }
         authorizedToEditPublishers(admin);
         try {
-            PublisherData htp = PublisherData.findByName(entityManager, name);
-            if (htp == null) {
+            final var dto = repository.removeByIndex(name);
+            if (dto == null) {
                 if (log.isDebugEnabled()) {
                     log.debug("Trying to remove a publisher that does not exist: " + name);
                 }
             } else {
-                entityManager.remove(htp);
-                // Purge the cache here
-                PublisherCache.INSTANCE.removeEntry(htp.getId());
                 final String msg = intres.getLocalizedMessage("publisher.removedpublisher", name);
                 final Map<String, Object> details = new LinkedHashMap<>();
                 details.put("msg", msg);
@@ -706,6 +879,9 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
     private void checkPublisherInUse(final String name) throws ReferencesToItemExistException {
         final List<String> inUseBy = new ArrayList<>();
         int publisherId = getPublisherId(name);
+        if (publisherId == 0) {
+            return;
+        }
         if (caAdminSession.exitsPublisherInCAs(publisherId)) {
             inUseBy.add("one or more CAs");
         }
@@ -733,128 +909,164 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
         }
     }
 
+    private void verifyPublisherNameExists(EntityManager entityManager, final String name) throws RecordIndexDoesNotExistException {
+        String selectSql = "SELECT bean FROM PublisherDataBean bean WHERE name=:name";
+        List<PublisherDataBean> list = entityManager.createQuery(selectSql, PublisherDataBean.class)
+                .setParameter("name", name)
+                .getResultList();
+        if (list.isEmpty()) {
+            throw new RecordIndexDoesNotExistException("There is no publisher with the name " + name + ".");
+        }
+    }
+
+    private void verifyPublisherNameDoesNotExist(EntityManager entityManager, final String name) throws RecordIndexAlreadyExistsException {
+        String selectSql = "SELECT bean FROM PublisherDataBean bean WHERE name=:name";
+        List<PublisherDataBean> list = entityManager.createQuery(selectSql, PublisherDataBean.class)
+                .setParameter("name", name)
+                .getResultList();
+        if (!list.isEmpty()) {
+            throw new RecordIndexAlreadyExistsException("There is already a publisher with the name " + name + ".");
+        }
+    }
+
+    private void doRenamePublisher(final AuthenticationToken admin, final String oldName, final String newName) {
+        final String selectSql = "SELECT bean FROM PublisherDataBean bean WHERE bean.name=:oldName";
+        repository.execute((em) -> {
+            verifyPublisherNameExists(em, oldName);
+            verifyPublisherNameDoesNotExist(em, newName);
+            final var bean = em.createQuery(selectSql, PublisherDataBean.class)
+                    .setParameter("oldName", oldName)
+                    .getSingleResult();
+            bean.setName(newName);
+            em.merge(bean);
+            return null;
+        });
+        String msg = intres.getLocalizedMessage("publisher.renamedpublisher", oldName, newName);
+        final Map<String, Object> details = new LinkedHashMap<>();
+        details.put("msg", msg);
+        auditSession.log(EjbcaEventTypes.PUBLISHER_RENAME, EventStatus.SUCCESS, EjbcaModuleTypes.PUBLISHER, EjbcaServiceTypes.EJBCA,
+                admin.toString(), null, null, null, details);
+    }
+
     @Override
-    public void renamePublisher(AuthenticationToken admin, String oldname, String newname) throws PublisherExistsException,
-            AuthorizationDeniedException {
+    public void renamePublisher(final AuthenticationToken admin, final String oldName, final String newName) throws PublisherExistsException,
+            AuthorizationDeniedException, PublisherDoesntExistsException {
         if (log.isTraceEnabled()) {
-            log.trace(">renamePublisher(from " + oldname + " to " + newname + ")");
+            log.trace(">renamePublisher(from " + oldName + " to " + newName + ")");
         }
         authorizedToEditPublishers(admin);
-        boolean success = false;
-        if (PublisherData.findByName(entityManager, newname) == null) {
-            PublisherData htp = PublisherData.findByName(entityManager, oldname);
-            if (htp != null) {
-                htp.setName(newname);
-                success = true;
-                // Since loading a Publisher is quite complex, we simple purge the cache here
-                PublisherCache.INSTANCE.removeEntry(htp.getId());
-            }
+        try {
+            doRenamePublisher(admin, oldName, newName);
         }
-        if (success) {
-            String msg = intres.getLocalizedMessage("publisher.renamedpublisher", oldname, newname);
-            final Map<String, Object> details = new LinkedHashMap<>();
-            details.put("msg", msg);
-            auditSession.log(EjbcaEventTypes.PUBLISHER_RENAME, EventStatus.SUCCESS, EjbcaModuleTypes.PUBLISHER, EjbcaServiceTypes.EJBCA,
-                    admin.toString(), null, null, null, details);
-        } else {
-            String msg = intres.getLocalizedMessage("publisher.errorrenamepublisher", oldname, newname);
+        catch (RecordIndexDoesNotExistException e) {
+            String msg = intres.getLocalizedMessage("publisher.errorrenamepublisher", oldName, newName);
             log.info(msg);
-            throw new PublisherExistsException();
+            throw new PublisherDoesntExistsException(e.getMessage());
         }
-        if (log.isTraceEnabled()) {
-            log.trace("<renamePublisher()");
+        catch (RecordIndexAlreadyExistsException e) {
+            String msg = intres.getLocalizedMessage("publisher.errorrenamepublisher", oldName, newName);
+            log.info(msg);
+            throw new PublisherExistsException(e.getMessage());
+        }
+        finally {
+            if (log.isTraceEnabled()) {
+                log.trace("<renamePublisher()");
+            }
         }
     }
     
     @Override
     public Map<Integer, BasePublisher> getAllPublishersInternal() {
-        final Map<Integer, BasePublisher> returnval = new HashMap<>();
-        for (PublisherData publisherData : findAll()) {
-            final BasePublisher publisher = getPublisher(publisherData);
-            returnval.put(publisherData.getId(), publisher);
+        final Map<Integer, BasePublisher> map = new HashMap<>();
+        for (final var dto : findAll()) {
+            final BasePublisher publisher = getPublisher(dto);
+            map.put(dto.id(), publisher);
         }
-        return returnval;
-    }
-    
-    @Override
-    public List<PublisherData> findAll() {
-        final TypedQuery<PublisherData> query = entityManager.createQuery("SELECT a FROM PublisherData a", PublisherData.class);
-        return query.getResultList();
+        return map;
     }
 
     @Override
-    public Map<Integer, BasePublisher> getPublishersForPeer(int peerId) {
+    public List<PublisherData> findAll() {
+        return repository.findAll();
+    }
+
+    @Override
+    public Map<Integer, BasePublisher> getPublishersForPeer(final int peerId) {
         return findAll().stream()
-                        .map(publisherData -> getPublisher(publisherData))
+                        .map(this::getPublisher)
                         .filter(CustomPublisherContainer.class::isInstance)
                         .map(CustomPublisherContainer.class::cast)
                         .filter(p -> p.getPeerId().equals(String.valueOf(peerId)))
                         .collect(Collectors.toMap(BasePublisher::getPublisherId, Function.identity()));
-
     }
 
     @Override
     public Map<Integer, BasePublisher> getAllPublishers() {
-        final Map<Integer, BasePublisher> returnval = new HashMap<>();
-        BasePublisher publisher = null;
-        for (PublisherData publisherData : findAll()) {
-            publisher = getPublisher(publisherData);
-            if (publisher != null) {
-                returnval.put(publisherData.getId(), publisher);
-            }
+        final var dtoList = findAll();
+        final Map<Integer, BasePublisher> map = new HashMap<>();
+        for (final var dto : dtoList) {
+            map.put(dto.id(), getPublisher(dto));
         }
-        return returnval;
+        return map;
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
-    public HashMap<Integer, String> getPublisherIdToNameMap() {
-        final HashMap<Integer, String> returnval = new HashMap<>();
-        for (PublisherData publisherData : findAll()) {
-            returnval.put(publisherData.getId(), publisherData.getName());
-        }
-        return returnval;
+    public Map<Integer, String> getPublisherIdToNameMap() {
+        return findAll().stream()
+                .collect(Collectors.toMap(
+                        PublisherData::id,
+                        PublisherData::name));
     }
 
     @Override
-    public HashMap<String, Integer> getPublisherNameToIdMap() {
-        final HashMap<String, Integer> returnval = new HashMap<>();
-        for (PublisherData publisherData : findAll()) {
-            returnval.put(publisherData.getName(), publisherData.getId());
-        }
-        return returnval;
+    public Map<String, Integer> getPublisherNameToIdMap() {
+        return findAll().stream()
+                .collect(Collectors.toMap(
+                        PublisherData::name,
+                        PublisherData::id));
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public BasePublisher getPublisher(String name) {
-        return getPublisherInternal(-1, name, true);
+        final var dto = repository.findByIndex(name);
+        return getPublisher(dto);
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public BasePublisher getPublisher(int id) {
-        return getPublisherInternal(id, null, true);
+        return getPublisher(repository.findById(id));
+    }
+
+    @Override
+    public PublisherData getPublisherData(final int id) {
+        return repository.findById(id);
+    }
+
+    @Override
+    public PublisherData getPublisherData(final String name) {
+        return repository.findByIndex(name);
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
-    public int getPublisherUpdateCount(int publisherid) {
-        int returnval = 0;
-        PublisherData pd = PublisherData.findById(entityManager, publisherid);
-        if (pd != null) {
-            returnval = pd.getUpdateCounter();
-        }
-        return returnval;
+    public int getPublisherUpdateCount(int id) {
+        final var dto = repository.findById(id);
+        return dto == null ?
+                0 :
+                dto.updateCounter();
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public int getPublisherId(String name) {
-        // Get publisher to ensure it is in the cache, or read
-        final BasePublisher pub = getPublisherInternal(-1, name, true);
-        return (pub != null) ? pub.getPublisherId() : 0;
-    }
+        final var dto = repository.findByIndex(name);
+        return dto == null ?
+                0 :
+                dto.id();
+   }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
@@ -862,27 +1074,36 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
         if (log.isTraceEnabled()) {
             log.trace(">getPublisherName(id: " + id + ")");
         }
-        // Get publisher to ensure it is in the cache, or read
-        final BasePublisher pub = getPublisherInternal(id, null, true);
-        final String ret = (pub != null) ? pub.getName() : null;
+        final var dto = repository.findById(id);
+        final var name = dto == null ?
+                null :
+                dto.name();
         if (log.isTraceEnabled()) {
-            log.trace("<getPublisherName(): " + ret);
+            log.trace("<getPublisherName(): " + name);
         }
-        return ret;
+        return name;
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
-    public Map<?, ?> getPublisherData(int id) throws PublisherDoesntExistsException {
+    public Map<?, ?> getPublisherDataAsMap(int id) throws PublisherDoesntExistsException {
         if (log.isTraceEnabled()) {
-            log.trace(">getPublisherData(id: " + id + ")");
+            log.trace(">getPublisherDataAsMap(id: " + id + ")");
         }
-
-        final BasePublisher pub = getPublisherInternal(id, null, true);
-        if (pub == null) {
+        final var dto = repository.findById(id);
+        if (dto == null) {
+            if (log.isTraceEnabled()) {
+                log.trace("<getPublisherDataAsMap(id: " + id + ")");
+            }
             throw new PublisherDoesntExistsException("Publisher with id " + id + " doesn't exist");
         }
-        return (Map<?, ?>) pub.saveData();
+        else {
+            final var basePublisher = getPublisher(dto);
+            if (log.isTraceEnabled()) {
+                log.trace("<getPublisherDataAsMap(id: " + id + ")");
+            }
+            return basePublisher.getRawData();
+        }
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
@@ -892,10 +1113,10 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
             log.trace(">testAllConnections");
         }
         StringBuilder stringBuilder = new StringBuilder(); 
-        for(PublisherData pdl : findAll()) {
-            String name = pdl.getName();
+        for (final var dto : findAll()) {
+            String name = dto.name();
             try {
-                getPublisher(pdl).testConnection();
+                getPublisher(dto).testConnection();
             } catch (PublisherConnectionException | FatalPublisherConnectionException pe) {
                 String msg = intres.getLocalizedMessage("publisher.errortestpublisher", name);
                 log.info(msg);
@@ -909,129 +1130,21 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
     }
 
     private int findFreePublisherId() {
-        final ProfileID.DB db = new ProfileID.DB() {
-            @Override
-            public boolean isFree(int i) {
-                return PublisherData.findById(PublisherSessionBean.this.entityManager, i) == null;
-            }
-        };
+        final ProfileID.DB db = (id) -> repository.findById(id) == null;
         return ProfileID.getNotUsedID(db);
     }
 
-    /**
-     * Internal method for getting Publisher, to avoid code duplication. Tries to find the Publisher even if the id is wrong due to CA certificate DN not being
-     * the same as CA DN. Uses PublisherCache directly if configured to do so.
-     * 
-     * Note! No authorization checks performed in this internal method
-     * 
-     * @param id
-     *            numerical id of Publisher that we search for, or -1 if a name is to be used instead
-     * @param name
-     *            human readable name of Publisher, used instead of id if id == -1, can be null if id != -1
-     * @param fromCache if we should use the cache or return a new, decoupled, instance from the database, to be used when you need
-     *             a completely distinct object, for edit, and not a shared cached instance.
-     * @return BasePublisher value object or null if it does not exist
-     */
-    private BasePublisher getPublisherInternal(int id, final String name, boolean fromCache) {
-        if (log.isTraceEnabled()) {
-            log.trace(">getPublisherInternal: " + id + ", " + name);
-        }
-        Integer idValue = id;
-        if (id == -1) {
-            idValue = PublisherCache.INSTANCE.getNameToIdMap().get(name);
-        }
-        BasePublisher returnval = null;
-        // If we should read from cache, and we have an id to use in the cache, and the cache does not need to be updated
-        if (fromCache && idValue != null && !PublisherCache.INSTANCE.shouldCheckForUpdates(idValue)) {
-            // Get from cache (or null)
-            returnval = PublisherCache.INSTANCE.getEntry(idValue);
-        }
 
-        // if we selected to not read from cache, or if the cache did not contain this entry
-        if (returnval == null) {
-            if (log.isDebugEnabled()) {
-                log.debug("Publisher with ID " + idValue + " and/or name '" + name + "' will be checked for updates.");
-            }
-            // We need to read from database because we specified to not get from cache or we don't have anything in the cache
-            PublisherData pd = null;
-            if (name != null) {
-                pd = PublisherData.findByName(entityManager, name);
-            } else if (idValue != null) {
-                pd = PublisherData.findById(entityManager, idValue);
-            }
-            if (pd != null) {
-                returnval = getPublisher(pd);
-                final int digest = pd.getProtectString(0).hashCode();
-                // The cache compares the database data with what is in the cache
-                // If database is different from cache, replace it in the cache
-                PublisherCache.INSTANCE.updateWith(pd.getId(), digest, pd.getName(), returnval);
-            } else {
-                // Ensure that it is removed from cache if it exists
-                if (idValue != null) {
-                    PublisherCache.INSTANCE.removeEntry(idValue);
-                }
-            }
-        }
-        if (log.isTraceEnabled()) {
-            log.trace("<getPublisherInternal: " + id + ", " + name + ": " + (returnval == null ? "null" : "not null"));
-        }
-        return returnval;
-    }
-    
-    private HashMap<?, ?> parseDataMapFromPublisher(final PublisherData publisherData) {
-        final String data = publisherData.getData();
-        try (SecureXMLDecoder decoder = new SecureXMLDecoder(new ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8)))) {
-            return (HashMap<?, ?>) decoder.readObject();
-        } catch (IOException e) {
-            final String msg = "Failed to parse PublisherData data map in database: " + e.getMessage();
-            if (log.isDebugEnabled()) {
-                log.debug(msg + ". Data:\n" + data);
-            }
-            throw new IllegalStateException(msg, e);
-        }
+    private int findFreePublisherIdNonSynchronized() {
+        final ProfileID.DB db = (id) -> repository.findByIdNonSynchronized(id) == null;
+        return ProfileID.getNotUsedID(db);
     }
 
-    /** @return the publisher data and updates it if necessary. */
-    private BasePublisher getPublisher(final PublisherData pData) {
-        BasePublisher publisher = pData.getCachedPublisher();
-        if (publisher == null) {
-            HashMap<?, ?> h = parseDataMapFromPublisher(pData);
-            // Handle Base64 encoded string values
-            HashMap<?, ?> data = new Base64GetHashMap(h);
-
-            publisher = constructPublisher((Integer) (data.get(BasePublisher.TYPE)));
-            if (publisher != null) {
-                publisher.setPublisherId(pData.getId());
-                publisher.setName(pData.getName());
-                publisher.loadData(data);
-            }
+    private BasePublisher getPublisher(final PublisherData dto) {
+        if (dto == null) {
+            return null;
         }
-        return publisher;
-    }
-
-    @SuppressWarnings("deprecation")
-    private BasePublisher constructPublisher(final int publisherType) {
-        switch (publisherType) {
-        case PublisherConst.TYPE_LDAPPUBLISHER:
-            return new LdapPublisher();
-        case PublisherConst.TYPE_LDAPSEARCHPUBLISHER:
-            return new LdapSearchPublisher();
-        case PublisherConst.TYPE_ADPUBLISHER:
-            return new ActiveDirectoryPublisher();
-        case PublisherConst.TYPE_VAPUBLISHER:
-            //Attempt to create the legacy publisher if available, if not return null. 
-            try {
-                return (BasePublisher) Class.forName(LegacyValidationAuthorityPublisher.OLD_VA_PUBLISHER_QUALIFIED_NAME).newInstance();
-            } catch (InstantiationException | IllegalAccessException | ClassNotFoundException e) {
-                return null;
-            }
-        case PublisherConst.TYPE_MULTIGROUPPUBLISHER:
-            return new MultiGroupPublisher();
-        case PublisherConst.TYPE_CUSTOMPUBLISHERCONTAINER:
-            return new CustomPublisherContainer();
-        default:
-            throw new IllegalStateException("Invalid or unimplemented publisher type " + publisherType);
-        }
+        return basePublisherMap.computeIfAbsent(dto.id(), k -> PublisherDataUtil.getPublisher(dto));
     }
 
     private void authorizedToEditPublishers(AuthenticationToken admin) throws AuthorizationDeniedException {
@@ -1040,44 +1153,6 @@ public class PublisherSessionBean implements PublisherSessionLocal, PublisherSes
             final String msg = intres.getLocalizedMessage("store.editpublishernotauthorized", admin.toString());
             throw new AuthorizationDeniedException(msg);
         }
-    }
-
-    @SuppressWarnings("deprecation")
-    @Override
-    public int adhocUpgradeTo6_3_1_1() {
-        int numberOfUpgradedPublishers = 0;
-        for (PublisherData publisherData : findAll()) {
-            // Extract the data payload instead of the BasePublisher since the original BasePublisher implementation might no longer
-            // be on the classpath
-            HashMap<?, ?> h = parseDataMapFromPublisher(publisherData);
-            // Handle Base64 encoded string values
-            @SuppressWarnings("unchecked")
-            HashMap<Object, Object> data = new Base64GetHashMap(h);
-            if (PublisherConst.TYPE_VAPUBLISHER == (Integer) data.get(BasePublisher.TYPE)) {
-                numberOfUpgradedPublishers++;
-                publisherData.setPublisher(new LegacyValidationAuthorityPublisher(data));
-                //Purge the entry from the cache
-                PublisherCache.INSTANCE.removeEntry(publisherData.getId());
-            }           
-        }
-        return numberOfUpgradedPublishers;
-    }
-
-    @SuppressWarnings("deprecation")
-    @Override
-    public boolean isOldVaPublisherPresent() {
-        for (PublisherData publisherData : findAll()) {
-            // Extract the data payload instead of the BasePublisher since the original BasePublisher implementation might no longer
-            // be on the classpath
-            HashMap<?, ?> h = parseDataMapFromPublisher(publisherData);
-            // Handle Base64 encoded string values
-            @SuppressWarnings("unchecked")
-            HashMap<Object, Object> data = new Base64GetHashMap(h);
-            if (PublisherConst.TYPE_VAPUBLISHER == (Integer) data.get(BasePublisher.TYPE)) {
-                return true;
-            }           
-        }
-        return false;
     }
     
     @Override

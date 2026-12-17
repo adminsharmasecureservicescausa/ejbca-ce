@@ -17,7 +17,7 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.ejbca.core.model.approval.Approval;
@@ -41,8 +41,7 @@ public interface ApprovalSessionLocal extends ApprovalSession {
      * @param approvalData the ApprovalData object referring to the approval request
      * @param expired should be set to true if the notification is due to expiration of the approval request
      */
-    void sendApprovalNotifications(ApprovalRequest approvalRequest, ApprovalProfile approvalProfile,
-            ApprovalData approvalData, boolean expired);
+    void sendApprovalNotifications(ApprovalRequest approvalRequest, ApprovalProfile approvalProfile, ApprovalData approvalData, boolean expired);
 
 	/**
 	 * Encode a Collection of Approval and set it in ApprovalData object.
@@ -58,14 +57,6 @@ public interface ApprovalSessionLocal extends ApprovalSession {
      * @return ApprovalData or null
      */
 	ApprovalData findNonExpiredApprovalDataLocal(int approvalId);
-	
-	/**
-	 * Returns a list of all approval requests whose status is WAITING_FOR_APPROVAL only (aka. not including status APPROVED).
-	 * This method is called mainly when upgrading older approval requests to EJBCA 6.6.0 or later.
-	 * 
-	 * @return A list of all approval requests whose status is WAITING_FOR_APPROVAL
-	 */
-	List<ApprovalData> findWaitingForApprovalApprovalDataLocal();
 	
     /**
      * Method that takes an approvalId (hash) and returns the request's ID (the value in the "Id" column in the "ApprovalData" table in the database)

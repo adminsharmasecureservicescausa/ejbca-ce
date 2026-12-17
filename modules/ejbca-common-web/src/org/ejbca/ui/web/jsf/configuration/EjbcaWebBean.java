@@ -1,3 +1,17 @@
+/*************************************************************************
+ *                                                                       *
+ *  EJBCA Community: The OpenSource Certificate Authority                *
+ *                                                                       *
+ *  This software is free software; you can redistribute it and/or       *
+ *  modify it under the terms of the GNU Lesser General Public           *
+ *  License as published by the Free Software Foundation; either         *
+ *  version 2.1 of the License, or any later version.                    *
+ *                                                                       *
+ *  See terms of license at gnu.org.                                     *
+ *                                                                       *
+ *************************************************************************/
+ 
+ 
 package org.ejbca.ui.web.jsf.configuration;
 
 import java.io.Serializable;
@@ -10,7 +24,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
-import javax.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequest;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -51,6 +65,9 @@ public interface EjbcaWebBean extends Serializable {
     /** Return the IE fixes CSS of the admins selected theme including it's trailing '.css' */
     String getIeFixesCssFile();
 
+    /** Returns a version string for JavaScript and CSS file cache control */
+    String getVersion();
+
     /** Returns the admins prefered language */
     int getPreferedLanguage();
 
@@ -84,19 +101,6 @@ public interface EjbcaWebBean extends Serializable {
 
     void saveDefaultAdminPreference(final AdminPreference adminPreference) throws AuthorizationDeniedException;
 
-    // TODO ECA-7823 Refactor EjbcaWebBean's deprecated methods
-    /**
-     * Checks if the admin have authorization to view the resource without performing any logging. Used by menu page Does not return false if not
-     * authorized, instead throws an AuthorizationDeniedException.
-     *
-     * @deprecated Don't use as is in a new admin GUI. Use {@link #isAuthorizedNoLogSilent(String...)} instead.
-     *
-     * @return true if is authorized to resource, throws AuthorizationDeniedException if not authorized, never returns false.
-     * @throws AuthorizationDeniedException is not authorized to resource
-     */
-    @Deprecated
-    boolean isAuthorizedNoLog(final String... resources) throws AuthorizationDeniedException;
-
     /**
      * Checks if the admin have authorization to view the resource without performing any logging. Will simply return a boolean,
      * does not throw exception.
@@ -116,11 +120,6 @@ public interface EjbcaWebBean extends Serializable {
     /* Returns the global configuration */
     GlobalConfiguration getGlobalConfiguration();
 
-    /**
-     * @return Public application base URL (e.g. 'http://localhost:8080/ejbca')
-     */
-    String getBaseUrlPublic();
-
     String getCurrentRemoteIp();
 
     /**
@@ -135,15 +134,7 @@ public interface EjbcaWebBean extends Serializable {
      */
     String getImagePath(final String imagefilename);
 
-    /**
-     * Legacy version of getImagePath, that returns an URL including the adminweb base path.
-     *
-     * @param imagefilename Name of image
-     * @return Image URL including adminweb base path
-     * @deprecated Since EJBCA 7.4.3
-     */
-    @Deprecated
-    String getImagefileInfix(String imagefilename);
+    String getEditionFolder();
 
     String[] getAvailableLanguages();
 
@@ -227,21 +218,6 @@ public interface EjbcaWebBean extends Serializable {
     void reloadAutoenrollmentConfiguration();
     
     void reloadEstConfiguration();
-    
-    // TODO ECA-7823 Refactor EjbcaWebBean's deprecated methods
-    /** @deprecated Since EJBCA 7.0.0. Use CaSession.getCAIdToNameMap instead. */
-    @Deprecated
-    Map<Integer,String> getCAIdToNameMap();
-
-    // TODO ECA-7823 Refactor EjbcaWebBean's deprecated methods
-    /** @deprecated Since EJBCA 7.0.0. Use CaSession.getAuthorizedCaIds instead. */
-    @Deprecated
-    List<Integer> getAuthorizedCAIds();
-
-    // TODO ECA-7823 Refactor EjbcaWebBean's deprecated methods
-    /** @deprecated Since EJBCA 7.0.0. Use CaSession.getAuthorizedCaNamesToIds instead. */
-    @Deprecated
-    TreeMap<String,Integer> getCANames();
 
     TreeMap<String,Integer> getExternalCANames();
 
@@ -458,11 +434,6 @@ public interface EjbcaWebBean extends Serializable {
 
     Collection<String> getCertificateProfileIDsNoKeyId(final String endEntityProfileId);
 
-    // TODO ECA-7823 Refactor EjbcaWebBean's deprecated methods
-    /** @deprecated Since EJBCA 7.0.0. Use CaSession.getAuthorizedCaNamesToIds instead. */
-    @Deprecated
-    TreeMap<String, Integer> getCAOptions();
-
     /**
      * Gets the list of CA names by the list of CA IDs.
      * @param idString the semicolon separated list of CA IDs.
@@ -477,7 +448,10 @@ public interface EjbcaWebBean extends Serializable {
 
     /** @return true if we are running EJBCA build that has CA functionality enabled. */
     boolean isRunningBuildWithCA();
-    
+
+    /** @return true if we are running EJBCA build that has VA functionality enabled. */
+    boolean isRunningBuildWithVA();
+
     /** @return true if we are running EJBCA build that has RA functionality enabled. 
      * RA functionality can be disabled by composing a VA-only ziprelease (with variant=va)
      * */
@@ -604,7 +578,6 @@ public interface EjbcaWebBean extends Serializable {
 
     OAuthConfiguration getOAuthConfiguration();
 
-    void reloadOAuthConfiguration();
 
     void saveOAuthConfiguration(final OAuthConfiguration oAuthConfig) throws AuthorizationDeniedException;
 

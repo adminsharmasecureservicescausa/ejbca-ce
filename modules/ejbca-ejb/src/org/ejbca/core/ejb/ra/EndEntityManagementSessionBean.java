@@ -12,15 +12,46 @@
  *************************************************************************/
 package org.ejbca.core.ejb.ra;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
+import java.lang.reflect.InvocationTargetException;
+import java.math.BigInteger;
+import java.security.PublicKey;
+import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import javax.naming.InvalidNameException;
+
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CeSecoreNameStyle;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.RFC4683Tools;
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameStyle;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.KeyPurposeId;
 import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.ErrorCode;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.enums.EventType;
 import org.cesecore.audit.enums.EventTypes;
@@ -36,6 +67,7 @@ import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificates.ca.ApprovalRequestType;
 import org.cesecore.certificates.ca.CA;
+import org.cesecore.certificates.ca.CABase;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionLocal;
@@ -59,25 +91,21 @@ import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.certificates.endentity.ExtendedInformation;
-import org.cesecore.certificates.util.DnComponents;
+import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.config.EABConfiguration;
+import org.cesecore.config.GlobalEndEntityProfileConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.keys.validation.IssuancePhase;
 import org.cesecore.keys.validation.KeyValidatorSessionLocal;
 import org.cesecore.keys.validation.ValidationException;
 import org.cesecore.keys.validation.ValidationResult;
 import org.cesecore.roles.member.RoleMemberData;
-import org.cesecore.util.CeSecoreNameStyle;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.EJBTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.PrintableStringNameStyle;
-import org.cesecore.util.RFC4683Tools;
-import org.cesecore.util.StringTools;
 import org.cesecore.util.ValidityDate;
-import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.config.WebConfiguration;
 import org.ejbca.core.EjbcaException;
+import org.ejbca.core.ejb.ApplicationManagedTransactionsBean;
 import org.ejbca.core.ejb.approval.ApprovalProfileSessionLocal;
 import org.ejbca.core.ejb.approval.ApprovalSessionLocal;
 import org.ejbca.core.ejb.audit.enums.EjbcaEventTypes;
@@ -89,6 +117,8 @@ import org.ejbca.core.ejb.ca.publisher.PublisherQueueData;
 import org.ejbca.core.ejb.ca.revoke.RevocationSessionLocal;
 import org.ejbca.core.ejb.ca.store.CertReqHistoryData;
 import org.ejbca.core.ejb.ca.store.CertReqHistorySessionLocal;
+import org.ejbca.core.ejb.ca.validation.BlacklistExistsException;
+import org.ejbca.core.ejb.ca.validation.BlacklistSessionLocal;
 import org.ejbca.core.ejb.config.GlobalUpgradeConfiguration;
 import org.ejbca.core.ejb.dto.CertRevocationDto;
 import org.ejbca.core.ejb.keyrecovery.KeyRecoveryData;
@@ -112,56 +142,47 @@ import org.ejbca.core.model.ra.AlreadyRevokedException;
 import org.ejbca.core.model.ra.CustomFieldException;
 import org.ejbca.core.model.ra.EndEntityInformationFiller;
 import org.ejbca.core.model.ra.ExtendedInformationFields;
-import org.ejbca.core.model.ra.FieldValidator;
 import org.ejbca.core.model.ra.RevokeBackDateNotAllowedForProfileException;
 import org.ejbca.core.model.ra.UserNotificationParamGen;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
 import org.ejbca.core.model.ra.raadmin.ICustomNotificationRecipient;
 import org.ejbca.core.model.ra.raadmin.UserNotification;
-import org.ejbca.util.PrinterManager;
+import org.ejbca.core.model.validation.PublicKeyBlacklistEntry;
 import org.ejbca.util.dn.DistinguishedName;
 import org.ejbca.util.mail.MailException;
 import org.ejbca.util.mail.MailSender;
 
-import javax.ejb.EJB;
-import javax.ejb.EJBException;
-import javax.ejb.FinderException;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.naming.InvalidNameException;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.TypedQuery;
-import java.awt.print.PrinterException;
-import java.math.BigInteger;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
-import java.security.cert.Certificate;
-import java.security.cert.X509Certificate;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Date;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Random;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import jakarta.ejb.EJB;
+import jakarta.ejb.EJBException;
+import jakarta.ejb.FinderException;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.inject.Inject;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.TypedQuery;
+import jakarta.transaction.Synchronization;
+import jakarta.transaction.TransactionSynchronizationRegistry;
 
 /**
  * Manages end entities in the database using UserData Entity Bean.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "EndEntityManagementSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class EndEntityManagementSessionBean implements EndEntityManagementSessionLocal, EndEntityManagementSessionRemote {
     private static final Logger log = Logger.getLogger(EndEntityManagementSessionBean.class);
     private static final InternalEjbcaResources intres = InternalEjbcaResources.getInstance();
+    public static final String INVALID_SYMBOLS_INUSERNAME = "Only characters, numbers, whitespace, comma, period, ', _, @, *, -, :, /, =, (, ), +, &, and vertical bar are allowed in Username";
 
     @PersistenceContext(unitName = "ejbca")
     private EntityManager entityManager;
+    @Resource
+    private TransactionSynchronizationRegistry registry;
+    private PerTransactionData perTransactionData;
     @EJB
     private ApprovalSessionLocal approvalSession;
     @EJB
@@ -194,32 +215,37 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     private AuthorizationSessionLocal authorizationSession;
     @EJB
     private EndEntityAuthenticationSessionLocal endEntityAuthenticationSession;
+    @EJB
+    private EndEntityManagementSessionLocal endEntityManagementSession;
 
-    /** Gets the Global Configuration from ra admin session bean */
-    private GlobalConfiguration getGlobalConfiguration() {
-        return (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
+    @EJB
+    private BlacklistSessionLocal blacklistSession;
+
+    private enum UserDataChangeMode {
+        IGNORE,
+        IF_NO_CONFLICT,
+        MANDATORY_CHANGE
+    }
+
+    @Inject
+    private ApplicationManagedTransactionsBean applicationManagedTransactionsBean;
+
+    @PostConstruct
+    public void postConstruct() {
+        perTransactionData = new PerTransactionData(registry);
+    }
+
+    private GlobalEndEntityProfileConfiguration getGlobalEEPConfiguration() {
+        return (GlobalEndEntityProfileConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalEndEntityProfileConfiguration.EEP_CONFIGURATION_ID);
     }
 
     @Override
-    public void addUser(final AuthenticationToken authenticationToken,
-                        final String username,
-                        final String password,
-                        final String subjectDn,
-                        final String subjectAltName,
-                        final String email,
-                        final boolean clearPwd,
-                        final int endEntityProfileId,
-                        final int certificateProfileId,
-                        final EndEntityType type,
-                        final int tokenType,
-                        final int caId)
-            throws EndEntityExistsException, AuthorizationDeniedException, EndEntityProfileValidationException,
-            WaitingForApprovalException, CADoesntExistsException, CustomFieldException, IllegalNameException,
-            ApprovalException, CertificateSerialNumberException {
-        final EndEntityInformation userdata = new EndEntityInformation(username, subjectDn, caId, subjectAltName, email, EndEntityConstants.STATUS_NEW,
-                type, endEntityProfileId, certificateProfileId, null, null, tokenType, null);
-        userdata.setPassword(password);
-        addUser(authenticationToken, userdata, clearPwd);
+    public EndEntityInformation initializeEndEntityTransaction(final String username) {
+        EndEntityInformation existingUser = endEntityAccessSession.findUser(username);
+        existingUser = (existingUser != null ? new EndEntityInformation(existingUser) : null);
+        final OriginalEndEntity originalInfo = new OriginalEndEntity(existingUser);
+        perTransactionData.setOriginalEndEntity(username, originalInfo);
+        return existingUser;
     }
 
     private static final ApprovalOveradableClassName[] NONAPPROVABLECLASSNAMES_ADDUSER = {
@@ -246,10 +272,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     public EndEntityInformation canonicalizeUser(final EndEntityInformation endEntity) throws CustomFieldException {
         // Make a deep copy
         EndEntityInformation endEntityInformationCopy = new EndEntityInformation(endEntity);
-        final int endEntityProfileId = endEntityInformationCopy.getEndEntityProfileId();
-        final String endEntityProfileName = endEntityProfileSession.getEndEntityProfileName(endEntityProfileId);
-        FieldValidator.validate(endEntity, endEntityProfileId, endEntityProfileName);
-        final String dn = CertTools.stringToBCDNString(StringTools.strip(endEntityInformationCopy.getDN()));
+        final String dn = DnComponents.stringToBCDNString(StringTools.strip(endEntityInformationCopy.getDN()));
         endEntityInformationCopy.setDN(dn);
         endEntityInformationCopy.setSubjectAltName(StringTools.strip(endEntityInformationCopy.getSubjectAltName()));
         endEntityInformationCopy.setEmail(StringTools.strip(endEntityInformationCopy.getEmail()));
@@ -263,7 +286,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     ) throws AuthorizationDeniedException, EndEntityProfileValidationException, EndEntityExistsException,
             WaitingForApprovalException, CADoesntExistsException, CustomFieldException, IllegalNameException,
             ApprovalException, CertificateSerialNumberException {
-        addUser(authenticationToken, userdata, clearPwd, lastApprovingAdmin);
+        addUser(authenticationToken, userdata, clearPwd, lastApprovingAdmin, false);
     }
 
     @Override
@@ -272,7 +295,16 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     ) throws AuthorizationDeniedException, EndEntityExistsException, EndEntityProfileValidationException,
             WaitingForApprovalException, CADoesntExistsException, CustomFieldException, IllegalNameException,
             ApprovalException, CertificateSerialNumberException {
-        return addUser(authenticationToken, endEntity, clearPwd, null);
+        return addUser(authenticationToken, endEntity, clearPwd, null, false);
+    }
+
+    @Override
+    public EndEntityInformation addUserForKeyImport(
+            final AuthenticationToken authenticationToken, final EndEntityInformation endEntity, final boolean clearPwd
+    ) throws AuthorizationDeniedException, EndEntityExistsException, EndEntityProfileValidationException,
+            WaitingForApprovalException, CADoesntExistsException, CustomFieldException, IllegalNameException,
+            ApprovalException, CertificateSerialNumberException {
+        return addUser(authenticationToken, endEntity, clearPwd, null, true);
     }
 
     /**
@@ -287,38 +319,43 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
      * @throws EndEntityProfileValidationException if the end entity fails constrains set by the end entity profile
      * @throws WaitingForApprovalException to mark that a request has been created and is awaiting approval. The request ID will be included as a field in this exception.
      */
-    private EndEntityInformation addUser(final AuthenticationToken authenticationToken,
-                                         EndEntityInformation endEntity,
-                                         final boolean clearPwd,
-                                         final AuthenticationToken lastApprovingAdmin)
-            throws AuthorizationDeniedException, EndEntityExistsException, EndEntityProfileValidationException,
-            WaitingForApprovalException, CADoesntExistsException, CustomFieldException, IllegalNameException,
-            ApprovalException, CertificateSerialNumberException {
+    private EndEntityInformation addUser(final AuthenticationToken authenticationToken, EndEntityInformation endEntity, final boolean clearPwd,
+            final AuthenticationToken lastApprovingAdmin, final boolean isForKeyImport)
+            throws AuthorizationDeniedException, EndEntityExistsException, EndEntityProfileValidationException, WaitingForApprovalException, CADoesntExistsException,
+            CustomFieldException, IllegalNameException, ApprovalException, CertificateSerialNumberException {
         final int endEntityProfileId = endEntity.getEndEntityProfileId();
         final int caId = endEntity.getCAId();
         // Check if administrator is authorized to add user to CA.
         endEntityAuthenticationSession.assertAuthorizedToCA(authenticationToken, caId);
-        final GlobalConfiguration globalConfiguration = getGlobalConfiguration();
-        if (globalConfiguration.getEnableEndEntityProfileLimitations()) {
+        final GlobalEndEntityProfileConfiguration globalEEPConfiguration = getGlobalEEPConfiguration();
+        if (globalEEPConfiguration.getEnableEndEntityProfileLimitations()) {
             // Check if administrator is authorized to add user.
             endEntityAuthenticationSession.assertAuthorizedToEndEntityProfile(authenticationToken, endEntityProfileId, AccessRulesConstants.CREATE_END_ENTITY, caId);
         }
 
         final String originalDN = endEntity.getDN();
-        // Keep the original, where we may set autogenerated username/password. This modifies the original object and thus 
+        // Keep the original, where we may set autogenerated username/password. This modifies the original object and thus
         // made available to the caller even if return value is not used
-        EndEntityInformation unCanonicalized = endEntity;
+        final EndEntityInformation unCanonicalized = endEntity;
         endEntity = canonicalizeUser(endEntity);
-        EndEntityProfile profile = endEntityProfileSession.getEndEntityProfileNoClone(endEntityProfileId);
-        endEntity.setSubjectAltName(getAddDnsFromCnToAltName(endEntity.getDN(), endEntity.getSubjectAltName(), profile));
+        final EndEntityProfile profile = endEntityProfileSession.getEndEntityProfileNoClone(endEntityProfileId);
+        if (profile == null) {
+            throw new AuthorizationDeniedException("End entity profile is null");
+        }
+        String cnAppendedSan = copyCnToAltName(endEntity.getDN(), endEntity.getSubjectAltName(), profile, DnComponents.DNSNAME);
+        cnAppendedSan = copyCnToAltName(endEntity.getDN(), cnAppendedSan, profile, DnComponents.UPN);
+        endEntity.setSubjectAltName(cnAppendedSan);
 
+        if (!isUsernameValid(endEntity.getUsername())) {
+            throw new IllegalNameException(INVALID_SYMBOLS_INUSERNAME);
+        }
         if( profile.getAllowMergeDn()) {
             endEntity = EndEntityInformationFiller.fillUserDataWithDefaultValues(endEntity, profile);
         }
-        
+
         if (log.isTraceEnabled()) {
-            log.trace(">addUser(" + endEntity.getUsername() + ", password, " + endEntity.getDN() + ", " + originalDN + ", " + endEntity.getSubjectAltName()
-                    + ", " + endEntity.getEmail() + ", profileId: " + endEntityProfileId + ")");
+            log.trace(">addUser(" + endEntity.getUsername() + ", password, " + endEntity.getLogSafeSubjectDn() + ", " + originalDN + ", "
+                    + endEntity.getLogSafeSubjectAltName() + ", " + endEntity.getEmail() + ", profileId: " + endEntityProfileId + ")");
         }
 
         final String endEntityProfileName = endEntityProfileSession.getEndEntityProfileName(endEntityProfileId);
@@ -330,11 +367,14 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         try {
             altName =  RFC4683Tools.generateSimForInternalSanFormat(altName);
         } catch(Exception e) {
-            log.info("Could not generate SIM string for SAN: " + altName, e);
-            throw new EndEntityProfileValidationException("Could not generate SIM string for SAN: " + e.getMessage(), e);
+            log.info("Could not generate SIM string for SAN: " + endEntity.getLogSafeSubjectAltName(),
+                    LogRedactionUtils.getRedactedException(e, endEntityProfileId));
+            throw new EndEntityProfileValidationException("Could not generate SIM string for SAN: "
+                    + LogRedactionUtils.getRedactedMessage(e.getMessage(), endEntityProfileId),
+                    LogRedactionUtils.getRedactedException(e, endEntityProfileId));
         }
         if (log.isTraceEnabled()) {
-            log.trace("addUser(calculated SIM: " + altName + ")");
+            log.trace("addUser(calculated SIM: " + LogRedactionUtils.getSubjectAltNameLogSafe(altName, endEntityProfileId) + ")");
         }
         final String email = endEntity.getEmail();
         final EndEntityType type = endEntity.getType();
@@ -349,7 +389,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         if(StringUtils.isBlank(endEntity.getUsername())){
             if (profile.isAutoGeneratedUsername()) {
                 final byte[] randomData = new byte[16];
-                final Random random = new SecureRandom();
+                final Random random = RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm());
                 random.nextBytes(randomData);
                 String autousername = new String(Hex.encode(randomData));
                 while (endEntityAccessSession.findUser(autousername) != null) {
@@ -359,6 +399,12 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                     random.nextBytes(randomData);
                     autousername = new String(Hex.encode(randomData));
                 }
+                if (StringUtils.isNoneBlank(profile.getUsernamePrefix())) {
+                    autousername = profile.getUsernamePrefix() + autousername;
+                }
+                if (StringUtils.isNoneBlank(profile.getUsernameSuffix())) {
+                    autousername = autousername + profile.getUsernameSuffix();
+                }
                 if(log.isDebugEnabled()){
                     log.debug("Unique username '" + autousername + "' has been generated");
                 }
@@ -366,8 +412,14 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                 endEntity.setUsername(autousername);
             }
         }
+        // Trim
+        endEntity.setUsername(StringTools.trim(endEntity.getUsername()));
         final String username = endEntity.getUsername();
-        if (globalConfiguration.getEnableEndEntityProfileLimitations()) {
+        unCanonicalized.setUsername(username);
+
+        setDefaultIssuanceRevocationReason(profile, endEntity);
+
+        if (globalEEPConfiguration.getEnableEndEntityProfileLimitations()) {
             // Check if user fulfills it's profile.
             final CertificateProfile certProfile = certificateProfileSession.getCertificateProfile(endEntity.getCertificateProfileId());
             try {
@@ -383,10 +435,11 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                         EjbcaEventTypes.RA_ADDENDENTITY, EventStatus.FAILURE,
                         authenticationToken, caId, null, username,
                         SecurityEventProperties.builder()
-                                .withMsg(intres.getLocalizedMessage("ra.errorfulfillprofile", endEntityProfileName, dn, e.getMessage()))
+                                .withMsg(intres.getLocalizedMessage("ra.errorfulfillprofile", endEntityProfileName,
+                                        LogRedactionUtils.getSubjectDnLogSafe(dn, endEntityProfileName), e.getMessage()))
                                 .build()
                 );
-                throw e;
+                throw LogRedactionUtils.getRedactedException(e, endEntityProfileId);
             }
         }
         // Get CAInfo, to be able to read configuration
@@ -413,16 +466,16 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             // will cause an error to be thrown later if name constraints are used
             final boolean ldapOrder = x509cainfo.getUseLdapDnOrder() && certProfile.getUseLdapDnOrder();
 
-            X500Name subjectDNName = CertTools.stringToBcX500Name(dn, nameStyle, ldapOrder);
-            GeneralNames subjectAltName = CertTools.getGeneralNamesFromAltName(altName);
+            X500Name subjectDNName = DnComponents.stringToBcX500Name(dn, nameStyle, ldapOrder);
+            GeneralNames subjectAltName = DnComponents.getGeneralNamesFromAltName(altName);
             try {
-                CertTools.checkNameConstraints(caCert, subjectDNName, subjectAltName);
+                CABase.checkNameConstraints(caInfo, caCert, subjectDNName, subjectAltName);
             } catch (IllegalNameException e) {
                 e.setErrorCode(ErrorCode.NAMECONSTRAINT_VIOLATION);
-                throw e;
+                throw LogRedactionUtils.getRedactedException(e, endEntityProfileId);
             }
         }
-        
+
         final CertificateProfile certProfile = certificateProfileSession.getCertificateProfile(endEntity.getCertificateProfileId());
         // Check if approvals is required. (Only do this if store users, otherwise this approval is disabled.)
         if (caInfo.isUseUserStorage()) {
@@ -452,7 +505,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                 log.warn("CA configured to enforce unique SubjectDN serialnumber, but not to store any user data. Check will be ignored. Please verify your configuration.");
             }
         }
-        
+
         // Store a new UserData in the database, if this CA is configured to do so.
         // Store it in case of the OCSPSIGNER certificate profile anyway, since otherwise OCSP signer renewal via peers won't work for throwaway CAs
         if (caInfo.isUseUserStorage() || (certProfile.getUseExtendedKeyUsage() && !CollectionUtils.isEmpty(certProfile.getExtendedKeyUsageOids())
@@ -465,13 +518,38 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                 // insert statement. If we do a home.create and the some setXX, it will create one insert and one update statement to the database.
                 // Probably not important in EJB3 anymore.
                 final UserData userData = new UserData(username, newpassword, clearPwd, dn, caId, endEntity.getCardNumber(), altName, email, type.getHexValue(),
-                        endEntityProfileId, endEntity.getCertificateProfileId(), endEntity.getTokenType(), extendedInformation);
+                        endEntityProfileId, endEntity.getCertificateProfileId(), endEntity.getTokenType(), extendedInformation, isForKeyImport);
                 // Since persist will not commit and fail if the user already exists, we need to check for this
                 // Flushing the entityManager will not allow us to rollback the persisted user if this is a part of a larger transaction.
-                if (endEntityAccessSession.findByUsername(userData.getUsername()) != null) {
+                if (existsUser(userData.getUsername())){
                     throw new EndEntityExistsException("User " + userData.getUsername() + " already exists.");
                 }
-                entityManager.persist(userData);
+                if (!perTransactionData.couldSuppressUserDataModification(username)) {
+                    entityManager.persist(userData);
+                } else {
+                    // Instead of calling entityManager.persist() here, we use a beforeCompletion callback
+                    // that gets called at the end of the transaction.
+                    // This is necessary since we want to remove the UserData entity from the transaction
+                    // in some cases (see suppressUnwantedUserDataChanges()).
+                    perTransactionData.setPendingUserData(userData);
+                    registry.registerInterposedSynchronization(new Synchronization() {
+                        @Override
+                        public void beforeCompletion() {
+                            final UserData user = perTransactionData.getPendingUserData(username);
+                            if (user != null) {
+                                log.debug("Adding end-entity in beforeCompletion of transaction");
+                                entityManager.persist(userData);
+                                entityManager.flush();
+                            } else {
+                                log.debug("Not adding end-entity in beforeCompletion of transaction");
+                            }
+                            perTransactionData.clearEndEntityTransactionInfo(username);
+                        }
+                        @Override
+                        public void afterCompletion(final int transactionStatus) {
+                        }
+                    });
+                }
                 // Although EndEntityInformation should always have a null password for
                 // autogenerated end entities, the notification framework
                 // expect it to exist. Since nothing else but printing is done after
@@ -484,13 +562,6 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                     approvalRequestID = endEntity.getExtendedInformation().getAddEndEntityApprovalRequestId();
                 }
                 sendNotification(authenticationToken, endEntity, EndEntityConstants.STATUS_NEW, approvalRequestID, lastApprovingAdmin, null);
-                if (type.contains(EndEntityTypes.PRINT)) {
-                    print(profile, endEntity);
-                } else {
-                    if (log.isDebugEnabled()) {
-                        log.debug("Type ("+type.getHexValue()+") does not contain SecConst.USER_PRINT, no print job created.");
-                    }
-                }
                 logAuditEvent(
                         EjbcaEventTypes.RA_ADDENDENTITY, EventStatus.SUCCESS,
                         authenticationToken, caId, null, username,
@@ -508,21 +579,35 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                 throw e;
             } catch (Exception e) {
                 final String msg = intres.getLocalizedMessage("ra.erroraddentity", username);
-                log.error(msg, e);
+                log.error(msg, LogRedactionUtils.getRedactedException(e, endEntityProfileId));
                 logAuditEvent(
                         EjbcaEventTypes.RA_ADDENDENTITY, EventStatus.FAILURE,
                         authenticationToken, caId, null, username,
-                        SecurityEventProperties.builder().withMsg(msg).withError(e.getMessage()).build()
+                        SecurityEventProperties.builder().withMsg(msg).withError(e.getMessage(), endEntityProfileId).build()
                 );
-                throw new EJBException(e);
+                throw new EJBException(LogRedactionUtils.getRedactedException(e, endEntityProfileId));
             }
         } else if (log.isDebugEnabled()) {
             log.debug("User storage disabled on CA '"+caInfo.getName()+"', user with username '"+username+"' is not stored.");
         }
         if (log.isTraceEnabled()) {
-            log.trace("<addUser(" + username + ", password, " + dn + ", " + email + ")");
+            log.trace("<addUser(" + username + ", password, " + LogRedactionUtils.getSubjectDnLogSafe(dn, endEntityProfileId) + ", " + email + ")");
         }
         return endEntity;
+    }
+
+   static boolean isUsernameValid(String username) {
+        if (StringUtils.isEmpty(username)){
+           return true;
+        }
+        Pattern pattern = Pattern.compile(EndEntityInformation.VALID_USERNAME_REGEX);
+        Matcher matcher = pattern.matcher(username);
+
+        if (matcher.find()) {
+            return false;
+        } else {
+            return true;
+        }
     }
 
     private List<ValidationResult> runApprovalRequestValidation(
@@ -555,9 +640,9 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
 
     /* Does not check authorization. Calling code is responsible for this. */
     private boolean isSubjectDnSerialnumberUnique(final int caId, final String subjectDN, final String username) {
-        final String serialnumber = CertTools.getPartFromDN(subjectDN, "SN");
+        final String serialnumber = DnComponents.getPartFromDN(subjectDN, "SN");
         if (log.isDebugEnabled()) {
-            log.debug("subjectDN=" + subjectDN + " extracted SN=" + serialnumber);
+            log.debug("subjectDN=" + LogRedactionUtils.getSubjectDnLogSafe(subjectDN)+ " extracted SN=" + serialnumber);
         }
         // We treat the lack of a serialnumber field as unique
         if (serialnumber == null) {
@@ -571,7 +656,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         // Even though we push down most of the work to the database we still have to verify the serialnumber here since
         // for example serialnumber '1' will match both "SN=1" and "SN=10" etc
         for (final String currentSubjectDN : subjectDNs) {
-            final String currentSn = CertTools.getPartFromDN(currentSubjectDN, "SN");
+            final String currentSn = DnComponents.getPartFromDN(currentSubjectDN, "SN");
             if (serialnumber.equals(currentSn)) {
                 return false;
             }
@@ -603,13 +688,13 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         // Check authorization
         final int currentCaId = currentUserData.getCaId();
         endEntityAuthenticationSession.assertAuthorizedToCA(authenticationToken, currentCaId);
-        final GlobalConfiguration globalConfiguration = getGlobalConfiguration();
-        if (globalConfiguration.getEnableEndEntityProfileLimitations()) {
+        if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
             // Check if administrator is authorized to edit user.
             endEntityAuthenticationSession.assertAuthorizedToEndEntityProfile(authenticationToken, currentUserData.getEndEntityProfileId(), AccessRulesConstants.EDIT_END_ENTITY, currentCaId);
         }
         // Rename the end entity. Username is a primary key of the UserData table and we need to use JPA for this to get rowProtection.
         // we need to add a new end entity and remove the old one.
+        perTransactionData.clearEndEntityTransactionInfo(currentUsername);
         final long now = System.currentTimeMillis();
         final UserData userDataClone = currentUserData.clone();
         userDataClone.setUsername(newUsername);
@@ -696,7 +781,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     ) throws AuthorizationDeniedException, EndEntityProfileValidationException, WaitingForApprovalException,
             ApprovalException, CertificateSerialNumberException, IllegalNameException, NoSuchEndEntityException,
             CustomFieldException {
-        changeUser(authenticationToken, endEntityInformation, clearPwd, false, approvalRequestId, lastApprovingAdmin, null, false);
+        changeUser(authenticationToken, endEntityInformation, clearPwd, approvalRequestId, lastApprovingAdmin, null, false);
     }
 
     @Override
@@ -708,7 +793,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             CustomFieldException {
         String newUsername = endEntityInformation.getUsername();
         endEntityInformation.setUsername(oldUsername);
-        changeUser(authenticationToken, endEntityInformation, clearPwd, false, approvalRequestId, lastApprovingAdmin, newUsername, false);
+        changeUser(authenticationToken, endEntityInformation, clearPwd, approvalRequestId, lastApprovingAdmin, newUsername, false);
     }
 
     @Override
@@ -727,7 +812,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     ) throws AuthorizationDeniedException, EndEntityProfileValidationException, WaitingForApprovalException,
             ApprovalException, CertificateSerialNumberException, IllegalNameException, NoSuchEndEntityException,
             CustomFieldException {
-        changeUser(authenticationToken, endEntityInformation, clearPwd, fromWebService, 0, null, null, false);
+        changeUser(authenticationToken, endEntityInformation, clearPwd, 0, null, null, false);
     }
 
 
@@ -738,21 +823,34 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     ) throws AuthorizationDeniedException, EndEntityProfileValidationException, WaitingForApprovalException,
             ApprovalException, CertificateSerialNumberException, IllegalNameException, NoSuchEndEntityException,
             CustomFieldException {
-        changeUser(authenticationToken, userdata, clearPwd, false, 0, null, newUsername, false);
+        changeUser(authenticationToken, userdata, clearPwd, 0, null, newUsername, false);
     }
-    
+
     @Override
     public void changeUserIgnoreApproval(
             AuthenticationToken admin, EndEntityInformation endEntityInformation, boolean clearPwd
     ) throws ApprovalException, CertificateSerialNumberException, IllegalNameException, NoSuchEndEntityException,
             CustomFieldException, AuthorizationDeniedException, EndEntityProfileValidationException,
             WaitingForApprovalException {
-        changeUser(admin, endEntityInformation, clearPwd, false, 0, null, null, true);
+        changeUser(admin, endEntityInformation, clearPwd, 0, null, null, true);
+    }
+
+    private void setDefaultIssuanceRevocationReason(EndEntityProfile profile, EndEntityInformation endEntityInformation) {
+        if (profile.isIssuanceRevocationReasonUsed() && profile.isIssuanceRevocationReasonDefault() &&
+                (endEntityInformation.getExtendedInformation()==null
+                    || endEntityInformation.getExtendedInformation().getCustomData(
+                            ExtendedInformation.CUSTOM_REVOCATIONREASON)==null)) {
+            if (endEntityInformation.getExtendedInformation()==null) {
+                endEntityInformation.setExtendedInformation(new ExtendedInformation());
+            }
+            endEntityInformation.getExtendedInformation().setIssuanceRevocationReason(
+                                    profile.getIssuanceRevocationReason().getDatabaseValue());
+         }
     }
 
     /**
      * Change user information
-     * 
+     *
      * @param authenticationToken an authentication token
      * @param endEntityInformation the end entity being modified
      * @param clearPwd true if using a cleartext password
@@ -768,11 +866,11 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
      * @throws CertificateSerialNumberException if the serial number in the subject DN was not unique
      * @throws IllegalNameException if the any of the fields in the DN or altName did not follow name constraints, or if the username was already taken
      * @throws NoSuchEndEntityException if the end entity specified as a parameter did not exist in the database
-     * @throws CustomFieldException if the changes invalidae the EEP 
+     * @throws CustomFieldException if the changes invalidae the EEP
      */
     private void changeUser(
             final AuthenticationToken authenticationToken, EndEntityInformation endEntityInformation,
-            final boolean clearPwd, final boolean fromWebService, final int approvalRequestId,
+            final boolean clearPwd, final int approvalRequestId,
             final AuthenticationToken lastApprovingAdmin, final String newUsername, final boolean force
     ) throws AuthorizationDeniedException, EndEntityProfileValidationException, WaitingForApprovalException, ApprovalException,
             CertificateSerialNumberException, IllegalNameException, NoSuchEndEntityException, CustomFieldException {
@@ -781,32 +879,33 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         String username = endEntityInformation.getUsername();
         // Check if administrator is authorized to edit user to CA.
         endEntityAuthenticationSession.assertAuthorizedToCA(authenticationToken, caId);
-        final GlobalConfiguration globalConfiguration = getGlobalConfiguration();
-        if (globalConfiguration.getEnableEndEntityProfileLimitations()) {
+        final GlobalEndEntityProfileConfiguration globalEEPConfiguration = getGlobalEEPConfiguration();
+        if (globalEEPConfiguration.getEnableEndEntityProfileLimitations()) {
             // Check if administrator is authorized to edit user.
             endEntityAuthenticationSession.assertAuthorizedToEndEntityProfile(authenticationToken, endEntityProfileId, AccessRulesConstants.EDIT_END_ENTITY, caId);
         }
 
-        final String eeProfileName = endEntityProfileSession.getEndEntityProfileName(endEntityProfileId);
-        if (eeProfileName == null) {
+        final EndEntityProfile profile = endEntityProfileSession.getEndEntityProfileNoClone(endEntityProfileId);
+        if (profile == null) {
             throw new EndEntityProfileValidationException("End Entity profile " + endEntityProfileId + " does not exist trying to change user: " + username);
         }
-        FieldValidator.validate(endEntityInformation, endEntityProfileId, eeProfileName);
-        
-        final EndEntityProfile profile = endEntityProfileSession.getEndEntityProfileNoClone(endEntityProfileId);
-        String dn = CertTools.stringToBCDNString(StringTools.strip(endEntityInformation.getDN()));
+        String dn = DnComponents.stringToBCDNString(StringTools.strip(endEntityInformation.getDN()));
         String altName = endEntityInformation.getSubjectAltName();
         if (log.isTraceEnabled()) {
-            log.trace(">changeUser(" + username + ", " + dn + ", " + endEntityInformation.getEmail() + ")");
+            log.trace(">changeUser(" + username + ", " + LogRedactionUtils.getSubjectDnLogSafe(dn, endEntityProfileId) + ", "
+                    + endEntityInformation.getEmail() + ")");
         }
         try {
             altName =  RFC4683Tools.generateSimForInternalSanFormat(altName);
         } catch(Exception e) {
-             log.info("Could not generate SIM string for SAN: " + altName, e);
-             throw new EndEntityProfileValidationException("Could not generate SIM string for SAN: " + e.getMessage(), e);
+             log.info("Could not generate SIM string for SAN: " + LogRedactionUtils.getSubjectAltNameLogSafe(altName, endEntityProfileId),
+                    LogRedactionUtils.getRedactedException(e));
+             throw new EndEntityProfileValidationException("Could not generate SIM string for SAN: "
+                    + LogRedactionUtils.getRedactedMessage(e.getMessage(), endEntityProfileId),
+                    LogRedactionUtils.getRedactedException(e, endEntityProfileId));
         }
         if (log.isTraceEnabled()) {
-            log.trace(">changeUser(calculated SIM: " + altName + ")");
+            log.trace(">changeUser(calculated SIM: " + LogRedactionUtils.getSubjectAltNameLogSafe(altName, endEntityProfileId) + ")");
         }
         UserData userData = endEntityAccessSession.findByUsername(username);
         if (userData == null) {
@@ -814,28 +913,22 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             log.info(msg);
             throw new NoSuchEndEntityException(msg);
         }
-        final EndEntityInformation originalCopy = userData.toEndEntityInformation();
-        
+        EndEntityInformation originalCopy = new EndEntityInformation(userData.toEndEntityInformation());
+
         // Merge all DN and SAN values from previously saved end entity
-        if( profile.getAllowMergeDn()) {
-            try {
-                // SubjectDN is not mandatory so
-                if (dn == null) {
-                    dn = "";
-                }
-                final Map<String, String> sdnMap = new HashMap<>();
-                if (profile.getUse(DnComponents.DNEMAILADDRESS, 0)) {
-                    sdnMap.put(DnComponents.DNEMAILADDRESS, endEntityInformation.getEmail());
-                }
-                              
-                dn = new DistinguishedName(userData.getSubjectDnNeverNull()).mergeDN(new DistinguishedName(dn), true, sdnMap).toString();
-                dn = EndEntityInformationFiller.mergeDnString(dn, profile, EndEntityInformationFiller.SUBJECT_DN, null);
-            } catch (InvalidNameException e) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Invalid Subject DN when merging '"+dn+"' with '"+userData.getSubjectDnNeverNull()+"'. Setting it to empty. Exception was: " + e.getMessage());
-                }
-                dn = "";
+        if (profile.getAllowMergeDn()) {
+
+            final Map<String, String> sdnMap = new HashMap<>();
+            if (profile.getUse(DnComponents.DNEMAILADDRESS, 0)) {
+                sdnMap.put(DnComponents.DNEMAILADDRESS, endEntityInformation.getEmail());
             }
+
+            endEntityInformation = EndEntityInformationFiller.fillUserDataWithDefaultValues(endEntityInformation, profile);
+
+            dn = DnComponents.stringToBCDNString(StringTools.strip(endEntityInformation.getDN()));
+
+            dn = EndEntityInformationFiller.getDnEntriesUniqueOnly(dn, EndEntityInformationFiller.SUBJECT_DN);
+
             try {
                 // SubjectAltName is not mandatory so
                 if (altName == null) {
@@ -845,28 +938,38 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                 if (profile.getUse(DnComponents.RFC822NAME, 0)) {
                     sanMap.put(DnComponents.RFC822NAME, endEntityInformation.getEmail());
                 }
-                altName = new DistinguishedName(userData.getSubjectAltNameNeverNull()).mergeDN(new DistinguishedName(altName), true, sanMap).toString();
-                altName = EndEntityInformationFiller.mergeDnString(altName, profile, EndEntityInformationFiller.SUBJECT_ALTERNATIVE_NAME, null);                
+                altName = new DistinguishedName(userData.getSubjectAltNameNeverNull()).mergeDN(new DistinguishedName(altName), true, sanMap)
+                        .toString();
+                altName = EndEntityInformationFiller.getDnEntriesUniqueOnly(altName, EndEntityInformationFiller.SUBJECT_ALTERNATIVE_NAME);
             } catch (InvalidNameException e) {
                 if (log.isDebugEnabled()) {
-                    log.debug("Invalid Subject AN when merging '"+altName+"' with '"+userData.getSubjectAltNameNeverNull()+"'. Setting it to empty. Exception was: " + e.getMessage());
+                    log.debug("Invalid Subject AN when merging '" + LogRedactionUtils.getSubjectAltNameLogSafe(altName, endEntityProfileId)
+                            + "' with '" + userData.getSubjectAltNameNeverNull() + "'. Setting it to empty. Exception was: "
+                            + LogRedactionUtils.getRedactedMessage(e.getMessage()));
                 }
                 altName = "";
             }
-            
         }
-        
-        altName = getAddDnsFromCnToAltName(dn, altName, profile);
+
+        altName = copyCnToAltName(dn, altName, profile, DnComponents.DNSNAME);
+        altName = copyCnToAltName(dn, altName, profile, DnComponents.UPN);
         String newPassword = endEntityInformation.getPassword();
         if (profile.useAutoGeneratedPasswd() && newPassword != null) {
             // special case used to signal regeneraton of password
             newPassword = profile.makeAutoGeneratedPassword();
         }
 
+        setDefaultIssuanceRevocationReason(profile, endEntityInformation);
         final EndEntityType type = endEntityInformation.getType();
         final ExtendedInformation extendedInformation = endEntityInformation.getExtendedInformation();
+        final String trimmedNewUsername = StringTools.trim(newUsername);
+
+        if (!isUsernameValid(trimmedNewUsername)) {
+            throw new IllegalNameException(INVALID_SYMBOLS_INUSERNAME);
+        }
+
         // Check if user fulfills it's profile.
-        if (globalConfiguration.getEnableEndEntityProfileLimitations()) {
+        if (globalEEPConfiguration.getEnableEndEntityProfileLimitations()) {
             final CertificateProfile certProfile = certificateProfileSession.getCertificateProfile(endEntityInformation.getCertificateProfileId());
             try {
                 String dirAttrs = null;
@@ -875,7 +978,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                 }
 
                 // User change might include a new username
-                final String usernameToValidate = StringUtils.isEmpty(newUsername) ? username : newUsername;
+                final String usernameToValidate = StringUtils.isEmpty(trimmedNewUsername) ? username : trimmedNewUsername;
 
                 final EABConfiguration eabConfiguration = (EABConfiguration) globalConfigurationSession.getCachedConfiguration(EABConfiguration.EAB_CONFIGURATION_ID);
 
@@ -894,10 +997,11 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                         EjbcaEventTypes.RA_EDITENDENTITY, EventStatus.FAILURE,
                         authenticationToken, caId, null, username,
                         SecurityEventProperties.builder()
-                                .withMsg(intres.getLocalizedMessage("ra.errorfulfillprofile", endEntityProfileId, dn, e.getMessage()))
+                                .withMsg(intres.getLocalizedMessage("ra.errorfulfillprofile", endEntityProfileId,
+                                        LogRedactionUtils.getSubjectDnLogSafe(dn, endEntityProfileId), e.getMessage()))
                                 .build()
                 );
-                throw e;
+                throw LogRedactionUtils.getRedactedException(e);
             }
         }
         // Check name constraints
@@ -907,7 +1011,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         }
         final CAInfo caInfo = ca.getCAInfo();
         final boolean nameChanged = // only check when name is changed so existing end-entities can be changed even if they violate NCs
-                !userData.getSubjectDnNeverNull().equals(CertTools.stringToBCDNString(dn)) ||
+                !userData.getSubjectDnNeverNull().equals(DnComponents.stringToBCDNString(dn)) ||
                 (userData.getSubjectAltName() != null && !userData.getSubjectAltName().equals(altName));
         if (nameChanged && caInfo instanceof X509CAInfo && !caInfo.getCertificateChain().isEmpty()) {
             final X509CAInfo x509cainfo = (X509CAInfo) caInfo;
@@ -924,13 +1028,13 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             // will cause an error to be thrown later if name constraints are used
             final boolean ldapOrder = x509cainfo.getUseLdapDnOrder() && (certProfile != null && certProfile.getUseLdapDnOrder());
 
-            X500Name subjectDNName = CertTools.stringToBcX500Name(dn, nameStyle, ldapOrder);
-            GeneralNames subjectAltName = CertTools.getGeneralNamesFromAltName(altName);
+            X500Name subjectDNName = DnComponents.stringToBcX500Name(dn, nameStyle, ldapOrder);
+            GeneralNames subjectAltName = DnComponents.getGeneralNamesFromAltName(altName);
             try {
-                CertTools.checkNameConstraints(cacert, subjectDNName, subjectAltName);
+                CABase.checkNameConstraints(caInfo, cacert, subjectDNName, subjectAltName);
             } catch (IllegalNameException e) {
                 e.setErrorCode(ErrorCode.NAMECONSTRAINT_VIOLATION);
-                throw e;
+                throw LogRedactionUtils.getRedactedException(e, endEntityProfileId);
             }
         }
         if(!force) {
@@ -942,8 +1046,8 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             if (approvalProfile != null) {
                 final EndEntityInformation orguserdata = userData.toEndEntityInformation();
                 final EndEntityInformation requestInfo = new EndEntityInformation(endEntityInformation);
-                if (newUsername != null && !newUsername.equals(username)) {
-                    requestInfo.setUsername(newUsername);
+                if (trimmedNewUsername != null && !trimmedNewUsername.equals(username)) {
+                    requestInfo.setUsername(trimmedNewUsername);
                 }
                 final List<ValidationResult> validationResults = runApprovalRequestValidation(authenticationToken, requestInfo, ca);
                 final EditEndEntityApprovalRequest ar = new EditEndEntityApprovalRequest(requestInfo, clearPwd, orguserdata, authenticationToken, null, caId,
@@ -955,17 +1059,17 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             }
         }
         // Rename the end entity if there's a new username
-        if (newUsername != null && !newUsername.equals(username)) {
+        if (trimmedNewUsername != null && !trimmedNewUsername.equals(username)) {
             boolean success;
             try {
-                success = renameEndEntity(authenticationToken, username, newUsername);
+                success = renameEndEntity(authenticationToken, username, trimmedNewUsername);
             } catch (EndEntityExistsException e) {
                 throw new IllegalNameException("Username already taken");
             }
             if (!success) {
                 throw new NoSuchEndEntityException("End entity does not exist");
             }
-            username = newUsername;
+            username = trimmedNewUsername;
             userData = endEntityAccessSession.findByUsername(username);
         }
         // Check if the subjectDN serialnumber already exists.
@@ -994,7 +1098,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             }
             if (extendedInformation != null) {
                 final String requestCounter = extendedInformation.getCustomData(ExtendedInformationFields.CUSTOM_REQUESTCOUNTER);
-                if (StringUtils.equals(requestCounter, "0") && newStatus == EndEntityConstants.STATUS_NEW && oldStatus != EndEntityConstants.STATUS_NEW) {
+                if (Strings.CS.equals(requestCounter, "0") && newStatus == EndEntityConstants.STATUS_NEW && oldStatus != EndEntityConstants.STATUS_NEW) {
                     // If status is set to new, we should re-set the allowed request counter to the default values
                     // But we only do this if no value is specified already, i.e. 0 or null
                     resetRequestCounter(false, extendedInformation, username, endEntityProfileId);
@@ -1018,6 +1122,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                     }
                 }
             }
+
             ensureOldClusterNodeCompatibility(extendedInformation);
             userData.setExtendedInformation(extendedInformation);
             userData.setStatus(newStatus);
@@ -1032,6 +1137,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             // use the old time modified in any notifications
             final EndEntityInformation notificationEndEntityInformation = userData.toEndEntityInformation();
             userData.setTimeModified(new Date().getTime());
+            perTransactionData.setPendingUserData(userData);
             // We also want to be able to handle non-clear generated passwords in the notification, although EndEntityInformation
             // should always have a null password for autogenerated end entities the notification framework expects it to
             // exist.
@@ -1042,24 +1148,32 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             sendNotification(authenticationToken, notificationEndEntityInformation, newStatus, approvalRequestId, lastApprovingAdmin, null);
             // Logging details object
             // Make a diff of what was changed to we can log it
-            // We need to set times so that diffing is made properly, also use the latest notificationEndEntity so that we include potential DN merging, 
+            // We need to set times so that diffing is made properly, also use the latest notificationEndEntity so that we include potential DN merging,
             // i.e. diff the original to what we actually stored in the database
             notificationEndEntityInformation.setTimeModified(new Date(userData.getTimeModified()));
             notificationEndEntityInformation.setTimeCreated(new Date(userData.getTimeCreated()));
-            final Map<String, String[]> diff = originalCopy.getDiff(notificationEndEntityInformation);
+            final Map<String, String[]> diff = originalCopy.getDiff(notificationEndEntityInformation, true);
             final Map<String, String> auditDiffCustomMap = new LinkedHashMap<>();
+
             for(String key : diff.keySet()) {
-                auditDiffCustomMap.put(key, diff.get(key)[0] + " -> " + diff.get(key)[1]);
+                final String change;
+
+                // Redact PII if checked in the EEP, so it is not logged in the audit log.
+                if (key.equalsIgnoreCase("subjectDn")) {
+                    change = LogRedactionUtils.getSubjectDnLogSafe(diff.get(key)[0], endEntityProfileId) + " -> " +
+                             LogRedactionUtils.getSubjectDnLogSafe(diff.get(key)[1], endEntityProfileId);
+                } else if (key.equalsIgnoreCase("subjectAltName")) {
+                    change = LogRedactionUtils.getSubjectAltNameLogSafe(diff.get(key)[0], endEntityProfileId) + " -> " +
+                             LogRedactionUtils.getSubjectAltNameLogSafe(diff.get(key)[1], endEntityProfileId);
+                }
+                else {
+                    change = diff.get(key)[0] + " -> " + diff.get(key)[1];
+                }
+
+                auditDiffCustomMap.put(key, change);
             }
             // Add the diff later on, in order to have it after the "msg"
             if (newStatus != oldStatus) {
-                // Only print stuff on a printer on the same conditions as for
-                // notifications, we also only print if the status changes, not for
-                // every time we press save
-                if (type.contains(EndEntityTypes.PRINT)
-                        && (newStatus == EndEntityConstants.STATUS_NEW || newStatus == EndEntityConstants.STATUS_KEYRECOVERY || newStatus == EndEntityConstants.STATUS_INITIALIZED)) {
-                    print(profile, endEntityInformation);
-                }
                 logAuditEvent(
                         EjbcaEventTypes.RA_EDITENDENTITY, EventStatus.SUCCESS,
                         authenticationToken, caId, null, username,
@@ -1079,59 +1193,73 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                 );
             }
         } catch (Exception e) {
+            // TODO ECA-11677: Redacting/handling error messages
             logAuditEvent(
                     EjbcaEventTypes.RA_EDITENDENTITY, EventStatus.FAILURE,
                     authenticationToken, caId, null, username,
                     SecurityEventProperties.builder()
                             .withMsg(intres.getLocalizedMessage("ra.erroreditentity", username))
-                            .withError(e.getMessage())
+                            .withError(e.getMessage(), endEntityProfileId) // uses updated end entity profile value
                             .build()
             );
-            log.error("ChangeUser:", e);
-            throw new EJBException(e);
+            log.error("ChangeUser:", LogRedactionUtils.getRedactedException(e, endEntityProfileId));
+            throw new EJBException(LogRedactionUtils.getRedactedException(e, endEntityProfileId));
         }
         if (log.isTraceEnabled()) {
-            log.trace("<changeUser(" + username + ", password, " + dn + ", " + endEntityInformation.getEmail() + ")");
+            log.trace("<changeUser(" + username + ", password, " + LogRedactionUtils.getSubjectDnLogSafe(dn, endEntityProfileId) + ", "
+                    + endEntityInformation.getEmail() + ")");
         }
     }
 
     /**
-     * Update subjectAltName with dns fields with value from CN
+     * Update subjectAltName with dns or upn fields with value from CN
      * @param subjectDn subjectDn
      * @param altName altName
      * @param profile EEProfile
-     * @return altName updated with dns copied from CN
+     * @return altName updated with dns or upn copied from CN
      */
-    private String getAddDnsFromCnToAltName(final String subjectDn, String altName, final EndEntityProfile profile) {
-        String dnsNameValueFromCn = EndEntityInformationFiller.copyDnsNameValueFromCn(profile, subjectDn);
-        if (altName == null) {
-            altName = "";
+    private String copyCnToAltName(final String subjectDn, String altName, final EndEntityProfile profile, final String specifiedDnType) {
+        final String specifiedDnTypeValueFromCn = EndEntityInformationFiller.copyCnToAltName(profile, subjectDn, specifiedDnType);
+        if (StringUtils.isEmpty(altName)) {
+            if (StringUtils.isNotEmpty(specifiedDnTypeValueFromCn)) {
+                return specifiedDnTypeValueFromCn;
+            } else {
+                return "";
+            }
         }
-        if (StringUtils.isNotEmpty(altName) && StringUtils.isNotEmpty(dnsNameValueFromCn)) {
-            altName += ", ";
+        if (StringUtils.isEmpty(specifiedDnTypeValueFromCn)) {
+            return altName;
         }
-        altName += dnsNameValueFromCn;
-        return altName;
+
+        final Set<String> altNameFields = Arrays.stream(altName.split(",")).map(String::trim).collect(Collectors.toSet());
+        final String fieldsToAdd = Arrays.stream(specifiedDnTypeValueFromCn.split(","))
+                .map(String::trim)
+                .filter(field -> !altNameFields.contains(field))
+                .collect(Collectors.joining(", "));
+
+        return altName + (StringUtils.isEmpty(fieldsToAdd) ? "" : ", " + fieldsToAdd);
     }
 
     @Override
-    public void deleteUser(
-            final AuthenticationToken authenticationToken, final String username
-    ) throws AuthorizationDeniedException, NoSuchEndEntityException, CouldNotRemoveEndEntityException {
+    public void deleteUser(final AuthenticationToken authenticationToken, final String username)
+            throws AuthorizationDeniedException, NoSuchEndEntityException, CouldNotRemoveEndEntityException {
+        final String trimmedUsername = StringTools.trim(username);
         if (log.isTraceEnabled()) {
-            log.trace(">deleteUser(" + username + ")");
+            log.trace(">deleteUser(" + trimmedUsername + ")");
         }
         // Check if administrator is authorized to delete user.
         Integer caId;
-        final UserData data1 = endEntityAccessSession.findByUsername(username);
+        final UserData data1 = endEntityAccessSession.findByUsername(trimmedUsername);
+        int endEntityProfileId = 0;
         if (data1 != null) {
             caId = data1.getCaId();
+            endEntityProfileId = data1.getEndEntityProfileId();
             endEntityAuthenticationSession.assertAuthorizedToCA(authenticationToken, caId);
-            if (getGlobalConfiguration().getEnableEndEntityProfileLimitations()) {
+            if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
                 endEntityAuthenticationSession.assertAuthorizedToEndEntityProfile(authenticationToken, data1.getEndEntityProfileId(), AccessRulesConstants.DELETE_END_ENTITY, caId);
             }
         } else {
-            log.info(intres.getLocalizedMessage("ra.errorentitynotexist", username));
+            log.info(intres.getLocalizedMessage("ra.errorentitynotexist", trimmedUsername));
             // This exception message is used to not leak information to the user
             final String msg = intres.getLocalizedMessage("ra.wrongusernameorpassword");
             log.info(msg);
@@ -1141,20 +1269,21 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             entityManager.remove(data1);
             logAuditEvent(
                     EjbcaEventTypes.RA_DELETEENDENTITY, EventStatus.SUCCESS,
-                    authenticationToken, caId, null, username,
-                    SecurityEventProperties.builder().withMsg(intres.getLocalizedMessage("ra.removedentity", username)).build()
+                    authenticationToken, caId, null, trimmedUsername,
+                    SecurityEventProperties.builder().withMsg(intres.getLocalizedMessage("ra.removedentity", trimmedUsername)).build()
             );
         } catch (Exception e) {
-            final String msg = intres.getLocalizedMessage("ra.errorremoveentity", username);
+            final String msg = intres.getLocalizedMessage("ra.errorremoveentity", trimmedUsername);
+            final String errorMessage = LogRedactionUtils.getRedactedMessage(e.getMessage());
             logAuditEvent(
                     EjbcaEventTypes.RA_DELETEENDENTITY, EventStatus.FAILURE,
-                    authenticationToken, caId, null, username,
-                    SecurityEventProperties.builder().withMsg(msg).withError(e.getMessage()).build()
+                    authenticationToken, caId, null, trimmedUsername,
+                    SecurityEventProperties.builder().withMsg(msg).withError(errorMessage, endEntityProfileId).build()
             );
             throw new CouldNotRemoveEndEntityException(msg);
         }
         if (log.isTraceEnabled()) {
-            log.trace("<deleteUser(" + username + ")");
+            log.trace("<deleteUser(" + trimmedUsername + ")");
         }
     }
 
@@ -1172,9 +1301,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     };
 
     @Override
-    public int decRequestCounter(
-            String username
-    ) throws NoSuchEndEntityException, ApprovalException, WaitingForApprovalException {
+    public int decRequestCounter(String username) throws NoSuchEndEntityException, ApprovalException, WaitingForApprovalException {
         if (log.isTraceEnabled()) {
             log.trace(">decRequestCounter(" + username + ")");
         }
@@ -1244,12 +1371,130 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             AuthenticationToken admin = new AlwaysAllowLocalAuthenticationToken(new UsernamePrincipal("Local admin call from EndEntityManagementSession.decRequestCounter"));
             setUserStatus(admin, data1, EndEntityConstants.STATUS_GENERATED, 0, null);
         }
+        suppressUnwantedUserDataChanges(perTransactionData.getOriginalEndEntity(username), data1);
         if (log.isTraceEnabled()) {
             log.trace("<decRequestCounter(" + username + "): " + counter);
         }
         return counter;
     }
-	
+
+    @Override
+    public void suppressUnwantedUserDataChanges(final String username) {
+        final OriginalEndEntity originalInfo = perTransactionData.getOriginalEndEntity(username);
+        if (originalInfo != null) { // We should always update for status changes, so we must update if the original state is not known
+            final UserData newUserData = endEntityAccessSession.findByUsername(username);
+            suppressUnwantedUserDataChanges(originalInfo, newUserData);
+        }
+    }
+
+    private void suppressUnwantedUserDataChanges(final OriginalEndEntity originalEndEntity, final UserData newUserData) {
+        final String username = newUserData.getUsername();
+        if (newUserData.getStatus() == EndEntityConstants.STATUS_GENERATED &&
+                perTransactionData.isDontPersistPassword(username)) {
+            if (log.isDebugEnabled()) {
+                log.debug("Password for end-entity '" + username + "' will not be persisted in database");
+            }
+            newUserData.setPassword(null);
+        }
+        switch (classifyUserDataChanges(originalEndEntity, newUserData)) {
+        case IGNORE:
+            if (log.isDebugEnabled()) {
+                log.debug("Discarding end-entity changes for '" + username + "'");
+            }
+            entityManager.detach(newUserData);
+            break;
+        case IF_NO_CONFLICT:
+            if (log.isDebugEnabled()) {
+                log.debug("Performing application-managed add of end-entity '" + username + "', skipping if there are conflicts");
+            }
+            entityManager.detach(newUserData);
+            applicationManagedTransactionsBean.changeUserIfNoConflict(newUserData, !originalEndEntity.isExisting());
+            break;
+        case MANDATORY_CHANGE:
+            // Keep the UserData changes in the current transaction
+            if (perTransactionData.getPendingUserData(username) != null) {
+                if (log.isDebugEnabled()) {
+                    log.debug("Persisting changed end-entity '" + username + "'");
+                }
+                entityManager.persist(newUserData);
+            } else if (log.isDebugEnabled()) {
+                log.debug("End-entity '" + username + "' is being created by the current transaction.");
+            }
+            break;
+        }
+        perTransactionData.clearEndEntityTransactionInfo(username);
+    }
+
+    @Override
+    public void dontPersistPassword(final String username) {
+        perTransactionData.setDontPersistPassword(username, true);
+    }
+
+    /**
+     * Classifies a change in the UserData table:
+     * <ul>
+     * <li>Actual status changes result in MANDATORY_CHANGE, to ensure that NEW -> GENERATED changes are updated in the database.
+     * <li>Other changes, and new additions of end-entities, result in IF_NO_CONFLICT.
+     * <li>IGNORE is returned when there are no changes (besides timestamp update etc.)
+     */
+    private UserDataChangeMode classifyUserDataChanges(final OriginalEndEntity originalInfo, final UserData newUserData) {
+        // We should always update for status changes, so we must update if the original state is not known
+        if (originalInfo == null) {
+            return UserDataChangeMode.MANDATORY_CHANGE;
+        }
+        // Always add new end-entities
+        if (!originalInfo.isExisting()) {
+            return UserDataChangeMode.IF_NO_CONFLICT;
+        }
+        final EndEntityInformation newCopy = newUserData.toEndEntityInformation();
+        final EndEntityInformation originalCopy = originalInfo.getEndEntity();
+        // Force update on actual status change
+        if (newUserData.getStatus() != originalCopy.getStatus()) {
+            return UserDataChangeMode.MANDATORY_CHANGE;
+        }
+        // Force update on request counter change
+        final ExtendedInformation newExtendedInfo = newUserData.getExtendedInformation();
+        final ExtendedInformation oldExtendedInfo = originalCopy.getExtendedInformation();
+        if ((newExtendedInfo != null) != (oldExtendedInfo != null)) {
+            return UserDataChangeMode.MANDATORY_CHANGE;
+        }
+        if (newExtendedInfo != null) {
+            if (!Strings.CS.equals(
+                    newExtendedInfo.getCustomData(ExtendedInformationFields.CUSTOM_REQUESTCOUNTER),
+                    oldExtendedInfo.getCustomData(ExtendedInformationFields.CUSTOM_REQUESTCOUNTER))) {
+                return UserDataChangeMode.MANDATORY_CHANGE;
+            }
+        }
+        // Modification time is ignored
+        newCopy.setTimeModified(originalCopy.getTimeModified());
+        if (newUserData.getStatus() == EndEntityConstants.STATUS_GENERATED) {
+            // Passwords are ignored because they are typically hashed.
+            // This is only safe to do if the end-entity will end in GENERATED state.
+            originalCopy.setPassword(null);
+            newCopy.setPassword(null);
+        }
+        final Map<String, String[]> diff = originalCopy.getDiff(newCopy);
+        UserDataChangeMode changeMode = UserDataChangeMode.IGNORE;
+        for (final Map.Entry<String,String[]> entry : diff.entrySet()) {
+            final String[] values = entry.getValue();
+            final String oldValue = values[0];
+            final String newValue = values[1];
+            // Sometimes we end up with (null, "") or ("", null) here.
+            // For example with SubjectAltName, but lets handle it for all attributes.
+            if (StringUtils.trimToNull(oldValue) == null && StringUtils.trimToNull(newValue) == null) {
+                continue;
+            }
+            if (log.isDebugEnabled() && !LogRedactionUtils.redactPii()) {
+                log.debug("Key " + entry.getKey() + " has changed from '" + oldValue + "' to '" + newValue + "'. Will update end-entity");
+            }
+            changeMode = UserDataChangeMode.IF_NO_CONFLICT;
+        }
+        if (log.isDebugEnabled() && changeMode == UserDataChangeMode.IGNORE) {
+            log.debug("Will not update UserData of '" + originalCopy.getUsername() + "' because there are no changes.");
+        }
+        return changeMode;
+    }
+
     @Override
     public void cleanUserCertDataSN(String userName) throws NoSuchEndEntityException {
         if (log.isTraceEnabled()) {
@@ -1285,7 +1530,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             }
         }
     }
-    
+
     @Override
     public void cleanSerialnumberAndCsrFromUserData(String userName) throws NoSuchEndEntityException {
         if (log.isTraceEnabled()) {
@@ -1322,7 +1567,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             }
         }
     }
-    
+
     @Override
     public void setUserStatus(final AuthenticationToken admin, final String username, final int status) throws AuthorizationDeniedException,
             ApprovalException, WaitingForApprovalException, NoSuchEndEntityException {
@@ -1348,7 +1593,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         // Check authorization
         final int caid = data.getCaId();
         endEntityAuthenticationSession.assertAuthorizedToCA(admin, caid);
-        if (getGlobalConfiguration().getEnableEndEntityProfileLimitations()) {
+        if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
             endEntityAuthenticationSession.assertAuthorizedToEndEntityProfile(admin, data.getEndEntityProfileId(), AccessRulesConstants.EDIT_END_ENTITY, caid);
         }
         setUserStatus(admin, data, status, approvalRequestID, lastApprovingAdmin);
@@ -1374,7 +1619,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         if (approvalProfile != null) {
             List<ValidationResult> validationResults = null;
             if (status != EndEntityConstants.STATUS_GENERATED && status != EndEntityConstants.STATUS_FAILED && status != EndEntityConstants.STATUS_REVOKED) {
-                // Run validators when changing to NEW or similar, but not when revoking or after cert generation. 
+                // Run validators when changing to NEW or similar, but not when revoking or after cert generation.
                 validationResults = runApprovalRequestValidation(authenticationToken, data1, ca);
             }
             final ChangeStatusEndEntityApprovalRequest ar = new ChangeStatusEndEntityApprovalRequest(username, data1.getStatus(), status, authenticationToken,
@@ -1421,6 +1666,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         final Date timeModified = new Date();
         data1.setStatus(status);
         data1.setTimeModified(timeModified.getTime());
+        perTransactionData.setPendingUserData(data1);
         logAuditEvent(
                 EjbcaEventTypes.RA_EDITENDENTITY, EventStatus.SUCCESS,
                 authenticationToken, caId, null, username,
@@ -1480,48 +1726,44 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                 newPasswd = profile.makeAutoGeneratedPassword();
             }
         }
-        if (getGlobalConfiguration().getEnableEndEntityProfileLimitations()) {
+        if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
             // Check if user fulfills it's profile.
             if (profile != null) {
                 try {
                     profile.doesPasswordFulfillEndEntityProfile(password, true);
                 } catch (EndEntityProfileValidationException e) {
-                    final String dn = data.getSubjectDnNeverNull();
+                    // TODO
+                    final String dn = LogRedactionUtils.getSubjectDnLogSafe(data.getSubjectDnNeverNull(), data.getEndEntityProfileId());
                     auditSession.log(
                             EjbcaEventTypes.RA_EDITENDENTITY, EventStatus.FAILURE,
                             EjbcaModuleTypes.RA, ServiceTypes.CORE,
                             authenticationToken.toString(), String.valueOf(caId), null, username,
                             intres.getLocalizedMessage("ra.errorfulfillprofile", endEntityProfileId, dn, e.getMessage())
                     );
-                    throw e;
+                    throw LogRedactionUtils.getRedactedException(e, endEntityProfileId);
                 }
             }
             // Check if administrator is authorized to edit user.
             endEntityAuthenticationSession.assertAuthorizedToEndEntityProfile(authenticationToken, data.getEndEntityProfileId(), AccessRulesConstants.EDIT_END_ENTITY, caId);
         }
         endEntityAuthenticationSession.assertAuthorizedToCA(authenticationToken, caId);
-        try {
-            final Date now = new Date();
-            if ((newPasswd == null) && (clearText)) {
-                data.setClearPassword("");
-                data.setPasswordHash("");
+        final Date now = new Date();
+        if ((newPasswd == null) && clearText) {
+            data.setClearPassword("");
+            data.setPasswordHash("");
+        } else {
+            if (clearText) {
+                data.setOpenPassword(newPasswd);
             } else {
-                if (clearText) {
-                    data.setOpenPassword(newPasswd);
-                } else {
-                    data.setPassword(newPasswd);
-                }
+                data.setPassword(newPasswd);
             }
-            data.setTimeModified(now.getTime());
-            logAuditEvent(
-                    EjbcaEventTypes.RA_EDITENDENTITY, EventStatus.SUCCESS,
-                    authenticationToken, caId, null, username,
-                    SecurityEventProperties.builder().withMsg(intres.getLocalizedMessage("ra.editpwdentity", username)).build()
-            );
-        } catch (NoSuchAlgorithmException nsae) {
-            log.error("NoSuchAlgorithmException while setting password for user " + username);
-            throw new EJBException(nsae);
         }
+        data.setTimeModified(now.getTime());
+        logAuditEvent(
+                EjbcaEventTypes.RA_EDITENDENTITY, EventStatus.SUCCESS,
+                authenticationToken, caId, null, username,
+                SecurityEventProperties.builder().withMsg(intres.getLocalizedMessage("ra.editpwdentity", username)).build()
+        );
         if (log.isTraceEnabled()) {
             log.trace("<setPassword(" + username + ", hiddenpwd), " + clearText);
         }
@@ -1573,7 +1815,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         // Authorized?
         final int caId = data.getCaId();
         endEntityAuthenticationSession.assertAuthorizedToCA(authenticationToken, caId);
-        if (getGlobalConfiguration().getEnableEndEntityProfileLimitations()) {
+        if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
             endEntityAuthenticationSession.assertAuthorizedToEndEntityProfile(authenticationToken, data.getEndEntityProfileId(), AccessRulesConstants.REVOKE_END_ENTITY, caId);
         }
 
@@ -1651,7 +1893,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         }
         final int caId = userData.getCaId();
         endEntityAuthenticationSession.assertAuthorizedToCA(authenticationToken, caId);
-        if (getGlobalConfiguration().getEnableEndEntityProfileLimitations()) {
+        if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
             endEntityAuthenticationSession.assertAuthorizedToEndEntityProfile(authenticationToken, userData.getEndEntityProfileId(), AccessRulesConstants.REVOKE_END_ENTITY, caId);
         }
 
@@ -1697,12 +1939,13 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                     serialNumber = CertTools.getSerialNumber(certificate);
                 }
                 try {
-                    revokeCert(authenticationToken, serialNumber, null, cdw.getCertificateData().getIssuerDN(), reason, false, endEntityInformation, 0, lastApprovingAdmin, null);
+                    revokeCert(authenticationToken, serialNumber, null, /*invalidityDate*/ null, cdw.getCertificateData().getIssuerDN(), reason, false, endEntityInformation, 0, lastApprovingAdmin, null);
                 } catch (RevokeBackDateNotAllowedForProfileException e) {
                     throw new IllegalStateException("This should not happen since there is no back dating.",e);
                 } catch (CertificateProfileDoesNotExistException e) {
                     throw new IllegalStateException("This should not happen since this method overload does not support certificateProfileId input parameter.",e);
                 }
+
             } catch (AlreadyRevokedException e) {
                 if (log.isDebugEnabled()) {
                     log.debug("Certificate from issuer '" + cdw.getCertificateData().getIssuerDN() + "' with serial " + cdw.getCertificateData().getSerialNumber()
@@ -1749,7 +1992,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     ) throws AuthorizationDeniedException, NoSuchEndEntityException, ApprovalException, WaitingForApprovalException,
             AlreadyRevokedException {
         try {
-            revokeCert(authenticationToken, certSerNo, null, issuerDn, reason, false);
+            revokeCert(authenticationToken, certSerNo, null, /*invalidityDate*/null, issuerDn, reason, false);
         } catch (RevokeBackDateNotAllowedForProfileException e) {
             throw new IllegalStateException("This should not happen since there is no back dating.",e);
         }
@@ -1758,13 +2001,14 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     @Override
     public void revokeCertAfterApproval(
             final AuthenticationToken authenticationToken, final BigInteger certSerNo, final String issuerDn,
-            final int reason, final int approvalRequestID, final AuthenticationToken lastApprovingAdmin
+            final int reason, final int approvalRequestID, final AuthenticationToken lastApprovingAdmin,
+            final Date revocationDate, final Date invalidityDate
     ) throws AuthorizationDeniedException, NoSuchEndEntityException, ApprovalException, WaitingForApprovalException,
             AlreadyRevokedException {
         try {
-            revokeCert(authenticationToken, certSerNo, null, issuerDn, reason, false, null, approvalRequestID, lastApprovingAdmin, null);
+            revokeCert(authenticationToken, certSerNo, revocationDate, invalidityDate, issuerDn, reason, false, null, approvalRequestID, lastApprovingAdmin, null);
         } catch (RevokeBackDateNotAllowedForProfileException e) {
-            throw new IllegalStateException("This should not happen since there is no back dating.",e);
+            throw new IllegalStateException("Back dating is not allowed in Certificate Profile",e);
         } catch (CertificateProfileDoesNotExistException e) {
             throw new IllegalStateException("This should not happen since this method overload does not support certificateProfileId input parameter.",e);
         }
@@ -1772,12 +2016,12 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
 
     @Override
     public void revokeCert(
-            AuthenticationToken authenticationToken, BigInteger certSerNo, Date revocationDate, String issuerDn,
+            AuthenticationToken authenticationToken, BigInteger certSerNo, Date revocationDate, Date invalidityDate, String issuerDn,
             int reason, boolean checkDate
     ) throws AuthorizationDeniedException, NoSuchEndEntityException, ApprovalException, WaitingForApprovalException,
             RevokeBackDateNotAllowedForProfileException, AlreadyRevokedException {
         try {
-            revokeCert(authenticationToken, certSerNo, revocationDate, issuerDn, reason, checkDate, null, 0, null, null);
+            revokeCert(authenticationToken, certSerNo, revocationDate, invalidityDate, issuerDn, reason, checkDate, null, 0, null, null);
         } catch (CertificateProfileDoesNotExistException e) {
             throw new IllegalStateException("This should not happen since this method overload does not support certificateProfileId input parameter.",e);
         }
@@ -1788,13 +2032,17 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             AuthenticationToken authenticationToken, CertRevocationDto certRevocationDto
     ) throws AuthorizationDeniedException, NoSuchEndEntityException, ApprovalException, WaitingForApprovalException,
             RevokeBackDateNotAllowedForProfileException, AlreadyRevokedException, CertificateProfileDoesNotExistException {
-        BigInteger certificateSn = new BigInteger(certRevocationDto.getCertificateSN(), 16);
-        revokeCert(authenticationToken, certificateSn, certRevocationDto.getRevocationDate(), certRevocationDto.getIssuerDN(), certRevocationDto.getReason(), certRevocationDto.isCheckDate(),
-                null, 0, null, certRevocationDto.getCertificateProfileId());
+        String serialNo = certRevocationDto.getCertificateSN();
+        // Cvc Stress Test generated certificate serial number length is 5
+        BigInteger certificateSn = serialNo.length() == 5 ? new BigInteger(serialNo) : new BigInteger(serialNo, 16);
+
+            revokeCert(authenticationToken, certificateSn, certRevocationDto.getRevocationDate(), certRevocationDto.getInvalidityDate(),
+                        certRevocationDto.getIssuerDN(), certRevocationDto.getReason(), certRevocationDto.isCheckDate(), null, 0, null,
+                        certRevocationDto.getCertificateProfileId());
     }
 
     private void revokeCert(
-            AuthenticationToken authenticationToken, BigInteger certSerNo, Date revocationDate, String issuerDn,
+            AuthenticationToken authenticationToken, BigInteger certSerNo, Date revocationDate, Date invalidityDate, String issuerDn,
             int reason, boolean checkDate, final EndEntityInformation endEntityInformationParam, final int approvalRequestID,
             final AuthenticationToken lastApprovingAdmin, final Integer certificateProfileIdParam
     ) throws AuthorizationDeniedException, NoSuchEndEntityException, ApprovalException, WaitingForApprovalException,
@@ -1865,9 +2113,25 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         }
         if (endEntityProfileId != EndEntityConstants.NO_END_ENTITY_PROFILE) {
             // We can only perform this check if we have a trail of what eep was used.
-            if (getGlobalConfiguration().getEnableEndEntityProfileLimitations()) {
+            if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
                 endEntityAuthenticationSession.assertAuthorizedToEndEntityProfile(authenticationToken, endEntityProfileId, AccessRulesConstants.REVOKE_END_ENTITY, caId);
             }
+        }
+        final CertificateProfile certificateProfile = certificateProfileSession.getCertificateProfile(certificateProfileId);
+        // Check if revocation can be backdated
+        if (checkDate && revocationDate != null && revocationDate.getTime() != certificateData.getRevocationDate()
+                && (certificateProfile == null || !certificateProfile.getAllowBackdatedRevocation())) {
+            final String profileName = this.certificateProfileSession.getCertificateProfileName(certificateProfileId);
+            final String msg = intres.getLocalizedMessage("ra.norevokebackdate", profileName, certSerNo.toString(16), issuerDn);
+            throw new RevokeBackDateNotAllowedForProfileException(msg);
+        }
+        //Check if revocation includes invalidityDate and is allowed
+        final CAInfo cainfo = caSession.getCAInfoInternal(caId, null, true);
+        boolean allowInvalidityDate = cainfo != null && cainfo.isAllowInvalidityDate();
+        if (invalidityDate != null && !allowInvalidityDate) {
+            final String msg = intres.getLocalizedMessage("ra.invaliditydatenotallowed", issuerDn, certSerNo.toString(16));
+            log.info(msg);
+            throw new AlreadyRevokedException(msg);
         }
         // Check that unrevocation is not done on anything that can not be unrevoked
         if (!RevokedCertInfo.isRevoked(reason)) {
@@ -1882,15 +2146,36 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                     revocationReason != RevokedCertInfo.REVOCATION_REASON_CERTIFICATEHOLD &&
                     // a valid certificate could have reason "REVOCATION_REASON_REMOVEFROMCRL" if it has been revoked in the past.
                     revocationReason != RevokedCertInfo.REVOCATION_REASON_REMOVEFROMCRL ) {
-                final String msg = intres.getLocalizedMessage("ra.errorrevocationexists", issuerDn, certSerNo.toString(16));
-                log.info(msg);
-                throw new AlreadyRevokedException(msg);
+
+                final boolean allowedOnCa = cainfo != null && cainfo.isAllowChangingRevocationReason();
+
+                final boolean isX509 = cdw.getCertificate() instanceof X509Certificate;
+
+                final boolean canChangeRevocationReason = RevokedCertInfo.canRevocationReasonBeChanged(reason, revocationDate, certificateData.getRevocationReason(), certificateData.getRevocationDate(), allowedOnCa, isX509);
+                if (canChangeRevocationReason) {
+                    // use the previous revocation date if a new one was not provided
+                    if (revocationDate == null){
+                        revocationDate = new Date(certificateData.getRevocationDate());
+                    }
+                } else if ((invalidityDate != null) && (reason == certificateData.getRevocationReason())) {
+                    // If we will update with invalidityDate, the revocationDate should be the same as the original revocation
+                    revocationDate = new Date(certificateData.getRevocationDate());
+                } else if (!canChangeRevocationReason){
+                    // Revocation reason cannot be changed, find out why and throw appropriate exception
+                    if (!RevokedCertInfo.isDateOk(revocationDate, certificateData.getRevocationDate())) {
+                        final String msg = intres.getLocalizedMessage("ra.invalidrevocationdate");
+                        log.info(msg);
+                        throw new AlreadyRevokedException(msg);
+                    }
+                    final String msg = intres.getLocalizedMessage("ra.errorrevocationexists", issuerDn, certSerNo.toString(16));
+                    log.info(msg);
+                    throw new AlreadyRevokedException(msg);
+                }
             }
         }
         if (endEntityProfileId != EndEntityConstants.NO_END_ENTITY_PROFILE && certificateProfileId != CertificateProfileConstants.CERTPROFILE_NO_PROFILE) {
             // We can only perform this check if we have a trail of what eep and cp was used..
             // Check if approvals is required.
-            CAInfo cainfo = caSession.getCAInfoInternal(caId, null, true);
             if(cainfo == null) {
                 // If CA does not exist, the certificate is a bit "weird", but things can happen in reality and CAs can disappear
                 // So the CA not existing should not prevent us from revoking the certificate.
@@ -1902,7 +2187,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                     certProfile);
             if (approvalProfile != null) {
                 final RevocationApprovalRequest ar = new RevocationApprovalRequest(certSerNo, issuerDn, username, reason, authenticationToken, caId,
-                        endEntityProfileId, approvalProfile);
+                        endEntityProfileId, approvalProfile, revocationDate, invalidityDate);
                 if (ApprovalExecutorUtil.requireApproval(ar, NONAPPROVABLECLASSNAMES_REVOKECERT)) {
                     final int requestId = approvalSession.addApprovalRequest(authenticationToken, ar);
                     throw new WaitingForApprovalException(intres.getLocalizedMessage("ra.approvalrevoke"), requestId);
@@ -1911,7 +2196,6 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         }
         // Finally find the publishers for the certificate profileId that we found
         Collection<Integer> publishers = new ArrayList<>(0);
-        final CertificateProfile certificateProfile = certificateProfileSession.getCertificateProfile(certificateProfileId);
         if (certificateProfile != null) {
             publishers = certificateProfile.getPublisherList();
             if (publishers == null || publishers.isEmpty()) {
@@ -1921,11 +2205,6 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
             }
         } else {
             log.warn("No certificate profile for certificate with serial #" + certSerNo.toString(16) + " issued by " + issuerDn);
-        }
-        if ( checkDate && revocationDate!=null && (certificateProfile==null || !certificateProfile.getAllowBackdatedRevocation()) ) {
-        	final String profileName = this.certificateProfileSession.getCertificateProfileName(certificateProfileId);
-        	final String msg = intres.getLocalizedMessage("ra.norevokebackdate", profileName, certSerNo.toString(16), issuerDn);
-        	throw new RevokeBackDateNotAllowedForProfileException(msg);
         }
 
         if(approvalRequestID != 0) {
@@ -1941,12 +2220,22 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
 
         // Revoke certificate in database and all publishers
         try {
-            revocationSession.revokeCertificate(authenticationToken, cdw, publishers, revocationDate!=null ? revocationDate : new Date(), reason, certificateSubjectDN);
+            revocationSession.revokeCertificate(authenticationToken, cdw, publishers, revocationDate!=null ? revocationDate : new Date(), invalidityDate, reason, certificateSubjectDN);
         } catch (CertificateRevokeException e) {
             final String msg = intres.getLocalizedMessage("ra.errorfindentitycert", issuerDn, certSerNo.toString(16));
             log.info(msg);
             throw new NoSuchEndEntityException(msg);
         }
+
+        PublicKey publickey = null;
+        if (cdw.getCertificate() != null) {
+            publickey = cdw.getCertificate().getPublicKey();
+        }
+
+        if (publickey != null && reason == RevokedCertInfo.REVOCATION_REASON_KEYCOMPROMISE && cainfo != null && cainfo.isAddCompromisedKeysToBlockList()==true) {
+            addPublicKeyToBlacklist(publickey);
+        }
+
         // In the case where this is an individual certificate revocation request, we still send a STATUS_REVOKED notification (since user state wont change)
         if (endEntityProfileId != EndEntityConstants.NO_END_ENTITY_PROFILE && endEntityInformationParam==null) {
             sendNotification(authenticationToken, endEntityInformation, EndEntityConstants.STATUS_REVOKED, 0, lastApprovingAdmin, cdw);
@@ -1956,6 +2245,38 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         }
     }
 
+    /**
+     * Adds a public key to the public key blacklist.
+     *
+     * @param publicKey the public key to add.
+     */
+    private void addPublicKeyToBlacklist(final PublicKey publicKey) {
+        log.trace(">addPublicKeyToBlacklist()");
+        final PublicKeyBlacklistEntry entry = new PublicKeyBlacklistEntry();
+        entry.setFingerprint(publicKey);
+        log.info("Adding public key into public key blocklist (fingerprint=" + entry.getFingerprint() + ").");
+        addToBlacklist(entry);
+        log.trace("<addPublicKeyToBlacklist()");
+    }
+
+    /**
+     * Adds a public key to the public key blacklist if a public key with that fingerprint does not exists already.
+     *
+     * @param entry the public key blacklist entry.
+     */
+    private void addToBlacklist(final PublicKeyBlacklistEntry entry) {
+        log.trace(">addToBlacklist()");
+        try {
+            final AlwaysAllowLocalAuthenticationToken alwaysAllowAuthToken = new AlwaysAllowLocalAuthenticationToken(
+                    new UsernamePrincipal("Key Compromise Blocklist Addition"));
+            blacklistSession.addBlacklistEntry(alwaysAllowAuthToken, entry);
+        } catch (BlacklistExistsException e) {
+            log.info("Public key block list entry with public key fingerprint " + entry.getFingerprint() + " already exists.");
+        } catch (AuthorizationDeniedException e) {
+            throw new IllegalStateException("Authorization denied to add public key to block list.", e);
+        }
+        log.trace("<addToBlacklist()");
+    }
     private void validateCertificateProfileExists(Integer certificateProfileIdParam) throws CertificateProfileDoesNotExistException {
         assert(certificateProfileIdParam != null);
         CertificateProfile certificateProfile = certificateProfileSession.getCertificateProfile(certificateProfileIdParam);
@@ -2033,28 +2354,9 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         }
         return count > 0;
     }
-    
-    private void print(EndEntityProfile profile, EndEntityInformation userdata) {
-        try {
-            if (log.isDebugEnabled()) {
-                log.debug("profile.getUsePrinting(): "+profile.getUsePrinting());
-            }
-            if (profile.getUsePrinting()) {
-                String[] pINs = new String[1];
-                pINs[0] = userdata.getPassword();
-                PrinterManager.print(profile.getPrinterName(), profile.getPrinterSVGFileName(), profile.getPrinterSVGData(),
-                        profile.getPrintedCopies(), 0, userdata, pINs, new String[0]);
-            }
-        } catch (PrinterException e) {
-            String msg = intres.getLocalizedMessage("ra.errorprint", userdata.getUsername(), e.getMessage());
-            log.error(msg, e);
-        }
-    }
 
-    private void sendNotification(
-            final AuthenticationToken authenticationToken, final EndEntityInformation endEntityInformation, final int newStatus,
-            final int approvalRequestID, final AuthenticationToken lastApprovingAdmin, CertificateDataWrapper revokedCertificate
-    ) {
+    private void sendNotification(final AuthenticationToken authenticationToken, final EndEntityInformation endEntityInformation, final int newStatus,
+            final int approvalRequestID, final AuthenticationToken lastApprovingAdmin, CertificateDataWrapper revokedCertificate) {
         if (endEntityInformation == null) {
             if (log.isDebugEnabled()) {
                 log.debug("No UserData, no notification sent.");
@@ -2081,9 +2383,9 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                         log.debug("Status is " + newStatus + ", notification sent for notificationevents: " + userNotification.getNotificationEvents());
                     }
                     try {
-                        if (StringUtils.equals(userNotification.getNotificationRecipient(), UserNotification.RCPT_USER)) {
+                        if (Strings.CS.equals(userNotification.getNotificationRecipient(), UserNotification.RCPT_USER)) {
                             recipientEmail = userEmail;
-                        } else if (StringUtils.contains(userNotification.getNotificationRecipient(), UserNotification.RCPT_CUSTOM)) {
+                        } else if (Strings.CS.contains(userNotification.getNotificationRecipient(), UserNotification.RCPT_CUSTOM)) {
                             // Just if this fail it will say that sending to user with email "custom" failed.
                             recipientEmail = "custom";
                             // Plug-in mechanism for retrieving custom notification email recipient addresses
@@ -2096,8 +2398,9 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                                     ICustomNotificationRecipient plugin;
                                     try {
                                         plugin = (ICustomNotificationRecipient) Thread.currentThread()
-                                                .getContextClassLoader().loadClass(customClassName).newInstance();
-                                    } catch (InstantiationException | IllegalAccessException | ClassNotFoundException e) {
+                                                .getContextClassLoader().loadClass(customClassName).getDeclaredConstructor().newInstance();
+                                    } catch (InstantiationException | IllegalAccessException | ClassNotFoundException | IllegalArgumentException
+                                            | InvocationTargetException | NoSuchMethodException | SecurityException e) {
                                         throw new MailException("Custom notification class " + customClassName + " could not be instansiated.", e);
                                     }
                                     recipientEmail = plugin.getRecipientEmails(endEntityInformation);
@@ -2147,8 +2450,6 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
                         final String subject = paramGen.interpolate(userNotification.getNotificationSubject());
                         final String message = paramGen.interpolate(userNotification.getNotificationMessage());
                         MailSender.sendMailOrThrow(fromemail, Collections.singletonList(recipientEmail), MailSender.NO_CC, subject, message, MailSender.NO_ATTACHMENTS);
-                        final String logmsg = intres.getLocalizedMessage("ra.sentnotification", endEntityInformation.getUsername(), recipientEmail);
-                        log.info(logmsg);
                     } catch (MailException e) {
                         final String msg = intres.getLocalizedMessage("ra.errorsendnotification", endEntityInformation.getUsername(), recipientEmail);
                         log.error(msg, e);
@@ -2173,8 +2474,8 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
     @Override
     public boolean existsUser(String username) {
         // Selecting 1 column is optimal speed
-        final javax.persistence.Query query = entityManager.createQuery("SELECT 1 FROM UserData a WHERE a.username=:username");
-        query.setParameter("username", username);
+        final jakarta.persistence.Query query = entityManager.createQuery("SELECT 1 FROM UserData a WHERE a.username = :username");
+        query.setParameter("username", StringTools.trim(username));
         return !query.getResultList().isEmpty();
     }
 
@@ -2256,7 +2557,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         final EndEntityProfile prof = endEntityProfileSession.getEndEntityProfileNoClone(endEntityProfileId);
         String value = null;
         if (prof != null) {
-            if (prof.getUse(EndEntityProfile.ALLOWEDREQUESTS, 0)) {
+            if (prof.isAllowedRequestsUsed()) {
                 value = prof.getValue(EndEntityProfile.ALLOWEDREQUESTS, 0);
             }
         } else {
@@ -2295,7 +2596,7 @@ public class EndEntityManagementSessionBean implements EndEntityManagementSessio
         }
         return ret;
     }
-    
+
     /**
      * Checks the post-upgrade version, and reverts any incompatible changes.
      * This ensures compatibility with old EJBCA nodes running in a cluster.

@@ -22,14 +22,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 
-import javax.persistence.Entity;
-import javax.persistence.EntityManager;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Query;
-import javax.persistence.Table;
-import javax.persistence.Transient;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Query;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 import org.apache.log4j.Logger;
 import org.cesecore.dbprotection.DatabaseProtectionException;
@@ -38,6 +38,7 @@ import org.cesecore.dbprotection.ProtectionStringBuilder;
 import org.cesecore.util.Base64GetHashMap;
 import org.cesecore.util.Base64PutHashMap;
 import org.cesecore.util.GUIDGenerator;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.SecureXMLDecoder;
 import org.cesecore.util.ValueExtractor;
 import org.ejbca.core.model.ca.publisher.PublisherConst;
@@ -189,7 +190,7 @@ public class PublisherQueueData extends ProtectedData implements Serializable {
             } catch (IOException e) {
                 final String msg = "Failed to parse PublisherQueueVolatileInformation map in database: " + e.getMessage();
                 if (log.isDebugEnabled()) {
-                    log.debug(msg + ". Data:\n" + vd);
+                    log.debug(msg + ". Data:\n" + LogRedactionUtils.getRedactedMessage(vd));
                 }
                 throw new IllegalStateException(msg, e);
             }
@@ -225,7 +226,7 @@ public class PublisherQueueData extends ProtectedData implements Serializable {
 
             try {
                 if (log.isDebugEnabled()) {
-                    log.debug("PublisherQueueVolatileData: \n" + baos.toString("UTF8"));
+                    log.debug("PublisherQueueVolatileData: \n" + LogRedactionUtils.getRedactedMessage(baos.toString("UTF8")));
                 }
                 setVolatileData(baos.toString("UTF8"));
             } catch (UnsupportedEncodingException e) {
@@ -368,14 +369,19 @@ public class PublisherQueueData extends ProtectedData implements Serializable {
             log.debug("findCountOfPendingEntriesForPublisher result: "+resultList.toString());
         }
     	List<Integer> returnList;
-    	// Derby returns Integers, MySQL returns BigIntegers, Oracle returns BigDecimal
+    	// Note that resultList is returned by query created by createNativeQuery, which does not conform to
+    	// the JPA spec.  When countOnly is true, the return value from this query may be any java.lang.Number,
+    	// not necessarily a Integer.  Casting may throw an exception for some database drivers.
+        // Derby returns Integers, MySQL returns BigIntegers, Oracle returns BigDecimal
     	if (resultList.size()==0) {
     		returnList = new ArrayList<Integer>();
     	} else if (resultList.get(0) instanceof Integer) {
-    		returnList = (List<Integer>) resultList;	// This means we can return it in it's current format
+    		returnList = (List<Integer>) resultList; // This means we can return it in it's current format
     	} else {
     		returnList = new ArrayList<Integer>();
     		for (Object o : resultList) {
+    		    // The best way to retrieve the count is to cast to java.lang.Number and use Number::intValue.
+    		    // ValueExtractor does that, perhaps in a more cumbersome way than simply casting to Number...
     			returnList.add(ValueExtractor.extractIntValue(o));
     		}
     	}

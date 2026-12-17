@@ -17,7 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Map.Entry;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.InvalidAlgorithmException;
@@ -27,7 +27,6 @@ import org.cesecore.keybind.InternalKeyBindingNameInUseException;
 import org.cesecore.keybind.InternalKeyBindingNonceConflictException;
 import org.cesecore.keybind.InternalKeyBindingStatus;
 import org.cesecore.keys.token.CryptoTokenManagementSessionRemote;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.util.EjbRemoteHelper;
 import org.cesecore.util.ui.DynamicUiProperty;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
@@ -37,10 +36,11 @@ import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
 /**
  * See getDescription().
  * 
- * @version $Id$
  */
 public class InternalKeyBindingCreateCommand extends BaseInternalKeyBindingCommand {
 
@@ -138,7 +138,7 @@ public class InternalKeyBindingCreateCommand extends BaseInternalKeyBindingComma
             log.error("ERROR: CryptoToken  " + parameters.get(CRYPTO_TOKEN_KEY) + " was offline.");
             return CommandResult.FUNCTIONAL_FAILURE;
         } catch (InternalKeyBindingNameInUseException e) {
-            log.error("ERROR: Keybinding of name " + name + " already exists,");
+            log.error("ERROR: Keybinding of name " + name + " already exists.");
             return CommandResult.FUNCTIONAL_FAILURE;
         } catch (InvalidAlgorithmException e) {
             log.error("ERROR: " + signatureAlgorithm + " was not a valid algorithm.");
@@ -161,7 +161,7 @@ public class InternalKeyBindingCreateCommand extends BaseInternalKeyBindingComma
     @Override
     public String getFullHelpText() {
         StringBuilder sb = new StringBuilder();
-        sb.append(getCommandDescription() + "\n\nOptional Type specific properties are listed below and are written as -propertyname=value, e.g. \"-nonexistingisgood=true\". \n");
+        sb.append(getCommandDescription() + "\n\nOptional Type specific properties are listed below and are written as -propertyname=value, e.g. \"-includesigncert=true\". \n");
         sb.append(showTypesProperties() + "\n");
         sb.append(showStatuses() + "\n");
         sb.append(showSigAlgs() + "\n");

@@ -1,6 +1,6 @@
 /*************************************************************************
  *                                                                       *
- *  EJBCA Community: The OpenSource Certificate Authority                *
+ *  EJBCA: The OpenSource Certificate Authority                          *
  *                                                                       *
  *  This software is free software; you can redistribute it and/or       *
  *  modify it under the terms of the GNU Lesser General Public           *
@@ -10,47 +10,34 @@
  *  See terms of license at gnu.org.                                     *
  *                                                                       *
  *************************************************************************/
- 
 package org.ejbca.core.model.ca.caadmin.extendedcaservices;
 
-import java.io.Serializable;
-import java.security.cert.Certificate;
-import java.util.List;
-
-import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceTypes;
+import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
 
 /**
- * Class used mostly when creating service. Also used when info about the services 
- * is needed
- * 
- * @version $Id$
+ * Kept only for backward compatibility with old CAs (older than 8.0),
+ * when this node is running as a peer-connected RA.
+ *
+ * @deprecated CMS support removed in 8.0
  */
-public class CmsCAServiceInfo extends BaseSigningCAServiceInfo implements Serializable {    
-       
+@Deprecated
+public class CmsCAServiceInfo extends ExtendedCAServiceInfo {
+
     private static final long serialVersionUID = 7556251008892332034L;
 
-    /** Used when creating new service. */
-    public CmsCAServiceInfo(int status, String subjectdn, String subjectaltname, String keyspec,  String keyalgorithm) {
-        super(status, subjectdn, subjectaltname, keyspec, keyalgorithm);                       	
-    }
-    
-	/** Used when returning information from service. */
-	public CmsCAServiceInfo(int status, String subjectdn, String subjectaltname, String keyspec, String keyalgorithm, List<Certificate> certchain) {
-		super(status, subjectdn, subjectaltname, keyspec, keyalgorithm, certchain);                       	
-	}    
-    
-    /* Used when updating existing services, only status is used. */
-    public CmsCAServiceInfo(int status, boolean renew){
-      super(status, renew);	
+    public CmsCAServiceInfo(int status) {
+        super(status);
+        throw new UnsupportedOperationException("Internal error. A part of EJBCA attempted to use legacy CMS functionality");
     }
 
-	@Override
-	public String getImplClass() {
-		return CmsCAService.class.getName();
-	}
+    @Override
+    public String getImplClass() {
+        throw new UnsupportedOperationException("Internal error. A part of EJBCA attempted to use legacy CMS functionality");
+    }
 
-	@Override
-	public int getType() {
-		return ExtendedCAServiceTypes.TYPE_CMSEXTENDEDSERVICE;
-	}
+    @Override
+    public int getType() {
+        throw new UnsupportedOperationException("Internal error. A part of EJBCA attempted to use legacy CMS functionality");
+    }
+
 }

@@ -1,52 +1,63 @@
 /*************************************************************************
  *                                                                       *
- *  EJBCA - Proprietary Modules: Enterprise Certificate Authority        *
+ *  EJBCA Community: The OpenSource Certificate Authority                *
  *                                                                       *
- *  Copyright (c), PrimeKey Solutions AB. All rights reserved.           *
- *  The use of the Proprietary Modules are subject to specific           *
- *  commercial license terms.                                            *
+ *  This software is free software; you can redistribute it and/or       *
+ *  modify it under the terms of the GNU Lesser General Public           *
+ *  License as published by the Free Software Foundation; either         *
+ *  version 2.1 of the License, or any later version.                    *
+ *                                                                       *
+ *  See terms of license at gnu.org.                                     *
  *                                                                       *
  *************************************************************************/
 
 package org.ejbca.ui.web.admin.configuration;
 
+import java.io.Serializable;
 import java.security.cert.CertificateParsingException;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
-import org.apache.myfaces.custom.fileupload.UploadedFile;
 import org.cesecore.certificates.certificatetransparency.CTLogInfo;
 import org.cesecore.certificates.certificatetransparency.CtLogManager;
-import org.cesecore.keys.util.KeyTools;
+
+import com.keyfactor.util.keys.KeyTools;
+
+import jakarta.servlet.http.Part;
 
 /**
  * This class is used to manage CT logs in EJBCA's system configuration. It adds some additional
  * functionality to the CtLogManager, such as loading and saving state from the database, editing of
  * new CT logs, checking whether a CT log is in use before removing it and language awareness.
- * 
- * @version $Id$
+ *
  */
-public class SystemConfigurationCtLogManager extends CtLogManager {
+public class SystemConfigurationCtLogManager extends CtLogManager implements Serializable {
+    private static final long serialVersionUID = 1L;
     private static final String EDIT_CT_LOG = "editCTLog";
     private static final String CT_LOG_SAVED = "saved";
     private static final Logger log = Logger.getLogger(SystemConfigurationCtLogManager.class);
     private final SystemConfigurationHelper systemConfigurationHelper;
     private final CtLogEditor ctLogEditor;
 
-    public class CtLogEditor {
+    public class CtLogEditor implements Serializable {
+        private static final long serialVersionUID = 1L;
         private String url;
-        private UploadedFile publicKeyFile;
+        private transient Part publicKeyFile;
         private String label;
         private int timeout = 5000;
         private CTLogInfo ctLogBeingEdited;
         private boolean isAcceptingByExpirationYear;
         private boolean useIntervalAcception;
         private String expirationYearRequired;
-        private Date intervalStart;
-        private Date intervalEnd;
+        private LocalDate intervalStart;
+        private LocalDate intervalEnd;
 
         public String getCtLogUrl() {
             if (StringUtils.isEmpty(url)) {
@@ -55,7 +66,7 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
             return CTLogInfo.fixUrl(url);
         }
 
-        public UploadedFile getPublicKeyFile() {
+        public Part getPublicKeyFile() {
             return publicKeyFile;
         }
 
@@ -71,7 +82,7 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
             this.url = url;
         }
 
-        public void setPublicKeyFile(final UploadedFile publicKeyFile) {
+        public void setPublicKeyFile(final Part publicKeyFile) {
             this.publicKeyFile = publicKeyFile;
         }
 
@@ -116,19 +127,27 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
             return expirationYearRequired;
         }
 
-        public Date getIntervalStart() {
+        public LocalDate getIntervalStart() {
             return intervalStart;
         }
+        public Date getIntervalStartAsDate() {
+            return Date.from(intervalStart.atStartOfDay(ZoneOffset.UTC).toInstant());
+        }
 
-        public void setIntervalStart(Date intervalStart) {
+        public void setIntervalStart(LocalDate intervalStart) {
             this.intervalStart = intervalStart;
         }
 
-        public Date getIntervalEnd() {
+        public LocalDate getIntervalEnd() {
             return intervalEnd;
         }
+        
 
-        public void setIntervalEnd(Date intervalEnd) {
+        public Date getIntervalEndAsDate() {
+            return Date.from(intervalEnd.atStartOfDay(ZoneOffset.UTC).toInstant());
+        }
+
+        public void setIntervalEnd(LocalDate intervalEnd) {
             this.intervalEnd = intervalEnd;
         }
 
@@ -146,8 +165,10 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
             this.expirationYearRequired = ctLog.getExpirationYearRequired() == null ?
                     String.valueOf(Calendar.getInstance().get(Calendar.YEAR)) : String.valueOf(ctLog.getExpirationYearRequired());
             this.useIntervalAcception = ctLog.getIntervalStart() != null;
-            this.intervalEnd = ctLog.getIntervalEnd();
-            this.intervalStart = ctLog.getIntervalStart();
+            this.intervalEnd = (ctLog.getIntervalEnd() != null ? LocalDate.ofInstant(ctLog.getIntervalEnd().toInstant(), ZoneOffset.UTC)
+                    : null);
+            this.intervalStart = (ctLog.getIntervalStart() != null ? LocalDate.ofInstant(ctLog.getIntervalStart().toInstant(), ZoneOffset.UTC)
+                    : null);
         }
 
         /**
@@ -174,7 +195,7 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
         }
     }
 
-    public interface SystemConfigurationHelper {
+    public interface SystemConfigurationHelper extends Serializable {
         /**
          * Displays an error message to the user.
          * @param languageKey the language key of the message to show
@@ -214,12 +235,12 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
         this.ctLogEditor = new CtLogEditor();
     }
 
-    private byte[] getCtLogPublicKey(final UploadedFile upload) {
+    private byte[] getCtLogPublicKey(final Part upload) {
         if (log.isDebugEnabled()) {
             log.debug("Received uploaded public key file: " + upload.getName());
         }
         try {
-            byte[] uploadedFileBytes = upload.getBytes();
+            byte[] uploadedFileBytes = IOUtils.toByteArray(upload.getInputStream(), upload.getSize());    
             return KeyTools.getBytesFromCtLogKey(uploadedFileBytes);
         } catch (final CertificateParsingException e) {
             log.info("Could not parse the public key file.", e);
@@ -349,7 +370,7 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
                     systemConfigurationHelper.addErrorMessage("CTLOGCONFIGURATION_INTERVAL_REQUIRED");
                     return StringUtils.EMPTY;
                 }
-                if (ctLogEditor.getIntervalStart().after(ctLogEditor.getIntervalEnd())){
+                if (ctLogEditor.getIntervalStart().isAfter(ctLogEditor.getIntervalEnd())){
                     systemConfigurationHelper.addErrorMessage("CTLOGCONFIGURATION_INTERVAL_ERROR");
                     return StringUtils.EMPTY;
                 }
@@ -360,8 +381,8 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
         final CTLogInfo ctLogToUpdate = ctLogEditor.getCtLogBeingEdited();
         for (final CTLogInfo existing : super.getAllCtLogs()) {
             final boolean isSameLog = existing.getLogId() == ctLogToUpdate.getLogId();
-            final boolean urlExistsInCtLogGroup = StringUtils.equals(existing.getUrl(), ctLogEditor.getCtLogUrl())
-                    && StringUtils.equals(existing.getLabel(), ctLogEditor.getCtLogLabel());
+            final boolean urlExistsInCtLogGroup = Strings.CS.equals(existing.getUrl(), ctLogEditor.getCtLogUrl())
+                    && Strings.CS.equals(existing.getLabel(), ctLogEditor.getCtLogLabel());
             if (!isSameLog && urlExistsInCtLogGroup) {
                 systemConfigurationHelper.addErrorMessage("CTLOGTAB_ALREADYEXISTS", existing.getUrl());
                 return StringUtils.EMPTY;
@@ -381,9 +402,9 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
         ctLogToUpdate.setExpirationYearRequired(ctLogEditor.getIsAcceptingByExpirationYear() && !ctLogEditor.isUseIntervalAcception()
                 ? Integer.valueOf(ctLogEditor.getExpirationYearRequired()) : null);
         ctLogToUpdate.setIntervalStart(ctLogEditor.isUseIntervalAcception() && ctLogEditor.getIsAcceptingByExpirationYear()
-                ? ctLogEditor.getIntervalStart() : null);
+                ? ctLogEditor.getIntervalStartAsDate() : null);
         ctLogToUpdate.setIntervalEnd(ctLogEditor.isUseIntervalAcception() && ctLogEditor.getIsAcceptingByExpirationYear()
-                ? ctLogEditor.getIntervalEnd() : null);
+                ? ctLogEditor.getIntervalEndAsDate() : null);
         systemConfigurationHelper.saveCtLogs(super.getAllCtLogs());
         ctLogEditor.stopEditing();
         return CT_LOG_SAVED;
@@ -400,7 +421,7 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
         // Remove labels already containing a CT log with the same URL
         for (int i = labels.size() - 1; i >= 0; i--) {
             final String label = labels.get(i);
-            if (StringUtils.equals(label, ctLog.getLabel())) {
+            if (Strings.CS.equals(label, ctLog.getLabel())) {
                 // Always add the CT log label of the log itself
                 continue;
             }
@@ -414,7 +435,7 @@ public class SystemConfigurationCtLogManager extends CtLogManager {
 
     private boolean logGroupHasAnotherCtLogWithSameUrl(final List<CTLogInfo> logGroupMembers, final CTLogInfo ctLog) {
         for (final CTLogInfo logGroupMember : logGroupMembers) {
-            if (logGroupMember.getLogId() != ctLog.getLogId() && StringUtils.equals(logGroupMember.getUrl(), ctLog.getUrl())) {
+            if (logGroupMember.getLogId() != ctLog.getLogId() && Strings.CS.equals(logGroupMember.getUrl(), ctLog.getUrl())) {
                 return true;
             }
         }

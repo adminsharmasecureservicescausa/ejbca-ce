@@ -24,6 +24,8 @@ import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.crl.RevokedCertInfo;
 
+import com.keyfactor.util.certificate.CertificateWrapper;
+
 /**
  * Interface for certificate store operations
  * Stores certificate in the local database using Certificate JPA Beans. 
@@ -52,13 +54,15 @@ public interface CertificateStoreSession {
      * happens if there are millions of certificates in the DB!). Should only be
      * used for testing purposes.
      * 
-     * @param issuerdn the dn of the certificates issuer.
+     * @param issuerDN the dn of the certificates issuer.
+     * @param deltaCrl true to get RevokedCertInfo for a delta CRL, false to get entries for a complete CRL.
      * @param crlPartitionIndex the CRL Partition Index, or CertificateConstants.NO_CRL_PARTITION if not using a partitioned CRL.
-     * @param lastbasecrldate a date (Date.getTime()) of last base CRL or -1 for a complete CRL
+     * @param lastBaseCrlDate a date (Date.getTime()) of last base CRL or -1 for a complete CRL
+     * @param allowInvalidityDate whether invalidity date for CRL generation is allowed in CA configuration
      * @return Collection of RevokedCertInfo, reverse ordered by expireDate
      *         where last expireDate is first in array.
      */
-    Collection<RevokedCertInfo> listRevokedCertInfo(String issuerdn, int crlPartitionIndex, long lastbasecrldate);
+    Collection<RevokedCertInfo> listRevokedCertInfo(String issuerDN, boolean deltaCrl, int crlPartitionIndex, long lastBaseCrlDate, boolean allowInvalidityDate);
 
     /**
      * Lists certificates for a given subject signed by the given issuer.
@@ -94,7 +98,7 @@ public interface CertificateStoreSession {
      * @param serialNumber the serial number of the sought certificate. 
      * @return the matching username,
      */
-    String findUsernameByIssuerDnAndSerialNumber(String issuerDn, BigInteger serialNumber);
+    String findUsernameByIssuerDnAndSerialNumber(String issuerDn, String serialNumber);
     
     /**
      * Lists certificates for a given subject.
@@ -235,6 +239,15 @@ public interface CertificateStoreSession {
     X509Certificate findLatestX509CertificateBySubject(String subjectDN);
     
     /**
+     * Find the latest X509Certificate matching the given subject DN for an End Entity.
+     * It uses notBefore to find the latest certificate from database.
+     * 
+     * @param subjectDN The subject DN to match.
+     * @return the sought result, or null if none exists.
+     */
+    X509Certificate findLatestX509CertificateBySubjectforEndEntity(String subjectDN);
+    
+    /**
      * Find the latest published X509Certificate matching the given subject DN.
      * This method can search for normal or rollover certificates.
      * 
@@ -293,6 +306,16 @@ public interface CertificateStoreSession {
      *         expire date first, or empty list if user can not be found
      */
     Collection<Certificate> findCertificatesByUsernameAndStatusAfterExpireDate(String username, int status, long afterExpireDate);
+
+    /**
+     * Finds the certificate with the expiration date (notAfter) farthest in the future.
+     * Only active certificates are considered.
+     *
+     * @param username Username
+     * @param currentTime Current time, used to filter away expired certificates.
+     * @return Certificate or null if no active certificate is found.
+     */
+    CertificateData findLastExpiringActiveCertByUsername(String username, Date currentTime);
 
     /**
      * Gets certificate info, which is basically all fields except the

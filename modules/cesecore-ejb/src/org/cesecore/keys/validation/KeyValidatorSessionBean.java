@@ -24,23 +24,18 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-
-import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x509.Extension;
-import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.util.encoders.Base64;
-import org.cesecore.ErrorCode;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.enums.EventTypes;
 import org.cesecore.audit.enums.ModuleTypes;
@@ -51,6 +46,8 @@ import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificates.ca.CA;
+import org.cesecore.certificates.ca.CACommon;
+import org.cesecore.certificates.ca.CAData;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.ca.IllegalValidityException;
 import org.cesecore.certificates.ca.internal.CertificateValidity;
@@ -58,21 +55,28 @@ import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.certificates.endentity.EndEntityInformation;
+import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.config.ExternalScriptsConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.internal.InternalResources;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.profiles.ProfileData;
 import org.cesecore.profiles.ProfileSessionLocal;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.ExternalScriptsAllowlist;
+
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 /**
  * Handles management of key validators.
  *
- * @version $Id$
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "KeyValidatorSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class KeyValidatorSessionBean implements KeyValidatorSessionLocal, KeyValidatorSessionRemote {
 
@@ -386,9 +390,18 @@ public class KeyValidatorSessionBean implements KeyValidatorSessionLocal, KeyVal
     }
 
     @Override
+    public Map<String, Integer> getKeyValidatorNameToIdMap() {
+        final HashMap<String, Integer> result = new HashMap<>();
+        for (ProfileData data : findAllProfiles(Validator.TYPE_NAME)) {
+            result.put(data.getProfileName(), data.getId());
+        }
+        return result;
+    }
+
+    @Override
     public List<ValidationResult> validateDnsNames(final AuthenticationToken authenticationToken, final IssuancePhase phase,
             final CA ca, final EndEntityInformation endEntityInformation, final RequestMessage requestMessage) throws ValidationException {
-        final List<ValidationResult> allResults = new ArrayList<>(); 
+        final List<ValidationResult> allResults = new ArrayList<>();
         if (!CollectionUtils.isEmpty(ca.getValidators())) {
             Validator baseValidator;
             DnsNameValidator validator;
@@ -405,32 +418,42 @@ public class KeyValidatorSessionBean implements KeyValidatorSessionLocal, KeyVal
                             phase.getIndex() != validator.getPhase()) {
                         continue;
                     }
-                    CertificateProfile certificateProfile = certificateProfileSession
+                    final CertificateProfile certificateProfile = certificateProfileSession
                             .getCertificateProfile(endEntityInformation.getCertificateProfileId());
-                    final String subjectAltName = endEntityInformation.getSubjectAltName();
-                    final List<String> dnsNames = new ArrayList<>();
-                    for (String split : subjectAltName.toLowerCase(Locale.ROOT).split(",")) {
-                        if (split.trim().startsWith(CertTools.DNS.toLowerCase())) {
-                            dnsNames.add(split.trim().substring(CertTools.DNS.length() + 1));
-                        }
+
+                    // Determine the domain names to validate.
+                    // This is ALWAYS both dnsNames and domain names in e-mails, regardless of EKU settings.
+                    // That way, we can be sure that validation is not skipped in case of a misconfiguration.
+                    final Set<String> dnsNames = new TreeSet<>();
+                    if (validator.validateEmailDomains()) {
+                        dnsNames.addAll(findAllEmailDomainsInSubject(endEntityInformation.getSubjectAltName()));
                     }
-                    //If the certificate profile allows extension override, there may be SANs mixed in among the extensions in the request message
-                    if (certificateProfile.getAllowExtensionOverride() && requestMessage != null) {
-                        Extensions extensions = requestMessage.getRequestExtensions();
-                        if (extensions != null) {
-                            Extension extension = extensions.getExtension(Extension.subjectAlternativeName);
-                            if (extension != null) {
-                                String extendedSubjectAltName = CertTools.getAltNameStringFromExtension(extension);
-                                for (String split : extendedSubjectAltName.toLowerCase(Locale.ROOT).split(",")) {
-                                    if (split.trim().startsWith(CertTools.DNS.toLowerCase())) {
-                                        dnsNames.add(split.trim().substring(CertTools.DNS.length() + 1));
-                                    }
-                                }
+                    dnsNames.addAll(findAllDNSInSubject(endEntityInformation.getSubjectAltName()));
+
+                    if (certificateProfile.getAllowExtensionOverride() && requestMessage != null && requestMessage.getRequestExtensions() != null) {
+                        var extension = requestMessage.getRequestExtensions().getExtension(Extension.subjectAlternativeName);
+                        if (extension != null) {
+                            var san = DnComponents.getAltNameStringFromExtension(extension);
+                            if (validator.validateEmailDomains()) {
+                                dnsNames.addAll(findAllEmailDomainsInSubject(san));
                             }
+                            dnsNames.addAll(findAllDNSInSubject(san));
                         }
                     }
 
-                    final Entry<Boolean, List<String>> result = validator.validate(executorService, dnsNames.toArray(new String[dnsNames.size()]));
+                    final ValidationRequestParameters validationRequestParameters = new ValidationRequestParameters();
+                    validationRequestParameters.setCertificateProfile(certificateProfile);
+                    
+                    final ExtendedInformation extendedInformation = endEntityInformation.getExtendedInformation();
+                    if (extendedInformation != null) {
+                        validationRequestParameters.setValidateAcmeAccountUri(extendedInformation.isValidateAcmeAccountUri());
+                        validationRequestParameters.setAcmeAccountUri(extendedInformation.getAcmeAccountUri());
+                        validationRequestParameters.setValidateAcmeValidationMethods(extendedInformation.isValidateAcmeValidationMethods());
+                        validationRequestParameters.setAcmeValidationMethods(extendedInformation.getAcmeValidationMethods());
+                    }
+
+                    final Entry<Boolean, List<String>> result = validator.validate(executorService, validationRequestParameters,
+                            dnsNames.toArray(new String[dnsNames.size()]));
                     final boolean successful = result.getKey();
                     for (final String message : result.getValue()) {
                         allResults.add(new ValidationResult(message, successful));
@@ -438,22 +461,21 @@ public class KeyValidatorSessionBean implements KeyValidatorSessionLocal, KeyVal
 
                     final String validatorType = validator.getValidatorTypeIdentifier();
                     final List<String> messages = result.getValue();
+                    final String message = validator.getLogMessage(successful, messages);
+                    final HashMap<String, Object> additionalDetails = new HashMap<>();
+                    additionalDetails.put("msg", message);
                     if (!successful) {
                         // Validation has failed. Not security event as such, since it will break issuance and not cause anything important to happen.
                         // We want thorough logging in order to trouble shoot though
-                        final String message = validator.getLogMessage(false, messages);
-                        log.info(EventTypes.VALIDATOR_VALIDATION_FAILED + ";" + EventStatus.FAILURE + ";" + ModuleTypes.VALIDATOR + ";" + ServiceTypes.CORE + ";msg=" + message);
+                        auditSession.log(EventTypes.VALIDATOR_VALIDATION_FAILED, EventStatus.FAILURE, ModuleTypes.VALIDATOR, ServiceTypes.CORE,
+                                authenticationToken.toString(), String.valueOf(ca.getCAId()), null, endEntityInformation.getUsername(), additionalDetails);
                         final int index = validator.getFailedAction();
                         performValidationFailedActions(index, message, validatorType);
                     } else {
-                        // Validation succeeded, this can be considered a security audit event because CAs may be asked to present this as evidence to an auditor
-                        final String message = validator.getLogMessage(true, messages);
-                        final Map<String, Object> details = new LinkedHashMap<>();
-                        details.put("msg", message);
+                        // Validation succeeded, this can be considered a security audit event because CAs may be asked to present this as evidence to an auditor.
                         auditSession.log(EventTypes.VALIDATOR_VALIDATION_SUCCESS, EventStatus.SUCCESS, ModuleTypes.VALIDATOR, ServiceTypes.CORE,
-                                authenticationToken.toString(), String.valueOf(ca.getCAId()), null, endEntityInformation.getUsername(), details);
+                                authenticationToken.toString(), String.valueOf(ca.getCAId()), null, endEntityInformation.getUsername(), additionalDetails);
                     }
-
                 }
             }
         } else {
@@ -463,6 +485,90 @@ public class KeyValidatorSessionBean implements KeyValidatorSessionLocal, KeyVal
         }
         return allResults;
     }
+    
+    @Override
+    public List<ValidationResult> validateDnsNames(final AuthenticationToken authenticationToken, final IssuancePhase phase, final int certificateProfileId, final int caId, final ValidationRequestParameters validationRequestParameters, final String identifier) throws ValidationException {
+        final List<ValidationResult> allResults = new ArrayList<>();
+        final CAData ca = caSession.findById(caId);
+        final CACommon cac = ca.getCA();
+                
+        if (!CollectionUtils.isEmpty(cac.getValidators())) {
+            Validator baseValidator;
+            DnsNameValidator validator;
+            for (Integer id : cac.getValidators()) {
+                baseValidator = getValidatorInternal(id, true);
+                if (baseValidator == null) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("CA " + ca.getName() + " references a non-existent validator: " + id);
+                    }
+                } else if (baseValidator.getValidatorSubType().equals(DnsNameValidator.class) && phase.getIndex() == baseValidator.getPhase()) {
+                    validator = (DnsNameValidator) baseValidator;
+                    // Filter for validator criteria.
+                    if (!filterCertificateProfileAwareValidator(validator, certificateProfileId)) {
+                        continue;
+                    }
+
+                    // Add the identifier.
+                    final Set<String> dnsNames = new TreeSet<>();
+                    dnsNames.add(identifier);
+                    
+                    // TODO: ECA-14875 We do not have ACME for S/MIME yet.
+                    // if (validator.validateEmailDomains()) {
+                    //     dnsNames.addAll(findAllEmailDomainsInSubject(endEntityInformation.getSubjectAltName()));
+                    // }
+
+                    final Entry<Boolean, List<String>> result = validator.validate(executorService, validationRequestParameters,
+                            dnsNames.toArray(new String[dnsNames.size()]));
+                    final boolean successful = result.getKey();
+                    for (final String message : result.getValue()) {
+                        allResults.add(new ValidationResult(message, successful));
+                    }
+
+                    final String validatorType = validator.getValidatorTypeIdentifier();
+                    final List<String> messages = result.getValue();
+                    final String message = validator.getLogMessage(successful, messages);
+                    final HashMap<String, Object> additionalDetails = new HashMap<>();
+                    additionalDetails.put("msg", message);
+                    
+                    // TODO: ECA-14875 at least at the first time we do not have a user here (with deterministic username at the second time...).
+                    if (!successful) {
+                        // Validation has failed. Not security event as such, since it will break issuance and not cause anything important to happen.
+                        // We want thorough logging in order to trouble shoot though
+                        auditSession.log(EventTypes.VALIDATOR_VALIDATION_FAILED, EventStatus.FAILURE, ModuleTypes.VALIDATOR, ServiceTypes.CORE,
+                                authenticationToken.toString(), String.valueOf(cac.getCAId()), null, "XXXXX-ACME-User", additionalDetails);
+                        final int index = validator.getFailedAction();
+                        performValidationFailedActions(index, message, validatorType);
+                    } else {
+                        // Validation succeeded, this can be considered a security audit event because CAs may be asked to present this as evidence to an auditor.
+                        auditSession.log(EventTypes.VALIDATOR_VALIDATION_SUCCESS, EventStatus.SUCCESS, ModuleTypes.VALIDATOR, ServiceTypes.CORE,
+                                authenticationToken.toString(), String.valueOf(cac.getCAId()), null, "XXXXX-ACME-User", additionalDetails);
+                    }
+                }
+            }
+        } else {
+            if (log.isDebugEnabled()) {
+                log.debug("No validators configured for CA " + ca.getName() + " (ID=" + cac.getCAId() + ").");
+            }
+        }
+        return allResults;
+    }
+    
+    protected static List<String> findAllEmailDomainsInSubject(String subject) {
+		return Arrays.stream(subject.trim().split(","))
+				.map(s -> s.trim().split("="))
+				.filter(mapEntry -> DnComponents.RFC822NAME.equalsIgnoreCase(mapEntry[0]))
+				.map(mapEntry -> mapEntry[1].split("@"))
+				.map(emailParts -> emailParts[1])
+				.collect(Collectors.toList());
+	}
+
+    protected static List<String> findAllDNSInSubject(String subject) {
+		return Arrays.stream(subject.split(","))
+				.map(s -> s.trim().split("="))
+				.filter(mapEntry -> DnComponents.DNS.equalsIgnoreCase(mapEntry[0]))
+				.map(mapEntry -> mapEntry[1])
+				.collect(Collectors.toList());
+	}
 
     @Override
     public boolean validatePublicKey(final AuthenticationToken admin, final CA ca, EndEntityInformation endEntityInformation,
@@ -543,12 +649,13 @@ public class KeyValidatorSessionBean implements KeyValidatorSessionLocal, KeyVal
         }
         if (ca != null && !CollectionUtils.isEmpty(ca.getValidators())) {
             Validator baseValidator;
-            CertificateValidator validator;
+            CertificateValidatorBase validator;
             String name;
             for (final int id : ca.getValidators()) {
                 baseValidator = getValidatorInternal(id, true);
-                if (baseValidator != null && baseValidator.getValidatorSubType().equals(CertificateValidator.class)) {
-                    validator = (CertificateValidator) baseValidator;
+                if (baseValidator != null && (baseValidator.getValidatorSubType().equals(CertificateValidator.class)
+                        || baseValidator.getValidatorSubType().equals(ExternalScriptCertificateValidator.class))) {
+                    validator = (CertificateValidatorBase) baseValidator;
                     name = validator.getProfileName();
                     if (phase.getIndex() != validator.getPhase()) {
                         continue;
@@ -565,12 +672,25 @@ public class KeyValidatorSessionBean implements KeyValidatorSessionLocal, KeyVal
                         final String fingerprint = CertTools.createPublicKeyFingerprint(certificate.getPublicKey(), "SHA-256");
                         log.info(intres.getLocalizedMessage("validator.certificate.isbeingprocessed", name, phase, endEntityInformation.getUsername(),
                                 fingerprint));
-                        final ExternalScriptsConfiguration externalScriptsConfiguration = (ExternalScriptsConfiguration) globalConfigurationSession
-                                .getCachedConfiguration("0");
-                        final ExternalScriptsAllowlist externalScriptsWhitelist = ExternalScriptsAllowlist.fromText(
-                                externalScriptsConfiguration.getExternalScriptsWhitelist(),
-                                externalScriptsConfiguration.getIsExternalScriptsWhitelistEnabled());
-                        final List<String> messages = validator.validate(ca, certificate, externalScriptsWhitelist);
+                        
+                      
+                        final List<String> messages;
+                        
+                        if (baseValidator.getValidatorSubType().equals(ExternalScriptCertificateValidator.class)) {
+                            ExternalScriptCertificateValidator externalScriptCertificateValidator = (ExternalScriptCertificateValidator) baseValidator;
+                            final ExternalScriptsConfiguration externalScriptsConfiguration = (ExternalScriptsConfiguration) globalConfigurationSession
+                                    .getCachedConfiguration("0");
+                            final ExternalScriptsAllowlist externalScriptsWhitelist = ExternalScriptsAllowlist.fromText(
+                                    externalScriptsConfiguration.getExternalScriptsWhitelist(),
+                                    externalScriptsConfiguration.getIsExternalScriptsWhitelistEnabled());
+                            messages = externalScriptCertificateValidator.validate(certificate, externalScriptsWhitelist);
+                        } else if (baseValidator.getValidatorSubType().equals(CertificateValidator.class)) {
+                            CertificateValidator certificateValidator = (CertificateValidator) baseValidator;
+                            messages = certificateValidator.validate(certificate);
+                        } else {
+                            throw new IllegalStateException("Validator was of unknown subtype: " + baseValidator.getValidatorSubType());
+                        }
+ 
                         if (messages.size() > 0) { // Evaluation has failed.
                             final String message = intres.getLocalizedMessage("validator.certificate.validation_failed", name, messages);
                             final Map<String, Object> details = new LinkedHashMap<String, Object>();
@@ -671,6 +791,11 @@ public class KeyValidatorSessionBean implements KeyValidatorSessionLocal, KeyVal
             }
         }
         return result;
+    }
+
+    @Override
+    public long getNumberOfValidators() {
+        return profileSession.getNumberOfProfileByType(Validator.TYPE_NAME);
     }
 
     @Override
@@ -864,7 +989,7 @@ public class KeyValidatorSessionBean implements KeyValidatorSessionLocal, KeyVal
         } else if (KeyValidationFailedActions.LOG_ERROR.getIndex() == failedAction) {
             log.error(message);
         } else if (KeyValidationFailedActions.ABORT_CERTIFICATE_ISSUANCE.getIndex() == failedAction) {
-            if (validatorType.equals("CAA_VALIDATOR")) {
+            if ("CAA_VALIDATOR".equals(validatorType)) {
                 throw new ValidationException(ErrorCode.CAA_VALIDATION_FAILED, shortMessage);
             } else {
                 throw new ValidationException(ErrorCode.VALIDATION_FAILED, shortMessage);

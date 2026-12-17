@@ -15,7 +15,7 @@ package org.ejbca.ui.psm.jsf;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 
-import javax.faces.component.html.HtmlSelectManyListbox;
+import jakarta.faces.component.html.HtmlSelectManyListbox;
 
 import org.apache.log4j.Logger;
 import org.cesecore.util.ui.DynamicUiComponent;
@@ -26,6 +26,8 @@ import org.cesecore.util.ui.DynamicUiProperty;
  * to get noticed for dynamic UI property changes.
  */
 public class JsfDynamicUiHtmlSelectManyListbox extends HtmlSelectManyListbox implements DynamicUiComponent, PropertyChangeListener {
+
+    private static final long serialVersionUID = 1L;
 
     /** Class logger. */
     private static final Logger log = Logger.getLogger(JsfDynamicUiHtmlSelectManyListbox.class);

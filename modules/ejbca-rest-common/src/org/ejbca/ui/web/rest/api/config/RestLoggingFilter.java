@@ -16,23 +16,25 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Enumeration;
 
-import javax.servlet.Filter;
-import javax.servlet.FilterChain;
-import javax.servlet.FilterConfig;
-import javax.servlet.ReadListener;
-import javax.servlet.ServletException;
-import javax.servlet.ServletInputStream;
-import javax.servlet.ServletOutputStream;
-import javax.servlet.ServletRequest;
-import javax.servlet.ServletResponse;
-import javax.servlet.WriteListener;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletRequestWrapper;
-import javax.servlet.http.HttpServletResponse;
-import javax.servlet.http.HttpServletResponseWrapper;
+import jakarta.servlet.Filter;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.FilterConfig;
+import jakarta.servlet.ReadListener;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletInputStream;
+import jakarta.servlet.ServletOutputStream;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
+import jakarta.servlet.WriteListener;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpServletResponseWrapper;
 
 import org.apache.commons.io.output.ByteArrayOutputStream;
 import org.apache.log4j.Logger;
+import org.cesecore.util.LogRedactionUtils;
+import org.ejbca.config.AvailableProtocolsConfiguration.AvailableProtocols;
 
 /**
  * Servlet Filter for logging REST request and responses.
@@ -181,14 +183,30 @@ public class RestLoggingFilter implements Filter {
             
             filterChain.doFilter(httpServletRequestWrapper, httpServletResponseWrapper);
             
-            sb.append("Request data:\n");
-            final String requestData = new String(requestBaos.toByteArray(), StandardCharsets.UTF_8);
-            sb.append("  ").append(requestData).append("\n");
+            String url = httpServletRequest.getRequestURL().toString();
+            boolean logRequestAndResponseBody = true;
+            if(LogRedactionUtils.redactPii() && // RA
+                    (url.contains(AvailableProtocols.REST_APPROVAL_MANAGEMENT.getUrl()) ||
+                     url.contains(AvailableProtocols.REST_ENDENTITY_MANAGEMENT.getUrl()) ||
+                     url.contains(AvailableProtocols.REST_ENDENTITY_MANAGEMENT_V2.getUrl()) ||
+                     url.contains(AvailableProtocols.REST_CERTIFICATE_MANAGEMENT.getUrl()) ||
+                     url.contains(AvailableProtocols.REST_CERTIFICATE_MANAGEMENT_V2.getUrl()) ||
+                     url.contains(AvailableProtocols.REST_SSH_V1.getUrl()))) {
+                logRequestAndResponseBody = false;
+            }
             
-            
-            final String responseData = new String(responseBaos.toByteArray(), StandardCharsets.UTF_8);
-            sb.append("Response data:\n");
-            sb.append(responseData).append("\n");
+            if (logRequestAndResponseBody) {
+                sb.append("Request data:\n");
+                final String requestData = new String(requestBaos.toByteArray(), StandardCharsets.UTF_8);
+                sb.append("  ").append(requestData).append("\n");
+                
+                
+                final String responseData = new String(responseBaos.toByteArray(), StandardCharsets.UTF_8);
+                sb.append("Response data:\n");
+                sb.append(responseData).append("\n");
+            } else {
+                sb.append("Request and response data is redacted.\n");
+            }
             
             final long endTime = System.currentTimeMillis();
             sb.append("Time taken: ").append(endTime-startTime).append("ms").append("\n");;

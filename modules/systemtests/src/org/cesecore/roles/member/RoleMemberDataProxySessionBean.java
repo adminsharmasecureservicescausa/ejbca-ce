@@ -13,24 +13,21 @@
 package org.cesecore.roles.member;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 import org.cesecore.authentication.AuthenticationFailedException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.cache.AccessTreeUpdateSessionLocal;
-import org.cesecore.jndi.JndiConstants;
 
 /**
- * @version $Id$
  *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "RoleMemberDataProxySessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class RoleMemberDataProxySessionBean implements RoleMemberDataProxySessionRemote {
 
@@ -65,23 +62,10 @@ public class RoleMemberDataProxySessionBean implements RoleMemberDataProxySessio
     public List<RoleMember> findRoleMemberByRoleId(int roleId) {
         return roleMemberDataSession.findRoleMemberByRoleId(roleId);
     }
-
-    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
-    @Override
-    public boolean isNewAuthorizationPatternMarkerPresent() {
-        return accessTreeUpdateSession.isNewAuthorizationPatternMarkerPresent();
-    }
     
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public Set<Integer> getRoleIdsMatchingAuthenticationTokenOrFail(final AuthenticationToken authenticationToken) throws AuthenticationFailedException {
         return roleMemberDataSession.getRoleIdsMatchingAuthenticationTokenOrFail(authenticationToken);
-    }
-    
-    @SuppressWarnings("deprecation")
-    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
-    @Override
-    public Map<Integer,Integer> getRoleIdsAndTokenMatchKeysMatchingAuthenticationToken(final AuthenticationToken authenticationToken) throws AuthenticationFailedException {
-        return roleMemberDataSession.getRoleIdsAndTokenMatchKeysMatchingAuthenticationToken(authenticationToken);
     }
 }

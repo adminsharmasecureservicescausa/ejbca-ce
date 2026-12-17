@@ -14,17 +14,16 @@
 package org.ejbca.core.protocol.cmp;
 
 import java.security.cert.Certificate;
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.cmp.PKIBody;
 import org.bouncycastle.asn1.cmp.PKIHeader;
@@ -38,8 +37,8 @@ import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificate.request.FailInfo;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.keys.token.CryptoTokenSessionLocal;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.config.CmpConfiguration;
 import org.ejbca.core.ejb.EjbBridgeSessionLocal;
 import org.ejbca.core.ejb.ra.CertificateRequestSessionLocal;
@@ -66,11 +65,12 @@ import org.ejbca.core.protocol.NoSuchAliasException;
  * - 5.3.18 Certificate Confirmation - accept or reject by client - will return a PKI Confirmation Content (-> PKIConfirmContent)
  * - 5.3.3 Certificate Request / Response (-> CertRepMessage)
  * - 5.3.5 Key Update Request / Response (-> CertRepMessage)
+ * - 5.3.3 CertificationRequest (PKCS10)
  * 
  *  Responses of type 'CertRepMessage' may contain additional CA certificates in its 'caPubs' field 
  *  which can be configured in the CMP configuration ({@link CmpConfiguration#getResponseCaPubsCA(String)}.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CmpMessageDispatcherSessionRemote")
+@Stateless
 public class CmpMessageDispatcherSessionBean implements CmpMessageDispatcherSessionLocal, CmpMessageDispatcherSessionRemote {
 
     private static final Logger log = Logger.getLogger(CmpMessageDispatcherSessionBean.class);
@@ -92,7 +92,6 @@ public class CmpMessageDispatcherSessionBean implements CmpMessageDispatcherSess
     @TransactionAttribute(TransactionAttributeType.REQUIRED)
     public byte[] dispatchRequest(final AuthenticationToken authenticationToken, final byte[] pkiMessageBytes, final String cmpConfigurationAlias)
             throws NoSuchAliasException {
-
         final CmpConfiguration cmpConfiguration = (CmpConfiguration) this.globalConfigSession
                 .getCachedConfiguration(CmpConfiguration.CMP_CONFIGURATION_ID);
         if (!cmpConfiguration.aliasExists(cmpConfigurationAlias)) {
@@ -126,21 +125,23 @@ public class CmpMessageDispatcherSessionBean implements CmpMessageDispatcherSess
     private ResponseMessage dispatch(final AuthenticationToken authenticationToken, final PKIMessage pkiMessage, final PKIHeader pkiHeader,
             final CmpConfiguration cmpConfiguration, String cmpConfigurationAlias, final int levelOfNesting) {
         if (levelOfNesting > CmpMessageHelper.MAX_LEVEL_OF_NESTING) {
-            return CmpMessageHelper.createUnprotectedErrorMessage(pkiHeader, FailInfo.BAD_REQUEST, "Rejected request due to unreasonable level of nesting.");
+                return new BaseCmpMessageHandler(authenticationToken, cmpConfiguration, cmpConfigurationAlias, ejbBridgeSession).sendSignedErrorMessage(new GeneralCmpMessage(pkiMessage), FailInfo.BAD_REQUEST, "Rejected request due to unreasonable level of nesting.");
         }
         final boolean authenticated = levelOfNesting > 0;
         try {
             final PKIBody pkiBody = pkiMessage.getBody();
             final int tagno = pkiBody.getType();
             if (log.isDebugEnabled()) {
-                final String message = "Received CMP message with pvno=" + pkiHeader.getPvno() + ", sender=" + pkiHeader.getSender().toString() +
-                        ", recipient=" + pkiHeader.getRecipient().toString() + System.lineSeparator() +
+                final String message = "Received CMP message with pvno=" + pkiHeader.getPvno() + ", sender=" +
+                        LogRedactionUtils.getRedactedMessage(pkiHeader.getSender().toString()) +
+                        ", recipient=" + LogRedactionUtils.getRedactedMessage(pkiHeader.getRecipient().toString()) 
+                        + System.lineSeparator() +
                         "Cmp configuration alias: " + cmpConfigurationAlias + System.lineSeparator() +
                         "The CMP message is already authenticated: " + authenticated + System.lineSeparator() +
                         "Body is of type: " + tagno + System.lineSeparator() +
                         "Transaction ID: " + pkiHeader.getTransactionID();
                 log.debug(message);
-                if (log.isTraceEnabled()) {
+                if (log.isTraceEnabled() && !LogRedactionUtils.redactPii()) {
                     log.trace(ASN1Dump.dumpAsString(pkiMessage));
                 }
             }
@@ -157,6 +158,12 @@ public class CmpMessageDispatcherSessionBean implements CmpMessageDispatcherSess
                         certificateRequestSession);
                 cmpMessage = new CrmfRequestMessage(pkiMessage, cmpConfiguration.getCMPDefaultCA(cmpConfigurationAlias),
                         cmpConfiguration.getAllowRAVerifyPOPO(cmpConfigurationAlias),
+                        cmpConfiguration.getExtractUsernameComponent(cmpConfigurationAlias));
+                break;
+            case PKIBody.TYPE_P10_CERT_REQ:
+                handler = new P10CrMessageHandler(authenticationToken, cmpConfiguration, cmpConfigurationAlias, ejbBridgeSession,
+                        certificateRequestSession);
+                cmpMessage = new P10CrCertificationRequestMessage(pkiMessage, cmpConfiguration.getCMPDefaultCA(cmpConfigurationAlias),
                         cmpConfiguration.getExtractUsernameComponent(cmpConfigurationAlias));
                 break;
             case PKIBody.TYPE_KEY_UPDATE_REQ:                    
@@ -196,13 +203,13 @@ public class CmpMessageDispatcherSessionBean implements CmpMessageDispatcherSess
                         return dispatch(authenticationToken, nestedPkiMessage, pkiHeader, cmpConfiguration, cmpConfigurationAlias, levelOfNesting+1);
                     } catch (IllegalArgumentException e) {
                         final String errMsg = e.getMessage();
-                        log.info(errMsg, e);
-                        return CmpMessageHelper.createUnprotectedErrorMessage(pkiHeader, FailInfo.BAD_REQUEST, errMsg);
+                        log.info(LogRedactionUtils.getRedactedMessage(errMsg), LogRedactionUtils.getRedactedException(e));
+                        return new BaseCmpMessageHandler(authenticationToken, cmpConfiguration, cmpConfigurationAlias, ejbBridgeSession).sendSignedErrorMessage(new GeneralCmpMessage(pkiMessage), FailInfo.BAD_REQUEST, errMsg );
                     }
                 }
                 final String errMsg = "Could not verify the RA, signature verification on NestedMessageContent failed.";
                 log.info(errMsg);
-                return CmpMessageHelper.createUnprotectedErrorMessage(pkiHeader, FailInfo.BAD_REQUEST, errMsg);
+                    return new BaseCmpMessageHandler(authenticationToken, cmpConfiguration, cmpConfigurationAlias, ejbBridgeSession).sendSignedErrorMessage(new GeneralCmpMessage(pkiMessage), FailInfo.BAD_REQUEST, errMsg);
             default:
                 unknownMessageType = tagno;
                 log.info("Received an unknown message type, tagno=" + tagno);
@@ -220,7 +227,7 @@ public class CmpMessageDispatcherSessionBean implements CmpMessageDispatcherSess
                 if (unknownMessageType > -1) {
                     final String eMsg = intres.getLocalizedMessage("cmp.errortypenohandle", Integer.valueOf(unknownMessageType));
                     log.error(eMsg);
-                    return CmpMessageHelper.createUnprotectedErrorMessage(pkiHeader, FailInfo.BAD_REQUEST, eMsg);
+                        return new BaseCmpMessageHandler(authenticationToken, cmpConfiguration, cmpConfigurationAlias, ejbBridgeSession).sendSignedErrorMessage(new GeneralCmpMessage(pkiMessage), FailInfo.BAD_REQUEST, eMsg);
                 }
                 throw new IllegalStateException("Something is null! Handler=" + handler + ", cmpMessage=" + cmpMessage);
             }
@@ -287,7 +294,7 @@ public class CmpMessageDispatcherSessionBean implements CmpMessageDispatcherSess
      * @return the list of CA certificates in the order, the CA IDs were given.
      */
     private List<Certificate> getCaCertificates(final AuthenticationToken admin, final String caListString) {
-        final List<Certificate> result = new ArrayList<Certificate>();
+        final List<Certificate> result = new ArrayList<>();
         CAInfo cainfo = null;
         Certificate cacert;
         if (StringUtils.isNotBlank(caListString)) {
@@ -300,9 +307,9 @@ public class CmpMessageDispatcherSessionBean implements CmpMessageDispatcherSess
                 try {
                     cainfo = caSession.getCAInfo(admin, caId);
                     if (cainfo != null && CollectionUtils.isNotEmpty(cainfo.getCertificateChain())) {
-                        cacert = (X509Certificate) cainfo.getCertificateChain().get(0);
+                        cacert = cainfo.getCertificateChain().get(0);
                         if (!result.contains(cacert)) {
-                            result.add((X509Certificate) cacert);
+                            result.add(cacert);
                         }
                     } else { // Should never happen.
                         log.info("Cannot find CA: " + ca); 

@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
+import java.math.BigInteger;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.InvalidKeyException;
 import java.security.KeyPair;
@@ -39,17 +40,12 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.NoSuchElementException;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.CesecoreException;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.enums.EventTypes;
 import org.cesecore.audit.enums.ModuleTypes;
@@ -65,8 +61,10 @@ import org.cesecore.certificates.ca.CertificateGenerationParams;
 import org.cesecore.certificates.ca.InvalidAlgorithmException;
 import org.cesecore.certificates.ca.X509CAInfo;
 import org.cesecore.certificates.certificate.CertificateConstants;
+import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.CertificateCreateSessionLocal;
 import org.cesecore.certificates.certificate.CertificateData;
+import org.cesecore.certificates.certificate.CertificateDataSessionLocal;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
 import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
@@ -80,26 +78,35 @@ import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.pinning.CertificatePin;
 import org.cesecore.certificates.pinning.TrustEntry;
 import org.cesecore.certificates.pinning.TrustedChain;
-import org.cesecore.certificates.util.AlgorithmTools;
 import org.cesecore.config.AvailableExtendedKeyUsagesConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.internal.InternalResources;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.keybind.impl.OcspKeyBinding;
-import org.cesecore.keys.token.CryptoToken;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.KeyPairInfo;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.ui.DynamicUiProperty;
+
+import com.keyfactor.CesecoreException;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import com.keyfactor.util.keys.token.KeyGenParams;
+import com.keyfactor.util.keys.token.KeyGenParams.KeyGenParamsBuilder;
+import com.keyfactor.util.keys.token.KeyGenParams.KeyPairTemplate;
+
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 /**
  * Generic Management implementation for InternalKeyBindings.
- * 
- * @version $Id$
+ *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "InternalKeyBindingMgmtSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmtSessionLocal, InternalKeyBindingMgmtSessionRemote {
 
@@ -114,6 +121,8 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
     private CryptoTokenManagementSessionLocal cryptoTokenManagementSession;
     @EJB
     private CaSessionLocal caSession;
+    @EJB
+    private CertificateDataSessionLocal certificateDataSession;
     @EJB
     private CertificateStoreSessionLocal certificateStoreSession;
     @EJB
@@ -292,8 +301,8 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
             // Ok.. so it's not in the cache.. look for it the hard way..
             for (final Integer currentId : internalKeyBindingDataSession.getIds(null)) {
                 // Don't lookup CryptoTokens we already have in the id to name cache
-                if (!cachedNameToIdMap.values().contains(currentId)) {
-                    final InternalKeyBinding current = internalKeyBindingDataSession.getInternalKeyBinding(currentId.intValue());
+                if (!cachedNameToIdMap.containsValue(currentId)) {
+                    final InternalKeyBinding current = internalKeyBindingDataSession.getInternalKeyBinding(currentId);
                     final String currentName = current == null ? null : current.getName();
                     if (internalKeyBindingName.equals(currentName)) {
                         internalKeyBindingId = currentId;
@@ -308,7 +317,7 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
     @Override
     public List<TrustEntry> getTrustEntries(InternalKeyBinding internalKeyBinding) {
         final List<InternalKeyBindingTrustEntry> trustedReferences = internalKeyBinding.getTrustedCertificateReferences();
-        
+
         List<TrustEntry> trustedEntries = new ArrayList<>();
         if (trustedReferences.size() == 0) {
             // If no trusted certificates are referenced, trust ANY certificates issued by ANY CA known to this EJBCA instance.
@@ -324,6 +333,7 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
                     if (!x509CertificateChain.isEmpty()) {
                         trustedEntries.add(new TrustedChain(x509CertificateChain));
                     }
+                    addOlderActiveCAsWithSameSubjectDN(trustedEntries, caInfo, certificateChain, null);
                 }
             }
             if(log.isDebugEnabled()) {
@@ -333,12 +343,14 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
             for (final InternalKeyBindingTrustEntry trustedReference : trustedReferences) {
                 final CAInfo caInfo = caSession.getCAInfoInternal(trustedReference.getCaId());
                 if (trustedReference.fetchCertificateSerialNumber() == null) {
-                    // If no cert serialnumber is specified, then we trust all certificates issued by this CA. We add the entire 
+                    // If no cert serialnumber is specified, then we trust all certificates issued by this CA. We add the entire
                     // CA certificate chain to be used for issuer verification
                     final List<Certificate> certificateChain = caInfo.getCertificateChain();
                     final List<X509Certificate> x509CertificateChain = new ArrayList<>(
                             Arrays.asList(certificateChain.toArray(new X509Certificate[certificateChain.size()])));
                     trustedEntries.add(new TrustedChain(x509CertificateChain));
+                    // check for existing active certificates with same DN, but not in chain (certificate renewed with same SubjectDn)
+                    addOlderActiveCAsWithSameSubjectDN(trustedEntries, caInfo, certificateChain, null);
                 } else {
                     // If a cert serialnumber is specified, then we trust only the certificate with the serial number specified
                     // in the trustedReference
@@ -346,19 +358,38 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
                     final List<X509Certificate> x509CertificateChain = new ArrayList<>(
                             Arrays.asList(certificateChain.toArray(new X509Certificate[certificateChain.size()])));
                     trustedEntries.add(new CertificatePin(x509CertificateChain, trustedReference.fetchCertificateSerialNumber()));
+                    // check for existing active certificates with same DN, but not in chain (certificate renewed with same SubjectDn)
+                    addOlderActiveCAsWithSameSubjectDN(trustedEntries, caInfo, certificateChain, trustedReference.fetchCertificateSerialNumber());
                 }
             }
         }
-        
-        if(trustedEntries.size() == 0) {
-            // If the trusted certificates list is empty it mean that the only trusted reference was to a non-existing specific certificate. 
+
+        if (trustedEntries.size() == 0) {
+            // If the trusted certificates list is empty it mean that the only trusted reference was to a non-existing specific certificate.
             // In this case, EJBCA should not trust anything
             return null;
         }
         return trustedEntries;
     }
 
-    
+    private void addOlderActiveCAsWithSameSubjectDN(List<TrustEntry> trustedEntries, final CAInfo caInfo, final List<Certificate> certificateChain, BigInteger serialNumber) {
+        // check for existing active certificates with same DN, but not in chain (certificate renewed with same SubjectDn)
+        List<Certificate> activeCaCertsBySubjectDn = certificateDataSession.findActiveBySubjectDnAndType(caInfo.getSubjectDN(),
+                Arrays.asList(CertificateConstants.CERTTYPE_SUBCA, CertificateConstants.CERTTYPE_ROOTCA));
+        for (Certificate caCertificate : activeCaCertsBySubjectDn) {
+            if (!certificateChain.contains(caCertificate)) {
+                final List<X509Certificate> renewedCertificateChain = new ArrayList<>();
+                renewedCertificateChain.add((X509Certificate) caCertificate);
+                if (serialNumber == null) {
+                    trustedEntries.add(new TrustedChain(renewedCertificateChain));
+                } else {
+                    trustedEntries.add(new CertificatePin((renewedCertificateChain), serialNumber));
+                }
+            }
+        }
+    }
+
+
     @Override
     public int createInternalKeyBinding(AuthenticationToken authenticationToken, String type, int id, String name, InternalKeyBindingStatus status,
             String certificateId, int cryptoTokenId, String keyPairAlias, String signatureAlgorithm, Map<String, Serializable> dataMap,
@@ -369,11 +400,23 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
             certificateId, cryptoTokenId, keyPairAlias, false, signatureAlgorithm, dataMap,
             trustedCertificateReferences);
     }
-
+    
     @Override
     public int createInternalKeyBinding(AuthenticationToken authenticationToken, String type, int id, String name, InternalKeyBindingStatus status,
             String certificateId, int cryptoTokenId, String keyPairAlias, boolean allowMissingKeyPair, String signatureAlgorithm, Map<String, Serializable> dataMap,
             List<InternalKeyBindingTrustEntry> trustedCertificateReferences)
+            throws AuthorizationDeniedException, CryptoTokenOfflineException, InternalKeyBindingNameInUseException, InvalidAlgorithmException, 
+                InternalKeyBindingNonceConflictException {
+        return createInternalKeyBindingWithOptionalEnrollmentInfo(authenticationToken, type, id, name, status, certificateId, cryptoTokenId, keyPairAlias, 
+                allowMissingKeyPair, signatureAlgorithm, dataMap, trustedCertificateReferences, 
+                null, null, null, null, null);
+    }
+
+    @Override
+    public int createInternalKeyBindingWithOptionalEnrollmentInfo(AuthenticationToken authenticationToken, String type, int id, String name, InternalKeyBindingStatus status,
+            String certificateId, int cryptoTokenId, String keyPairAlias, boolean allowMissingKeyPair, String signatureAlgorithm, Map<String, Serializable> dataMap,
+            List<InternalKeyBindingTrustEntry> trustedCertificateReferences, String subjectDn, String issuerDn, 
+            String certificateProfileName, String endEntityProfileName, String keySpec)
             throws AuthorizationDeniedException, CryptoTokenOfflineException, InternalKeyBindingNameInUseException, InvalidAlgorithmException, 
                 InternalKeyBindingNonceConflictException {
         if (!authorizationSession.isAuthorized(authenticationToken, InternalKeyBindingRules.MODIFY.resource(), CryptoTokenRules.USE.resource()
@@ -381,9 +424,6 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
             final String msg = intres.getLocalizedMessage("authorization.notauthorizedtoresource", InternalKeyBindingRules.MODIFY.resource(),
                     authenticationToken.toString());
             throw new AuthorizationDeniedException(msg);
-        }
-        if (!AlgorithmTools.isSigAlgEnabled(signatureAlgorithm)) {
-            throw new InvalidAlgorithmException("Signature algorithm " + signatureAlgorithm + " is not available.");
         }
         // Convert supplied properties using a prefix to ensure that the caller can't mess with internal ones
         final LinkedHashMap<Object, Object> initDataMap = new LinkedHashMap<>();
@@ -445,6 +485,13 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
         if (trustedCertificateReferences!=null) {
             internalKeyBinding.setTrustedCertificateReferences(trustedCertificateReferences);
         }
+        if (StringUtils.isNotEmpty(issuerDn)) {
+            internalKeyBinding.setSubjectDn(subjectDn);
+            internalKeyBinding.setIssuerDn(issuerDn);
+            internalKeyBinding.setCertificateProfileName(certificateProfileName);
+            internalKeyBinding.setEndEntityProfileName(endEntityProfileName);
+            internalKeyBinding.setKeySpec(keySpec);
+        }
         final int allocatedId = internalKeyBindingDataSession.mergeInternalKeyBinding(internalKeyBinding);
         // Audit log the result after persistence (since the id generated during)
         final Map<String, Object> details = new LinkedHashMap<>();
@@ -493,30 +540,32 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
             internalKeyBinding.setStatus(InternalKeyBindingStatus.DISABLED);
             log.info("Preventing activation of Internal Key Binding " + internalKeyBinding.getId() + " since there is no certificate referenced.");
         }
-        // Audit log the result before persistence
-        final InternalKeyBinding originalInternalKeyBinding = internalKeyBindingDataSession.getInternalKeyBinding(internalKeyBinding.getId());
-        final Map<String, Object> details = new LinkedHashMap<>();
-        details.put("msg", "Edited InternalKeyBinding with id " + internalKeyBinding.getId());
-        if (originalInternalKeyBinding.getName().equals(internalKeyBinding.getName())) {
-            details.put("name", internalKeyBinding.getName());
-        } else {
-            putDelta("name", originalInternalKeyBinding.getName(), internalKeyBinding.getName(), details);
+        //Only log delta if keybinding already exists, i.e. id != 0
+        if (internalKeyBinding.getId() != 0) {
+            // Audit log the result before persistence
+            final InternalKeyBinding originalInternalKeyBinding = internalKeyBindingDataSession.getInternalKeyBinding(internalKeyBinding.getId());
+            final Map<String, Object> details = new LinkedHashMap<>();
+            details.put("msg", "Edited InternalKeyBinding with id " + internalKeyBinding.getId());
+            if (originalInternalKeyBinding.getName().equals(internalKeyBinding.getName())) {
+                details.put("name", internalKeyBinding.getName());
+            } else {
+                putDelta("name", originalInternalKeyBinding.getName(), internalKeyBinding.getName(), details);
+            }
+            putDelta("certificateId", originalInternalKeyBinding.getCertificateId(), internalKeyBinding.getCertificateId(), details);
+            putDelta("keyPairAlias", originalInternalKeyBinding.getKeyPairAlias(), internalKeyBinding.getKeyPairAlias(), details);
+            putDelta("nextKeyPairAlias", originalInternalKeyBinding.getNextKeyPairAlias(), internalKeyBinding.getNextKeyPairAlias(), details);
+            putDelta("signatureAlgorithm", originalInternalKeyBinding.getSignatureAlgorithm(), internalKeyBinding.getSignatureAlgorithm(), details);
+            putDelta("cryptoTokenId", String.valueOf(originalInternalKeyBinding.getCryptoTokenId()),
+                    String.valueOf(internalKeyBinding.getCryptoTokenId()), details);
+            putDelta("status", originalInternalKeyBinding.getStatus().name(), internalKeyBinding.getStatus().name(), details);
+            putDelta("trustedCertificateReferences", Arrays.toString(originalInternalKeyBinding.getTrustedCertificateReferences().toArray()),
+                    Arrays.toString(internalKeyBinding.getTrustedCertificateReferences().toArray()), details);
+            putDelta("signOcspResponseOnBehalf", Arrays.toString(originalInternalKeyBinding.getSignOcspResponseOnBehalf().toArray()),
+                    Arrays.toString(internalKeyBinding.getSignOcspResponseOnBehalf().toArray()), details);
+            putDelta(originalInternalKeyBinding.getCopyOfProperties(), internalKeyBinding.getCopyOfProperties(), details);
+            securityEventsLoggerSession.log(EventTypes.INTERNALKEYBINDING_EDIT, EventStatus.SUCCESS, ModuleTypes.INTERNALKEYBINDING,
+                    ServiceTypes.CORE, authenticationToken.toString(), String.valueOf(internalKeyBinding.getId()), null, null, details);
         }
-        putDelta("certificateId", originalInternalKeyBinding.getCertificateId(), internalKeyBinding.getCertificateId(), details);
-        putDelta("keyPairAlias", originalInternalKeyBinding.getKeyPairAlias(), internalKeyBinding.getKeyPairAlias(), details);
-        putDelta("nextKeyPairAlias", originalInternalKeyBinding.getNextKeyPairAlias(), internalKeyBinding.getNextKeyPairAlias(), details);
-        putDelta("signatureAlgorithm", originalInternalKeyBinding.getSignatureAlgorithm(), internalKeyBinding.getSignatureAlgorithm(), details);
-        putDelta("cryptoTokenId", String.valueOf(originalInternalKeyBinding.getCryptoTokenId()), String.valueOf(internalKeyBinding.getCryptoTokenId()), details);
-        putDelta("status", originalInternalKeyBinding.getStatus().name(), internalKeyBinding.getStatus().name(), details);
-        putDelta("trustedCertificateReferences", 
-                Arrays.toString(originalInternalKeyBinding.getTrustedCertificateReferences().toArray()), 
-                Arrays.toString(internalKeyBinding.getTrustedCertificateReferences().toArray()), details);
-        putDelta("signOcspResponseOnBehalf", 
-                Arrays.toString(originalInternalKeyBinding.getSignOcspResponseOnBehalf().toArray()), 
-                Arrays.toString(internalKeyBinding.getSignOcspResponseOnBehalf().toArray()), details);
-        putDelta(originalInternalKeyBinding.getCopyOfProperties(), internalKeyBinding.getCopyOfProperties(), details);
-        securityEventsLoggerSession.log(EventTypes.INTERNALKEYBINDING_EDIT, EventStatus.SUCCESS, ModuleTypes.INTERNALKEYBINDING, ServiceTypes.CORE,
-                authenticationToken.toString(), String.valueOf(internalKeyBinding.getId()), null, null, details);
         return internalKeyBindingDataSession.mergeInternalKeyBinding(internalKeyBinding);
     }
 
@@ -638,18 +687,18 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
                         	log.debug("Using subject DN from active X.509 certificate '" + x500Name.toString() + "'");
                         }
                     } else {
-                        x500Name = CertTools.stringToBcX500Name(CertTools.getSubjectDN(certificate));
+                        x500Name = DnComponents.stringToBcX500Name(CertTools.getSubjectDN(certificate));
                         if (log.isDebugEnabled()) {
                             log.debug("Using subject DN from active " + certificate.getType() +" certificate '" + x500Name.toString() + "'");
                         }
                     }
                 } else {
                 	// No mapped certificate exists, and no parameter, use default value
-                    x500Name = CertTools.stringToBcX500Name("CN="+internalKeyBinding.getName());                
+                    x500Name = DnComponents.stringToBcX500Name("CN="+internalKeyBinding.getName());                
                 }
             } else {
                 // No mapped certificate exists, and no parameter, use default value
-                x500Name = CertTools.stringToBcX500Name("CN="+internalKeyBinding.getName());                
+                x500Name = DnComponents.stringToBcX500Name("CN="+internalKeyBinding.getName());                
             }
         }
         try {
@@ -937,6 +986,64 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
         }
     }
 
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    @Override
+    public void issueCertificateForInternalKeyBinding(AuthenticationToken authenticationToken, int internalKeyBindingId,
+            EndEntityInformation endEntityInformation, String keySpec) 
+                    throws AuthorizationDeniedException, CryptoTokenOfflineException, 
+                            CertificateCreateException, CertificateImportException {
+        // also generate the key if not present
+        final InternalKeyBinding internalKeyBinding = internalKeyBindingDataSession.getInternalKeyBinding(internalKeyBindingId);
+        
+        final int cryptoTokenId = internalKeyBinding.getCryptoTokenId();
+        final String keyPairAlias= internalKeyBinding.getKeyPairAlias();
+        List<String> existingKeyPairs = cryptoTokenManagementSession.getKeyPairAliases(authenticationToken, cryptoTokenId);
+        if(!existingKeyPairs.contains(keyPairAlias)) {
+            try {
+                // same publicKey spec as CA - inline with OCSP RFCs
+                if (keySpec == null) {
+                    if (StringUtils.isNotEmpty(internalKeyBinding.getKeySpec())) {
+                        keySpec = internalKeyBinding.getKeySpec();
+                    } else {
+                        final PublicKey caPublicKey = caSession.findById(
+                                endEntityInformation.getCAId()).getCA().getCACertificate().getPublicKey();
+                        keySpec = AlgorithmTools.getKeySpecification(caPublicKey);
+                    }
+                }
+                final KeyPairTemplate keyUsage = KeyPairTemplate.valueOf(KeyPairTemplate.SIGN.toString());
+                final KeyGenParamsBuilder paramBuilder = KeyGenParams.builder(keySpec).withKeyPairTemplate(keyUsage);
+                cryptoTokenManagementSession.createKeyPair(authenticationToken, cryptoTokenId, keyPairAlias, paramBuilder.build());
+            } catch (InvalidKeyException | CryptoTokenOfflineException | 
+                            InvalidAlgorithmParameterException | AuthorizationDeniedException e) {
+                log.error("Failed to create keypair fo key binding", e);
+                throw new CertificateCreateException("Failed to create keypair fo key binding");
+            }
+        }
+        
+        final PublicKey publicKey = cryptoTokenManagementSession.getPublicKey(authenticationToken, cryptoTokenId, keyPairAlias).getPublicKey();
+        final RequestMessage req = new SimpleRequestMessage(publicKey, endEntityInformation.getUsername(), endEntityInformation.getPassword());
+        final CertificateResponseMessage response;
+        final long updateTime = System.currentTimeMillis();
+        try {
+            response = certificateCreateSession.createCertificate(authenticationToken, endEntityInformation, req, X509ResponseMessage.class, new CertificateGenerationParams(), updateTime);
+        } catch (CesecoreException | CertificateExtensionException e) {
+            throw new CertificateCreateException(e);
+        }
+        final String newCertificateId = updateCertificateForInternalKeyBinding(authenticationToken, internalKeyBindingId);
+        if (newCertificateId == null) {
+            throw new CertificateCreateException("New certificate was never issued.");
+        }
+        setStatus(authenticationToken, internalKeyBindingId, InternalKeyBindingStatus.ACTIVE);
+        // Sanity check that the certificate we issued is the one that is in use
+        final X509Certificate keyBindingCertificate = (X509Certificate) response.getCertificate();
+        if (!newCertificateId.equals(CertTools.getFingerprintAsString(keyBindingCertificate))) {
+            throw new CertificateCreateException(
+                    "Issued certificate was not found in database. "
+                    + "Throw-away setting for issuing CA is not allowed for InternalKeyBindings.");
+        }
+
+    }
+    
     @TransactionAttribute(TransactionAttributeType.REQUIRES_NEW)
     @Override
     public String renewInternallyIssuedCertificate(AuthenticationToken authenticationToken, int internalKeyBindingId,
@@ -1008,7 +1115,12 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
             throws AuthorizationDeniedException, CertificateImportException {
         // First check if the certificate row has been published without the actual certificate
         // if so, we only need to import the actual certificate
-        if (certificateStoreSession.updateCertificateOnly(authenticationToken, certificate)) {
+        try {
+            if (certificateStoreSession.updateCertificateOnlyNewTransaction(authenticationToken, certificate)) {
+                return;
+            }
+        } catch (jakarta.ejb.EJBTransactionRolledbackException e) {
+            log.info("Certificate was already stored in database. We only need to update the Key Binding.");
             return;
         }
         // Set some values for things we cannot know
@@ -1074,9 +1186,13 @@ public class InternalKeyBindingMgmtSessionBean implements InternalKeyBindingMgmt
             throw new CertificateImportException("No CA certificate for " + issuerDn
                     + " was found on the system. You must import the CA as an external CA before activating the internal key binding.");
         }
-        certificateStoreSession.storeCertificate(authenticationToken, certificate, username, caFingerprint, CertificateConstants.CERT_ACTIVE,
+        try {
+            certificateStoreSession.storeCertificateNewTransaction(authenticationToken, certificate, username, caFingerprint, CertificateConstants.CERT_ACTIVE,
                 CertificateConstants.CERTTYPE_ENDENTITY, CertificateProfileConstants.NO_CERTIFICATE_PROFILE, EndEntityConstants.NO_END_ENTITY_PROFILE,
                 CertificateConstants.NO_CRL_PARTITION, null, System.currentTimeMillis(), null);
+        } catch (jakarta.ejb.EJBTransactionRolledbackException e) {
+            log.info("Certificate was already stored in database. We only need to update the Key Binding.");
+        } 
     }
 
     /** Helper method for audit logging changes */

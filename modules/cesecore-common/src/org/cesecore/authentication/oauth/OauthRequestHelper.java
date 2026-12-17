@@ -13,19 +13,17 @@
 package org.cesecore.authentication.oauth;
 
 import java.io.IOException;
-import java.security.PrivateKey;
-import java.security.cert.X509Certificate;
 
-import com.google.common.base.Preconditions;
-
-import org.apache.commons.lang3.tuple.Pair;
 import org.cesecore.authentication.oauth.OAuthKeyInfo.OAuthProviderType;
 import org.cesecore.keybind.KeyBindingNotFoundException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.KeyAndCertFinder;
+import org.cesecore.keys.token.KeyAndCertificateInfo;
+
+import com.google.common.base.Preconditions;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
- * Helper, sends requests to oauth token providers to exchange code to token or to refresh token
+ * Helper, sends requests to oauth providers to exchange code to token, to refresh token or to fetch userinfo
  */
 public class OauthRequestHelper {
     
@@ -62,6 +60,19 @@ public class OauthRequestHelper {
     public OAuthGrantResponseInfo sendRefreshTokenRequest(String refreshToken, OAuthKeyInfo oAuthKeyInfo, String redirectUri) throws IOException, CryptoTokenOfflineException, KeyBindingNotFoundException {
         return sendRequest(refreshToken, true, oAuthKeyInfo, redirectUri);
     }
+    
+    /**
+     * Requests userinfo from userinfo endpoint
+     * @param oAuthKeyInfo provider configurations
+     * @param bearerToken bearer token received from oauth provider
+     * @return OAuthUserInfoResponse userinfo response
+     * @throws IOException
+     */    
+    public OAuthUserInfoResponse sendUserInfoRequest(OAuthKeyInfo oAuthKeyInfo, final String bearerToken) throws IOException {
+        final OAuthUserInfoRequest request = new OAuthUserInfoRequest();
+        request.setUri(oAuthKeyInfo.getUserInfoUrl());
+        return request.execute(bearerToken);
+    }
 
     private OAuthGrantResponseInfo sendRequest(String codeOrToken, boolean isRefresh, OAuthKeyInfo oAuthKeyInfo, String redirectUri) throws IOException, CryptoTokenOfflineException, KeyBindingNotFoundException {
         final OAuthTokenRequest request = new OAuthTokenRequest();
@@ -69,11 +80,11 @@ public class OauthRequestHelper {
         request.setClientId(oAuthKeyInfo.getClient());
         if (oAuthKeyInfo.getKeyBinding() != null) {
             Preconditions.checkState(oAuthKeyInfo.getType() == OAuthProviderType.TYPE_AZURE, "OAuth cert authentication only supported for Azure");
-            Pair<X509Certificate, PrivateKey> certificateAndKey = keyBindingFinder.find(oAuthKeyInfo.getKeyBinding())
+            KeyAndCertificateInfo certificateAndKey = keyBindingFinder.find(oAuthKeyInfo.getKeyBinding())
                     .orElseThrow(() -> new KeyBindingNotFoundException(oAuthKeyInfo.getKeyBinding().toString()));
             request.setClientAssertionAudience(oAuthKeyInfo.getLoginServerUrl());
-            request.setKey(certificateAndKey.getRight());
-            request.setCertificate(certificateAndKey.getLeft());
+            request.setKey(certificateAndKey.getPrivateKey());
+            request.setCertificate(certificateAndKey.getX509Certificate());
         } else {
             request.setClientSecret(oAuthKeyInfo.getClientSecretAndDecrypt());
         }

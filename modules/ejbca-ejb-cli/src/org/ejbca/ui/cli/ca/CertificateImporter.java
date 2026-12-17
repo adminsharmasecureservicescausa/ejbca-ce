@@ -22,7 +22,7 @@ import java.security.cert.X509Certificate;
 import java.util.Date;
 import java.util.concurrent.Callable;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.certificates.ca.CAInfo;
@@ -33,17 +33,18 @@ import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.EJBTools;
 import org.cesecore.util.EjbRemoteHelper;
-import org.cesecore.util.FileTools;
-import org.cesecore.util.StringTools;
 import org.ejbca.core.ejb.ra.EndEntityAccessSessionRemote;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionRemote;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
 import org.ejbca.util.passgen.IPasswordGenerator;
 import org.ejbca.util.passgen.PasswordGeneratorFactory;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.FileTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Class implementing logic for importing a certificate from file.
@@ -146,7 +147,7 @@ class CertificateImporter implements Callable<CertificateImporter.Result> {
     }
 
     private String getEndEntityUsername(final String filename, final Certificate certificate, final String usernameFilter) {
-        if (StringUtils.equalsIgnoreCase(usernameFilter, "DN")) {
+        if (Strings.CI.equals(usernameFilter, "DN")) {
             // Use the DN if requested, but fall-back to filename if DN is empty.
             final String dn = CertTools.getSubjectDN(certificate);
             if (dn == null || dn.length() == 0) {
@@ -156,10 +157,10 @@ class CertificateImporter implements Callable<CertificateImporter.Result> {
             } else {
                 return dn;
             }
-        } else if (StringUtils.equalsIgnoreCase(usernameFilter, "CN")) {
+        } else if (Strings.CI.equals(usernameFilter, "CN")) {
             // Use CN if requested, but fallback to DN if it's empty, or if DN is empty as well, fall back to filename.
             final String dn = CertTools.getSubjectDN(certificate);
-            final String cn = CertTools.getPartFromDN(dn, "CN");
+            final String cn = DnComponents.getPartFromDN(dn, "CN");
             if (cn == null || cn.length() == 0) {
                 if (dn == null || dn.length() == 0) {
                     log.warn("WARN: Certificate with serial '" + CertTools.getSerialNumberAsString(certificate)
@@ -202,11 +203,11 @@ class CertificateImporter implements Callable<CertificateImporter.Result> {
             return userdata;
         } else {
             // Add a "user" to map this certificate to
-            final String subjectAltName = CertTools.getSubjectAlternativeName(certificate);
-            final String email = CertTools.getEMailAddress(certificate);
+            final String subjectAltName = DnComponents.getSubjectAlternativeName(certificate);
+            final String email = DnComponents.getEMailAddress(certificate);
             userdata = new EndEntityInformation(username, CertTools.getSubjectDN(certificate), caInfo.getCAId(), subjectAltName, email,
                     EndEntityConstants.STATUS_GENERATED, new EndEntityType(EndEntityTypes.ENDUSER), endEntityProfileId, certificateProfileId, null,
-                    null, SecConst.TOKEN_SOFT_BROWSERGEN, null);
+                    null, EndEntityConstants.TOKEN_USERGEN, null);
             final IPasswordGenerator pwdgen = PasswordGeneratorFactory.getInstance(PasswordGeneratorFactory.PASSWORDTYPE_ALLPRINTABLE);
             userdata.setPassword(pwdgen.getNewPassword(14, 16));
             endEntityManagementSession.addUser(authenticationToken, userdata, false);
@@ -267,7 +268,7 @@ class CertificateImporter implements Callable<CertificateImporter.Result> {
                     certificateProfileId, endEntityProfileId, crlPartitionIndex, null, now.getTime(), null);
 
             if (status == CertificateConstants.CERT_REVOKED) {
-                endEntityManagementSession.revokeCert(authenticationToken, certificate.getSerialNumber(), revocationTime, issuer,
+                endEntityManagementSession.revokeCert(authenticationToken, certificate.getSerialNumber(), revocationTime, /*invalidityDate*/null, issuer,
                         revocationReason.getDatabaseValue(), false);
                 log.info("Certificate with serial '" + CertTools.getSerialNumberAsString(certificate) + "' has been revoked.");
             }

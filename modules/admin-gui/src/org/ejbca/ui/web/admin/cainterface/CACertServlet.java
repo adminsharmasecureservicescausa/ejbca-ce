@@ -10,30 +10,39 @@
  *  See terms of license at gnu.org.                                     *
  *                                                                       *
  *************************************************************************/
- 
+
 package org.ejbca.ui.web.admin.cainterface;
 
 import java.io.IOException;
 import java.io.PrintStream;
 import java.security.KeyStore;
 import java.security.cert.Certificate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-import javax.ejb.EJB;
-import javax.servlet.ServletConfig;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.KeyStoreTools;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.certificates.ca.CAInfo;
+import org.cesecore.certificates.ca.CaSessionLocal;
+import org.cesecore.certificates.ca.X509CAInfo;
+import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
 import org.ejbca.core.ejb.ca.sign.SignSessionLocal;
 import org.ejbca.cvc.CardVerifiableCertificate;
 import org.ejbca.ui.web.RequestHelper;
 import org.ejbca.ui.web.pub.ServletUtils;
+
+import jakarta.ejb.EJB;
+import jakarta.servlet.ServletConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * Servlet used to distribute CA certificates <br>
@@ -57,22 +66,29 @@ public class CACertServlet extends BaseAdminServlet {
     private static final String COMMAND_IECACERT = "iecacert";
     private static final String COMMAND_CACERT = "cacert";
     private static final String COMMAND_JKSTRUSTSTORE = "jkscert";
+    private static final String COMMAND_CA_ALT_CHAIN = "cacertaltchain";
 
     private static final String LEVEL_PROPERTY = "level";
     private static final String ISSUER_PROPERTY = "issuer";
     private static final String JKSPASSWORD_PROPERTY = "password";
 
+    private static final String CROSS_CHAIN_ROOT_PROPERTY = "root";
+
     @EJB
     private SignSessionLocal signSession;
+    @EJB
+    private CaSessionLocal caSessionBean;
+    @EJB
+    private CertificateStoreSessionLocal certStoreSessionBean;
 
     @Override
     public void init(ServletConfig config) throws ServletException {
         super.init(config);
-    	if (signSession==null) {
+    	if (signSession==null || caSessionBean==null) {
     		log.error("Local EJB injection failed.");
     	}
     }
-    
+
     @Override
     public void doPost(HttpServletRequest req, HttpServletResponse res) throws IOException, ServletException {
         log.trace(">doPost()");
@@ -87,20 +103,20 @@ public class CACertServlet extends BaseAdminServlet {
 
         // HttpServetRequets.getParameter URLDecodes the value for you
         // No need to do it manually, that will cause problems with + characters
-        final String issuerDn = CertTools.stringToBCDNString(req.getParameter(ISSUER_PROPERTY));
+        final String issuerDn = DnComponents.stringToBCDNString(req.getParameter(ISSUER_PROPERTY));
 
         // Keep this for logging.
         log.debug("Got request from " + req.getRemoteAddr());
         final String command = req.getParameter(COMMAND_PROPERTY_NAME);
         final String lev = req.getParameter(LEVEL_PROPERTY);
-        final List<String> validCommands = Arrays.asList(COMMAND_NSCACERT, COMMAND_IECACERT, COMMAND_JKSTRUSTSTORE, COMMAND_CACERT);
+        final List<String> validCommands = Arrays.asList(COMMAND_NSCACERT, COMMAND_IECACERT, COMMAND_JKSTRUSTSTORE, COMMAND_CACERT, COMMAND_CA_ALT_CHAIN);
         if (StringUtils.isNotBlank(issuerDn) && StringUtils.isNumeric(lev)
                 && validCommands.stream().anyMatch(validCommand -> validCommand.equalsIgnoreCase(command))) {
             final int level = Integer.parseInt(lev);
             // Root CA is level 0, next below root level 1 etc etc
             try {
-                Certificate[] chain = signSession.getCertificateChain(issuerDn.hashCode()).toArray(new Certificate[0]);
-                                                            
+                Certificate[] chain = caSessionBean.getCertificateChain(issuerDn.hashCode()).toArray(new Certificate[0]);
+
                 // chain.length-1 is last cert in chain (root CA)
                 if ( (chain.length-1-level) < 0 ) {
                     PrintStream ps = new PrintStream(res.getOutputStream());
@@ -111,7 +127,7 @@ public class CACertServlet extends BaseAdminServlet {
                 Certificate cacert = chain[level];
                 byte[] enccert = cacert.getEncoded();
                 // Try to name the file as the CAs CN, if that does not exist try serialnumber, and if that does not exist, use the full O
-                // and if that does not exist, use the fixed string CertificateAuthority. 
+                // and if that does not exist, use the fixed string CertificateAuthority.
                 String filename = RequestHelper.getFileNameFromCertNoEnding(cacert, "CertificateAuthority");
                 // We must remove cache headers for IE
                 ServletUtils.removeCacheHeaders(res);
@@ -137,6 +153,34 @@ public class CACertServlet extends BaseAdminServlet {
                     res.setContentLength(out.length());
                     res.getOutputStream().write(out.getBytes());
                     log.debug("Sent CA cert to client, len="+out.length()+".");
+                } else if (command.equalsIgnoreCase(COMMAND_CA_ALT_CHAIN)) {
+                    final String crossChainRoot = req.getParameter(CROSS_CHAIN_ROOT_PROPERTY);
+                    if (StringUtils.isEmpty(crossChainRoot)) {
+                        throw new IllegalArgumentException("Cross CA certificate root is not set.");
+                    }
+                    AuthenticationToken admin = getAuthenticationToken(req);
+                    CAInfo caInfo = caSessionBean.getCAInfo(admin, issuerDn.hashCode());
+                    if(caInfo==null || !(caInfo instanceof X509CAInfo)) {
+                        throw new IllegalArgumentException("Invalid CA subjectDn.");
+                    }
+                    List<String> crossChainFingerPrints = ((X509CAInfo) caInfo).getAlternateCertificateChains().get(crossChainRoot);
+                    if(crossChainFingerPrints==null) {
+                        throw new IllegalArgumentException("Cross CA certificate root is invalid.");
+                    }
+                    List<Certificate> certChain = new ArrayList<>();
+                    for(String fp: crossChainFingerPrints) {
+                        Certificate cert = certStoreSessionBean.findCertificateByFingerprint(fp);
+                        if(cert==null) {
+                            throw new IllegalArgumentException("Cross CA certificate chain construction failed.");
+                        }
+                        certChain.add(cert);
+                    }
+                    byte[] out = CertTools.getPemFromCertificateChain(certChain);
+                    res.setHeader("Content-disposition", "attachment; filename=\"" + StringTools.stripFilename(filename + ".cacert.pem") + "\"");
+                    res.setContentType("application/octet-stream");
+                    res.setContentLength(out.length);
+                    res.getOutputStream().write(out);
+                    log.debug("Sent CA cross cert to client, len="+out+".");
                 } else if (command.equalsIgnoreCase(COMMAND_JKSTRUSTSTORE)) {
                     final String jksPassword = StringUtils.trim(req.getParameter(JKSPASSWORD_PROPERTY));
                     int passwordRequiredLength = 6;
@@ -146,7 +190,7 @@ public class CACertServlet extends BaseAdminServlet {
                     	ks.setCertificateEntry(filename, cacert);
                         res.setHeader("Content-disposition", "attachment; filename=\"" + StringTools.stripFilename(filename + ".cacert.jks") + "\"");
                         res.setContentType("application/octet-stream");
-                    	ks.store(res.getOutputStream(), jksPassword.toCharArray());
+                        KeyStoreTools.storeKeyStore(ks, res.getOutputStream(), jksPassword.toCharArray());
                     } else {
                         res.setContentType("text/plain");
                         res.getOutputStream().println(COMMAND_JKSTRUSTSTORE + " requires " + JKSPASSWORD_PROPERTY +
@@ -154,7 +198,8 @@ public class CACertServlet extends BaseAdminServlet {
                     }
                 } else {
                     res.setContentType("text/plain");
-                    res.getOutputStream().println("Commands="+COMMAND_NSCACERT+" || "+COMMAND_IECACERT+" || "+COMMAND_CACERT+" || "+COMMAND_JKSTRUSTSTORE);
+                    res.getOutputStream().println("Commands="+COMMAND_NSCACERT+" || "
+                            +COMMAND_IECACERT+" || "+COMMAND_CACERT+" || "+COMMAND_JKSTRUSTSTORE + " || " + COMMAND_CA_ALT_CHAIN);
                 }
             } catch (Exception e) {
                 log.error("Error getting CA certificates: ", e);

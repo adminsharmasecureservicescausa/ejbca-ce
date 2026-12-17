@@ -14,7 +14,7 @@ package org.cesecore.keys.token;
 
 import java.io.Serializable;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 
 /**
  * Representation of a KeyPair in a CryptoToken. Does not contain the actual keys.
@@ -29,12 +29,18 @@ public class KeyPairInfo implements Serializable, Comparable<KeyPairInfo> {
     private String keyAlgorithm;
     private String keySpecification;
     private String subjectKeyID = "";
+    public enum KeyUsage {
+        SIGN, ENCRYPT, SIGN_ENCRYPT
+    }
+    private KeyUsage keyUsage = null;
 
-    public KeyPairInfo(final String alias, final String keyAlgorithm, final String keySpecification, final String subjectKeyID) {
+
+    public KeyPairInfo(final String alias, final String keyAlgorithm, final String keySpecification, final String subjectKeyID, final KeyUsage keyUsage) {
         this.alias = alias;
         this.keyAlgorithm = keyAlgorithm;
         this.keySpecification = keySpecification;
         this.subjectKeyID = subjectKeyID;
+        this.keyUsage = keyUsage;
     }
 
     public String getAlias() { return alias; }
@@ -45,6 +51,9 @@ public class KeyPairInfo implements Serializable, Comparable<KeyPairInfo> {
     public void setKeySpecification(String keySpecification) { this.keySpecification = keySpecification; }
     public String getSubjectKeyID() { return subjectKeyID; }
     public void setSubjectKeyID(String subjectKeyID) { this.subjectKeyID = subjectKeyID; }
+    public KeyUsage getKeyUsage() { return keyUsage; }
+    public void setKeyUsage(KeyUsage keyUsage) { this.keyUsage = keyUsage; }
+
 
     @Override
     public int compareTo(final KeyPairInfo o) {
@@ -58,7 +67,9 @@ public class KeyPairInfo implements Serializable, Comparable<KeyPairInfo> {
         if (c != 0) { return c; }
         c = keySpecification.compareTo(o.keySpecification);
         if (c != 0) { return c; }
-        
+        c = keyUsage.compareTo(o.keyUsage);
+        if (c != 0) { return c; }
+   
         return 0;
     }
 
@@ -70,6 +81,7 @@ public class KeyPairInfo implements Serializable, Comparable<KeyPairInfo> {
         result = prime * result + ((keyAlgorithm == null) ? 0 : keyAlgorithm.hashCode());
         result = prime * result + ((keySpecification == null) ? 0 : keySpecification.hashCode());
         result = prime * result + ((subjectKeyID == null) ? 0 : subjectKeyID.hashCode());
+        result = prime * result + ((keyUsage == null) ? 0 : keyUsage.hashCode());
         return result;
     }
 
@@ -82,9 +94,10 @@ public class KeyPairInfo implements Serializable, Comparable<KeyPairInfo> {
             return false;
         }
         final KeyPairInfo other = (KeyPairInfo) obj;
-        return StringUtils.equals(alias, other.alias)
-                && StringUtils.equals(keyAlgorithm, other.keyAlgorithm)
-                && StringUtils.equals(keySpecification, other.keySpecification)
-                && StringUtils.equals(subjectKeyID, other.subjectKeyID);
+        return Strings.CS.equals(alias, other.alias)
+                && Strings.CS.equals(keyAlgorithm, other.keyAlgorithm)
+                && Strings.CS.equals(keySpecification, other.keySpecification)
+                && keyUsage == other.keyUsage
+                && Strings.CS.equals(subjectKeyID, other.subjectKeyID);
     }
 }

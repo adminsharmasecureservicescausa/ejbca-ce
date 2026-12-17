@@ -13,21 +13,23 @@
 package org.cesecore.authentication.oauth;
 
 import java.io.Serializable;
+import java.security.InvalidKeyException;
+import java.security.spec.InvalidKeySpecException;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
-import java.security.InvalidKeyException;
-import java.security.spec.InvalidKeySpecException;
 
 import javax.crypto.BadPaddingException;
 import javax.crypto.IllegalBlockSizeException;
 
-import com.google.common.base.Preconditions;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 
-import org.apache.commons.lang.StringUtils;
-import org.cesecore.util.StringTools;
+import com.google.common.base.Preconditions;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.string.StringConfigurationCache;
 
 /**
  * Represents an OAuth Public Key entry
@@ -41,7 +43,8 @@ public final class OAuthKeyInfo implements Serializable {
         TYPE_GENERIC(0, "Generic"),
         TYPE_AZURE(1, "Azure"),
         TYPE_KEYCLOAK(2, "Keycloak"),
-        TYPE_PINGID(3, "PingID");
+        TYPE_PINGID(3, "PingID"),
+        TYPE_AUTH0(4, "Auth0");
 
         private final int index;
         private final String label;
@@ -79,17 +82,21 @@ public final class OAuthKeyInfo implements Serializable {
     private String url;
     private String clientSecret;
     private int skewLimit = 60000;
-    
+    private String publicKeyUrl;
+
+
     // PingID fields
     private String tokenUrl;
+    private String userInfoUrl;
     private String logoutUrl;
 
     private String audience;
     private boolean audienceCheckDisabled = false;
-    
+    private boolean fetchUserInfo = false;
+
     // if null, use client secret
     private Integer keyBinding;
-    
+
     /**
      * Creates a OAuth Key info object
      *
@@ -156,7 +163,8 @@ public final class OAuthKeyInfo implements Serializable {
     }
 
     public void setClientSecretAndEncrypt(String clientSecret) {
-        this.clientSecret = StringTools.pbeEncryptStringWithSha256Aes192(clientSecret);
+        final char[] encryptionKey = StringConfigurationCache.INSTANCE.getEncryptionKey();
+        this.clientSecret = StringTools.pbeEncryptStringWithSha256Aes192(clientSecret, encryptionKey, StringConfigurationCache.INSTANCE.useLegacyEncryption());
     }
 
     public String getLabel() {
@@ -173,6 +181,14 @@ public final class OAuthKeyInfo implements Serializable {
 
     public void setKeys(Map<String, OAuthPublicKey> keys) {
         this.keys = keys;
+    }
+
+    public String getPublicKeyUrl() {
+        return this.publicKeyUrl;
+    }
+
+    public void setPublicKeyUrl(String publicKeyUrl) {
+        this.publicKeyUrl = publicKeyUrl;
     }
 
     public String getClient() {
@@ -240,10 +256,10 @@ public final class OAuthKeyInfo implements Serializable {
 
     public String getOauthLoginUrl() {
         if (getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_KEYCLOAK)) {
-            return getTypeSpecificUrl("auth");
+            return getKeycloakSpecificUrl("auth");
         }
         if (getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_AZURE)) {
-            return getTypeSpecificUrl("authorize");
+            return getAzureSpecificUrl("authorize");
         }
         if (getType().equals(OAuthKeyInfo.OAuthProviderType.TYPE_PINGID)) {
             return url;
@@ -254,21 +270,35 @@ public final class OAuthKeyInfo implements Serializable {
     public String getTokenUrl() {
         switch (getType()){
             case TYPE_AZURE:
+                return getAzureSpecificUrl("token");
             case TYPE_KEYCLOAK:
-                return getTypeSpecificUrl("token");
+                return getKeycloakSpecificUrl("token");
             case TYPE_GENERIC:
             case TYPE_PINGID:
             default:
                 return tokenUrl;
         }
+    }
 
+    public String getUserInfoUrl() {
+        switch (getType()){
+            case TYPE_AZURE:
+                return getAzureSpecificUrl("userinfo");
+            case TYPE_KEYCLOAK:
+                return getKeycloakSpecificUrl("userinfo");
+            case TYPE_GENERIC:
+            case TYPE_PINGID:
+            default:
+                return userInfoUrl;
+        }
     }
 
     public String getLogoutUrl() {
         switch (getType()){
             case TYPE_AZURE:
+                return getAzureSpecificUrl("logout");
             case TYPE_KEYCLOAK:
-                return getTypeSpecificUrl("logout");
+                return getKeycloakSpecificUrl("logout");
             case TYPE_GENERIC:
             case TYPE_PINGID:
             default:
@@ -276,26 +306,18 @@ public final class OAuthKeyInfo implements Serializable {
         }
     }
 
-    private String getTypeSpecificUrl(String endpoint){
-        switch (getType()) {
-            case TYPE_KEYCLOAK: {
-                String uri = getUrl();
-                uri += getUrl().endsWith("/") ? "" : "/";
-                uri += "realms/" + getRealm() + "/protocol/openid-connect/" + endpoint;
-                return uri;
-            }
-            case TYPE_AZURE: {
-                String uri = getUrl();
-                uri += getUrl().endsWith("/") ? "" : "/";
-                uri += getRealm() + "/oauth2/v2.0/" + endpoint;
-                return uri;
-            }
-            case TYPE_PINGID: 
-            case TYPE_GENERIC: {
-                return getUrl();
-            }
-        }
-        return null;
+    private String getKeycloakSpecificUrl(final String endpoint){
+        String uri = getUrl();
+        uri += getUrl().endsWith("/") ? "" : "/";
+        uri += "realms/" + getRealm() + "/protocol/openid-connect/" + endpoint;
+        return uri;
+    }
+
+    private String getAzureSpecificUrl(final String endpoint){
+        String uri = getUrl();
+        uri += getUrl().endsWith("/") ? "" : "/";
+        uri += getRealm() + "/oauth2/v2.0/" + endpoint;
+        return uri;
     }
 
 
@@ -319,7 +341,7 @@ public final class OAuthKeyInfo implements Serializable {
         }
 
         final OAuthKeyInfo oauthKeyInfo = (OAuthKeyInfo) o;
-        return StringUtils.equals(label, oauthKeyInfo.getLabel()) &&
+        return Strings.CS.equals(label, oauthKeyInfo.getLabel()) &&
                 internalId == oauthKeyInfo.getInternalId() &&
                 (keys == oauthKeyInfo.getKeys() || // also true if both are null
                     (keys != null && keys.equals(oauthKeyInfo.getKeys())));
@@ -339,6 +361,10 @@ public final class OAuthKeyInfo implements Serializable {
         this.tokenUrl = tokenUrl;
     }
 
+    public void setUserInfoUrl(String userInfoUrl) {
+        this.userInfoUrl = userInfoUrl;
+    }
+
     public void setLogoutUrl(String logoutUrl) {
         this.logoutUrl = logoutUrl;
     }
@@ -352,7 +378,9 @@ public final class OAuthKeyInfo implements Serializable {
                 .append("url=").append(getUrl()).append(", ")
                 .append("audience=").append(getAudience()).append(", ")
                 .append("audienceCheckDisabled=").append(isAudienceCheckDisabled()).append(", ")
+                .append("fetchUserInfo=").append(isFetchUserInfo()).append(", ")
                 .append("tokenUrl=").append(getTokenUrl()).append(", ")
+                .append("userInfoUrl=").append(getUserInfoUrl()).append(", ")
                 .append("logoutUrl=").append(getLogoutUrl()).append(", ")
                 .append("skewLimit=").append(getSkewLimit()).append(", ")
                 .append("keys=[");
@@ -380,14 +408,14 @@ public final class OAuthKeyInfo implements Serializable {
     public void setKeyBinding(Integer keyBinding) {
         this.keyBinding = keyBinding;
     }
-    
+
     /**
-     * If this is an Azure key info, return the login server's URL, which should be the base 
+     * If this is an Azure key info, return the login server's URL, which should be the base
      * URL for logout/token/auth endpoints.
      */
     public String getLoginServerUrl() {
         Preconditions.checkState(getType() == OAuthProviderType.TYPE_AZURE);
-        
+
         String uri = getUrl();
         uri += getUrl().endsWith("/") ? "" : "/";
         uri += getRealm() + "/v2.0";
@@ -400,6 +428,14 @@ public final class OAuthKeyInfo implements Serializable {
 
     public void setAudienceCheckDisabled(boolean audienceCheckDisabled) {
         this.audienceCheckDisabled = audienceCheckDisabled;
+    }
+
+    public boolean isFetchUserInfo() {
+        return fetchUserInfo;
+    }
+
+    public void setFetchUserInfo(boolean fetchUserInfo) {
+        this.fetchUserInfo = fetchUserInfo;
     }
 
 }
