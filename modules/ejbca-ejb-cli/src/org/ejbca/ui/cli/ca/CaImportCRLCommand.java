@@ -22,12 +22,14 @@ import java.security.KeyPair;
 import java.security.cert.X509CRL;
 import java.security.cert.X509CRLEntry;
 import java.security.cert.X509Certificate;
+import java.text.ParseException;
 import java.util.Date;
+import java.util.Objects;
 import java.util.Set;
 
-import org.apache.commons.lang.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1Enumerated;
+import org.bouncycastle.asn1.ASN1GeneralizedTime;
 import org.bouncycastle.asn1.ASN1InputStream;
 import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1Primitive;
@@ -54,13 +56,9 @@ import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.certificates.util.cert.CrlExtensions;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
-import org.cesecore.util.EJBTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.core.ejb.ra.EndEntityAccessSessionRemote;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionRemote;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.ra.AlreadyRevokedException;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
@@ -69,10 +67,14 @@ import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.certificate.DnComponents;
+
 /**
  * Imports a CRL file to the database.
  *
- * @version $Id$
  */
 public class CaImportCRLCommand extends BaseCaAdminCommand {
 
@@ -116,7 +118,7 @@ public class CaImportCRLCommand extends BaseCaAdminCommand {
             final String caname = parameters.get(CA_NAME_KEY);
             final String crl_file = parameters.get(CRL_FILE_KEY);
             final String operationsMode = parameters.get(OPERATION_KEY);
-            final int crlPartitionIndex = Integer.parseInt(StringUtils.defaultString(parameters.get(PARTITIONINDEX_KEY), "0"));
+            final int crlPartitionIndex = Integer.parseInt(Objects.toString(parameters.get(PARTITIONINDEX_KEY), "0"));
             final boolean strict = operationsMode.equalsIgnoreCase(STRICT_OP);
             final boolean adaptive = operationsMode.equalsIgnoreCase(ADAPTIVE_OP);
             if (!strict && !adaptive && !operationsMode.equalsIgnoreCase(LENIENT_OP)) {
@@ -131,7 +133,7 @@ public class CaImportCRLCommand extends BaseCaAdminCommand {
                 return CommandResult.FUNCTIONAL_FAILURE;
             }
             final X509Certificate cacert = (X509Certificate) cainfo.getCertificateChain().iterator().next();
-            final String issuer = CertTools.stringToBCDNString(cacert.getSubjectDN().toString());
+            final String issuer = DnComponents.stringToBCDNString(cacert.getSubjectX500Principal().toString());
             log.info("CA: " + issuer);
             // Read the supplied CRL and verify that it is issued by the specified CA
             final X509CRL x509crl = (X509CRL) CertTools.getCertificateFactory().generateCRL(new FileInputStream(crl_file));
@@ -185,7 +187,7 @@ public class CaImportCRLCommand extends BaseCaAdminCommand {
                             final EndEntityInformation userdataNew = new EndEntityInformation(missing_user_name, CertTools.getSubjectDN(certificate),
                                     cainfo.getCAId(), null, null, EndEntityConstants.STATUS_NEW, new EndEntityType(EndEntityTypes.ENDUSER),
                                     EndEntityConstants.EMPTY_END_ENTITY_PROFILE, CertificateProfileConstants.CERTPROFILE_FIXED_ENDUSER, null, null,
-                                    SecConst.TOKEN_SOFT_BROWSERGEN, null);
+                                    EndEntityConstants.TOKEN_USERGEN, null);
                             userdataNew.setPassword("foo123");
                             EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityManagementSessionRemote.class).addUser(getAuthenticationToken(),
                                     userdataNew, false);
@@ -201,7 +203,9 @@ public class CaImportCRLCommand extends BaseCaAdminCommand {
                         log.info("Dummy certificate  '" + serialHex + "' has been stored.");
                     }
                     // This check will not catch a certificate with status CertificateConstants.CERT_ARCHIVED
-                    if (!strict && EjbRemoteHelper.INSTANCE.getRemoteSession(CertificateStoreSessionRemote.class).isRevoked(issuer, serialNr)) {
+                    ASN1GeneralizedTime asn1GeneralizedTime = CrlExtensions.extractInvalidityDate(entry);
+                    if (!strict && EjbRemoteHelper.INSTANCE.getRemoteSession(CertificateStoreSessionRemote.class).isRevoked(issuer, serialNr)
+                            && asn1GeneralizedTime == null) {
                         log.info("Certificate '" + serialHex + "' is already revoked");
                         already_revoked++;
                         continue;
@@ -210,8 +214,17 @@ public class CaImportCRLCommand extends BaseCaAdminCommand {
                     try {
                         int reason = getCRLReasonValue(entry);
                         log.info("Reason code: " + reason);
+                        Date invalidityDate = null;
+
+                        if (asn1GeneralizedTime != null) {
+                            try {
+                                invalidityDate = asn1GeneralizedTime.getDate();
+                            } catch (ParseException e) {
+                                log.info("Failed to parse invalidityDate for crl entry with serial number " + serialNr);
+                            }
+                        }
                         EjbRemoteHelper.INSTANCE.getRemoteSession(EndEntityManagementSessionRemote.class).revokeCert(getAuthenticationToken(),
-                                serialNr, entry.getRevocationDate(), issuer, reason, false);
+                                serialNr, entry.getRevocationDate(), invalidityDate, issuer, reason, false);
                         revoked++;
                     } catch (AlreadyRevokedException e) {
                         already_revoked++;

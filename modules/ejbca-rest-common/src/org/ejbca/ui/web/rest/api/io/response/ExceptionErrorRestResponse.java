@@ -12,6 +12,8 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.io.response;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+
 /**
  * A class representing the information about an exceptional event triggered by REST resource failure.
  *
@@ -20,7 +22,9 @@ package org.ejbca.ui.web.rest.api.io.response;
 public class ExceptionErrorRestResponse {
 
     // Have to match HTTP Status codes
+    @Schema(description = "Error code indicating the type of error", example = "400")
     private int errorCode;
+    @Schema(description = "Detailed error message", example = "CA with DN: CN=FakeCA does not exist.")
     private String errorMessage;
 
     /**

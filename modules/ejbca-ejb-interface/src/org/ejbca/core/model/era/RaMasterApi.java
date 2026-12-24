@@ -12,12 +12,13 @@
  *************************************************************************/
 package org.ejbca.core.model.era;
 
-import org.cesecore.CesecoreException;
+import org.bouncycastle.operator.OperatorCreationException;
 import org.cesecore.audit.enums.EventType;
 import org.cesecore.authentication.AuthenticationFailedException;
+import org.cesecore.authentication.oauth.OAuthGrantResponseInfo;
+import org.cesecore.authentication.oauth.OAuthKeyInfo;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.authorization.access.AccessSet;
 import org.cesecore.certificates.ca.ApprovalRequestType;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
@@ -32,7 +33,6 @@ import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.CertificateRevokeException;
 import org.cesecore.certificates.certificate.CertificateStatus;
 import org.cesecore.certificates.certificate.CertificateStoreSession;
-import org.cesecore.certificates.certificate.CertificateWrapper;
 import org.cesecore.certificates.certificate.IllegalKeyException;
 import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
@@ -46,7 +46,10 @@ import org.cesecore.config.GlobalOcspConfiguration;
 import org.cesecore.config.OAuthConfiguration;
 import org.cesecore.config.RaStyleInfo;
 import org.cesecore.configuration.ConfigurationBase;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
+import org.cesecore.dto.RoleDataDto;
+import org.cesecore.keybind.KeyBindingNotFoundException;
+import org.cesecore.keys.keyimport.KeyImportFailure;
+import org.cesecore.keys.keyimport.KeyImportRequestData;
 import org.cesecore.roles.Role;
 import org.cesecore.roles.RoleExistsException;
 import org.cesecore.roles.member.RoleMember;
@@ -83,6 +86,7 @@ import org.ejbca.core.protocol.NoSuchAliasException;
 import org.ejbca.core.protocol.acme.AcmeAccount;
 import org.ejbca.core.protocol.acme.AcmeAuthorization;
 import org.ejbca.core.protocol.acme.AcmeChallenge;
+import org.ejbca.core.protocol.acme.AcmeIdentifier;
 import org.ejbca.core.protocol.acme.AcmeOrder;
 import org.ejbca.core.protocol.acme.AcmeProblemException;
 import org.ejbca.core.protocol.cmp.CmpMessageDispatcherSessionLocal;
@@ -95,6 +99,10 @@ import org.ejbca.cvc.exception.ParseException;
 import org.ejbca.ui.web.protocol.CertificateRenewalException;
 import org.ejbca.util.query.IllegalQueryException;
 
+import com.keyfactor.CesecoreException;
+import com.keyfactor.util.certificate.CertificateWrapper;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
 import java.io.IOException;
 import java.math.BigInteger;
 import java.security.InvalidKeyException;
@@ -105,6 +113,7 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
 import java.security.spec.InvalidKeySpecException;
 import java.util.Collection;
@@ -163,34 +172,28 @@ public interface RaMasterApi {
      * The local authorization system is always checked first and authorization is cached separately for local and remote system.
      * Since actual authorization check is performed during API call, a local override can never harm the remote system.
      *
+     * @param authenticationToken The authentication token of the administrator
+     * @param resources String identifier(s) of the resource(s) in question
      * @return true if the authenticationToken is authorized to all the resources
      * @since RA Master API version 1 (EJBCA 6.8.0)
      */
     boolean isAuthorizedNoLogging(AuthenticationToken authenticationToken, String...resources);
 
     /**
+     * Verify authorization to the given resources without requiring an active local CA
+     *
+     * @param authenticationToken The authentication token of the administrator
+     * @param resources String identifier(s) of the resource(s) in question
+     * @return true if the authenticationToken is authorized to all the resources
+     * @since RA Master API version 16 (EJBCA 8.1.0)
+     */
+    boolean isAuthorizedNoLoggingWithoutNeedingActiveLocalCA(AuthenticationToken authenticationToken, String...resources);
+    
+    /**
      * @return the access rules and corresponding authorization system update number for the specified AuthenticationToken.
      * @since RA Master API version 1 (EJBCA 6.8.0)
      */
     RaAuthorizationResult getAuthorization(AuthenticationToken authenticationToken) throws AuthenticationFailedException;
-
-    /**
-     * Returns an AccessSet containing the access rules that are allowed for the given authentication token.
-     * Note that AccessSets do not support deny rules.
-     * @since Initial RA Master API version (EJBCA 6.6.0)
-     * @deprecated RA Master API version 1 (EJBCA 6.8.0). Use {@link #getAuthorization(AuthenticationToken)} instead.
-     */
-    @Deprecated
-    AccessSet getUserAccessSet(AuthenticationToken authenticationToken) throws AuthenticationFailedException;
-
-    /**
-     * Gets multiple access sets at once. Returns them in the same order as in the parameter.
-     * Note that AccessSets do not support deny rules.
-     * @since Initial RA Master API version (EJBCA 6.6.0)
-     * @deprecated RA Master API version 1 (EJBCA 6.8.0). Use {@link #getAuthorization(AuthenticationToken)} instead.
-     */
-    @Deprecated
-    List<AccessSet> getUserAccessSets(List<AuthenticationToken> authenticationTokens);
 
     /**
      * @return a list with information about non-external CAs that the caller is authorized to see.
@@ -219,15 +222,46 @@ public interface RaMasterApi {
 
     /**
      * @return a list with roles that the caller is authorized to see.
-     * @since Master RA API version 1 (EJBCA 6.8.0)
+     * @since Master RA API version 21 (EJBCA 9.4.1)
      */
+    List<RoleDataDto> getAuthorizedRolesV2(AuthenticationToken authenticationToken);
+
+    /**
+     * @return a list with roles that the caller is authorized to see.
+     * @since Master RA API version 1 (EJBCA 6.8.0)
+     * @deprecated should only be used for backwards compatibility with versions < 9.4.1
+     */
+    @Deprecated(since="9.4.1")
     List<Role> getAuthorizedRoles(AuthenticationToken authenticationToken);
+
+    /**
+     * @return a list with roles that the caller is a member of.
+     * @since Master RA API version 21 (EJBCA 9.4.1)
+     */
+    List<RoleDataDto> getRolesAuthenticationTokenIsMemberOfV2(AuthenticationToken authenticationToken);
+
+    /**
+     * @return a list with roles that the caller is a member of.
+     * @since Master RA API version 15 (EJBCA 7.11.0)
+     * @deprecated should only be used for backwards compatibility with versions < 9.4.1
+     */
+    @Deprecated(since="9.4.1")
+    List<Role> getRolesAuthenticationTokenIsMemberOf(AuthenticationToken authenticationToken);
+
+    /**
+     * @return the RoleDataDto with the given ID, or null if it does not exist
+     * @throws AuthorizationDeniedException if missing view access.
+     * @since Master RA API version 21 (EJBCA 9.4.1)
+     */
+    RoleDataDto getRoleV2(AuthenticationToken authenticationToken, int roleId) throws AuthorizationDeniedException;
 
     /**
      * @return the Role with the given ID, or null if it does not exist
      * @throws AuthorizationDeniedException if missing view access.
      * @since Master RA API version 1 (EJBCA 6.8.0)
+     * @deprecated should only be used for backwards compatibility with versions < 9.4.1
      */
+    @Deprecated(since="9.4.1")
     Role getRole(AuthenticationToken authenticationToken, int roleId) throws AuthorizationDeniedException;
 
     /**
@@ -248,12 +282,26 @@ public interface RaMasterApi {
      * Adds or updates a role in the database. If the role has an ID, it will be updated, but only on the system where it exists.
      * Otherwise, this method will try to create it on any of the configured systems.
      * @param authenticationToken Admin
+     * @param role RoleDataDto to persist. The roleId controls whether it should be added or updated.
+     * @return The role object if the role was added/updated, otherwise null.
+     * @throws AuthorizationDeniedException if unauthorized to update this role, or not authorized on any system to add it.
+     * @throws RoleExistsException if a role with the given name already exists (can happen when adding or renaming)
+     * @since Master RA API version 22 (EJBCA 9.4.1)
+     */
+    RoleDataDto saveRoleV2(AuthenticationToken authenticationToken, RoleDataDto role) throws AuthorizationDeniedException, RoleExistsException;
+
+    /**
+     * Adds or updates a role in the database. If the role has an ID, it will be updated, but only on the system where it exists.
+     * Otherwise, this method will try to create it on any of the configured systems.
+     * @param authenticationToken Admin
      * @param role Role to persist. The roleId controls whether it should be added or updated.
      * @return The role object if the role was added/updated, otherwise null.
      * @throws AuthorizationDeniedException if unauthorized to update this role, or not authorized on any system to add it.
      * @throws RoleExistsException if a role with the given name already exists (can happen when adding or renaming)
      * @since Master RA API version 1 (EJBCA 6.8.0)
+     * @deprecated should only be used for backwards compatibility with versions < 9.4.1
      */
+    @Deprecated(since="9.4.1")
     Role saveRole(AuthenticationToken authenticationToken, Role role) throws AuthorizationDeniedException, RoleExistsException;
 
     /**
@@ -267,7 +315,7 @@ public interface RaMasterApi {
     boolean deleteRole(AuthenticationToken authenticationToken, int roleId) throws AuthorizationDeniedException;
 
     /**
-     * @return the Role Member with the given ID, or null if it does not exist
+     * @return the RoleDataDto Member with the given ID, or null if it does not exist
      * @throws AuthorizationDeniedException if missing view access.
      * @since Master RA API version 1 (EJBCA 6.8.0)
      */
@@ -335,11 +383,12 @@ public interface RaMasterApi {
      * @throws ApprovalRequestExpiredException if the approval request is older than the configured expiry time
      * @throws AuthenticationFailedException if the authentication token couldn't be validated
      * @throws ApprovalException is thrown for other errors, such as the approval being in the wrong state, etc.
+     * @throws EndEntityExistsException  is thrown when the approval request can not be completed due to username conflict with an existing end entity
      * @since Initial RA Master API version (EJBCA 6.6.0)
      */
     boolean addRequestResponse(AuthenticationToken authenticationToken, RaApprovalResponseRequest requestResponse)
             throws AuthorizationDeniedException, ApprovalException, ApprovalRequestExpiredException, ApprovalRequestExecutionException,
-            AdminAlreadyApprovedRequestException, SelfApprovalException, AuthenticationFailedException;
+            AdminAlreadyApprovedRequestException, SelfApprovalException, AuthenticationFailedException, EndEntityExistsException;
 
     /**
      * Searches for approval requests.
@@ -356,7 +405,7 @@ public interface RaMasterApi {
      * @since Initial RA Master API version (EJBCA 6.6.0)
      */
     CertificateDataWrapper searchForCertificate(AuthenticationToken authenticationToken, String fingerprint);
-
+    
     /**
      * Searches for a certificate. If present locally, then the data (revocation status etc.) from the local database will be returned.
      * Returns a certificate and its Ca chain
@@ -364,6 +413,16 @@ public interface RaMasterApi {
      * @since RA Master API version 10 (EJBCA 7.4.2)
      */
     List<CertificateWrapper> searchForCertificateChain(AuthenticationToken authenticationToken, String fingerprint);
+
+    /**
+     * Searches for a certificate chain. Allows cross certificate chain to be specified based on root subjectDn SHA1 hash.
+     * If no matching cross chain with said root DN is found or the public key does not match the current CA key, then
+     * CA default certificate chain is returned.   
+     * 
+     * @return CertificateDataWrapper if it exists and the caller is authorized to see the data or null otherwise
+     * @since RA Master API version 15 (EJBCA 7.11.0)
+     */
+    List<CertificateWrapper> searchForCertificateChainWithPreferredRoot(AuthenticationToken authenticationToken, String fingerprint, String rootSubjectDnHash);
 
     /**
      * Searches for a certificate. If present locally, then the data (revocation status etc.) from the local database will be returned
@@ -394,12 +453,30 @@ public interface RaMasterApi {
     RaEndEntitySearchResponse searchForEndEntities(AuthenticationToken authenticationToken, RaEndEntitySearchRequest raEndEntitySearchRequest);
 
     /**
+     * Searches for end entities and sorts them. Remote end entities take precedence over local ones.
+     * @return list of end entities from the specified search criteria and sorted accordingly
+     * @since Initial RA Master API version (EJBCA 7.10.0)
+     */
+    RaEndEntitySearchResponseV2 searchForEndEntitiesV2(AuthenticationToken authenticationToken, RaEndEntitySearchRequestV2 raEndEntitySearchRequestV2);
+
+    /**
+     * Searches for roles that the given authentication token has access to.
+     * @param authenticationToken administrator (affects the search results)
+     * @param raRoleSearchRequest Object specifying the search criteria.
+     * @return Object containing list of roles and search status.
+     * @since Master RA API version 21 (EJBCA 9.4.1)
+     */
+    RaRoleSearchResponseV2 searchForRolesV2(AuthenticationToken authenticationToken, RaRoleSearchRequest raRoleSearchRequest);
+
+    /**
      * Searches for roles that the given authentication token has access to.
      * @param authenticationToken administrator (affects the search results)
      * @param raRoleSearchRequest Object specifying the search criteria.
      * @return Object containing list of roles and search status.
      * @since Master RA API version 1 (EJBCA 6.8.0)
+     * @deprecated should only be used for backwards compatibility with versions < 9.4.1
      */
+    @Deprecated(since="9.4.1")
     RaRoleSearchResponse searchForRoles(AuthenticationToken authenticationToken, RaRoleSearchRequest raRoleSearchRequest);
 
     /**
@@ -437,6 +514,14 @@ public interface RaMasterApi {
     IdNameHashMap<CAInfo> getAuthorizedCAInfos(AuthenticationToken authenticationToken);
 
     /**
+     * @param authenticationToken administrator
+     * @param listRequest Object specifying the search criteria.
+     * @return map of authorized and enabled CAInfos for the provided authentication token
+     * @since RA Master API version 18 (EJBCA 8.3.0)
+     */
+    IdNameHashMap<CAInfo> getRequestedAuthorizedCAInfos(AuthenticationToken authenticationToken, RaCaListRequest listRequest);
+
+    /**
      * @return map of authorized certificate profiles for the provided authentication token
      * @since RA Master API version 11 (EJBCA 7.5.0)
      */
@@ -453,6 +538,12 @@ public interface RaMasterApi {
      * @since Master RA API version 1 (EJBCA 6.8.0)
      */
     CertificateProfile getCertificateProfile(int id);
+    
+    /**
+     * @param ProfileName Name of the certificate profile
+     * @return Certificate profile info for profile with specified name
+     */
+    RaCertificateProfileResponseV2 getCertificateProfileInfo(AuthenticationToken authenticationToken, String profileName);
 
     /**
      * Adds (end entity) user.
@@ -574,6 +665,33 @@ public interface RaMasterApi {
             throws AuthorizationDeniedException, EjbcaException;
 
     /**
+     * Finds and returns key exchange certificate for the specified CA if exists in database else generates
+     * for the specified CA with the specified certificate profile.
+     * @param authenticationToken authentication token
+     * @param caId certificate authority id
+     * @param cpId certificate profile id
+     * @return generated key exchange certificate
+     * @throws AuthorizationDeniedException if not authorized
+     * @throws InvalidAlgorithmException if the signing algorithm in the certificate profile (or the CA Token if not found) was invalid
+     * @throws CryptoTokenOfflineException if crypto token is offline
+     * @throws CertificateCreateException if an error occurred when trying to create a certificate
+     * @throws CertificateExtensionException if extensions configured with bad properties
+     * @throws CAOfflineException if the CA wasn't active
+     * @throws IllegalValidityException if validity period is invalid
+     * @throws SignatureException if the CA's certificate's and request's certificate's and signature algorithms differ
+     * @throws IllegalKeyException if the using public key is not allowed to be used by specified certProfile
+     * @throws OperatorCreationException if CA's private key contained an unknown algorithm or provider
+     * @throws IllegalNameException if the Subject DN failed constraints
+     * @throws CertificateEncodingException if the certificate couldn't be encoded
+     * @throws CertificateNotYetValidException 
+     * @throws CertificateExpiredException 
+     */
+    Certificate getKeyExchangeCertificate(AuthenticationToken authenticationToken, int caId, int cpId)
+        throws AuthorizationDeniedException, InvalidAlgorithmException, CryptoTokenOfflineException,
+        CertificateCreateException, CertificateExtensionException, CAOfflineException, IllegalValidityException,
+        SignatureException, IllegalKeyException, OperatorCreationException, IllegalNameException, CertificateEncodingException;
+
+    /**
      * Generates certificate from CSR for the specified end entity. Used for client side generated key pairs.
      * @param authenticationToken authentication token
      * @param endEntity end entity information. CertificateRequest (CSR) must be set under extendedInformation of the endEntityInformation.
@@ -618,15 +736,15 @@ public interface RaMasterApi {
      * Generates a certificate. This variant is used from the Web Service interface.
      * @param authenticationToken authentication token.
      * @param userData end entity information, encoded as a UserDataVOWS (web service value object). Must have been enriched by the WS setUserDataVOWS/enrichUserDataWithRawSubjectDn methods.
-     * @param requestData see {@link org.ejbca.core.protocol.ws.common.IEjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
-     * @param requestType see {@link org.ejbca.core.protocol.ws.common.IEjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
-     * @param hardTokenSN see {@link org.ejbca.core.protocol.ws.common.IEjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
-     * @param responseType see {@link org.ejbca.core.protocol.ws.common.IEjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
+     * @param requestData see {@link org.ejbca.core.protocol.ws.EjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
+     * @param requestType see {@link org.ejbca.core.protocol.ws.EjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
+     * @param hardTokenSN see {@link org.ejbca.core.protocol.ws.EjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
+     * @param responseType see {@link org.ejbca.core.protocol.ws.EjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
      * @return certificate binary data. If the certificate request is invalid, then this can in certain cases be null.
      * @throws AuthorizationDeniedException if not authorized to create a certificate with the given CA or the profiles
      * @throws EjbcaException if an EJBCA exception with an error code has occurred during the process, for example non-existent CA
      * @throws EndEntityProfileValidationException if the certificate does not match the profiles.
-     * @see org.ejbca.core.protocol.ws.common.IEjbcaWS#certificateRequest
+     * @see org.ejbca.core.protocol.ws.EjbcaWS#certificateRequest
      * @since RA Master API version 1 (EJBCA 6.8.0)
      */
     byte[] createCertificateWS(final AuthenticationToken authenticationToken, final UserDataVOWS userData, final String requestData, final int requestType,
@@ -640,7 +758,7 @@ public interface RaMasterApi {
      * @param admin is the requesting administrator
      * @param userdata contains information about the user that is about to get a keystore
      * @param keyspec name of ECDSA key or length of RSA and DSA keys  
-     * @param keyalg AlgorithmConstants.KEYALGORITHM_RSA, AlgorithmConstants.KEYALGORITHM_DSA or AlgorithmConstants.KEYALGORITHM_ECDSA
+     * @param keyalg AlgorithmConstants.KEYALGORITHM_*
      * @param createJKS true to create a JKS, false to create a PKCS12
      * @return an encoded keystore of the type specified 
      * @throws EndEntityProfileValidationException if the certificate does not match the profiles.
@@ -670,17 +788,53 @@ public interface RaMasterApi {
             throws AuthorizationDeniedException, ApprovalException, EjbcaException, EndEntityProfileValidationException;
 
     /**
-     * Generates a certificate. This variant is used from the REST Service interface.
-     * @param authenticationToken authentication token.
-     * @param enrollCertificateRequest input data object for enrolling a certificate
-     * @throws CertificateProfileDoesNotExistException if no profile was found
-     * @throws CADoesntExistsException if the CA doesn't exist
+     * Enrolls a new end entity or updates it and creates an SSH certificate according to the profiles defined for that end entity
+     *
+     * @param authenticationToken an authentication token
+     * @param endEntityInformation a object describing the end entity to be created
+     * @param sshRequestMessage a {@link SshRequestMessage} container with the request details
+     *
+     * @return an SSH encoded certificate
+     *
+     * @throws AuthorizationDeniedException if not authorized to create a certificate with the given CA or the profiles
+     * @throws EndEntityProfileValidationException if the certificate does not match the profiles.
+     * @throws EjbcaException if an EJBCA exception with an error code has occurred during the process, for example non-existent CA
+     * @throws ApprovalException if the request requires approval
+     * @since RA Master API version 15 (EJBCA 7.11.0)
+     */
+    byte[] enrollAndIssueSshCertificate(AuthenticationToken authenticationToken, EndEntityInformation endEntityInformation,
+            SshRequestMessage sshRequestMessage) throws AuthorizationDeniedException, EjbcaException, EndEntityProfileValidationException;
+
+    /**
+     * Edits or adds a user and generates a certificate for that user in a single transaction.
+     *
+     * @param authenticationToken is the requesting administrator
+     * @param endEntityInformation contains information about the user that is about to get a certificate
+     * @param req is the certificate request, base64 encoded binary request, in the format specified in the reqType parameter
+     * @param reqType is one of SecConst.CERT_REQ_TYPE_..
+     * @param responseType is one of SecConst.CERT_RES_TYPE_...
+     * @return a encoded certificate of the type specified in responseType
      * @throws AuthorizationDeniedException if not authorized
-     * @throws EndEntityProfileNotFoundException if EEP not found
      * @throws EjbcaException if an EJBCA exception with an error code has occurred during the process
      * @throws EndEntityProfileValidationException if End Entity doesn't match profile
-     * @since RA Master API version 4 (EJBCA 6.14.0)
+     * @throws WaitingForApprovalException if operation required approval (expected to be thrown with approvals enabled). The request ID will be included as a field in this exception.
+     * @throws ApprovalException if an approval is already pending to recover this certificate
      */
+    public byte[] createCertificateWithEntity(AuthenticationToken authenticationToken, EndEntityInformation endEntityInformation, String req, int reqType, int responseType)
+            throws EjbcaException, AuthorizationDeniedException, EndEntityProfileValidationException, WaitingForApprovalException, ApprovalException;
+
+        /**
+         * Generates a certificate. This variant is used from the REST Service interface.
+         * @param authenticationToken authentication token.
+         * @param enrollCertificateRequest input data object for enrolling a certificate
+         * @throws CertificateProfileDoesNotExistException if no profile was found
+         * @throws CADoesntExistsException if the CA doesn't exist
+         * @throws AuthorizationDeniedException if not authorized
+         * @throws EndEntityProfileNotFoundException if EEP not found
+         * @throws EjbcaException if an EJBCA exception with an error code has occurred during the process
+         * @throws EndEntityProfileValidationException if End Entity doesn't match profile
+         * @since RA Master API version 4 (EJBCA 6.14.0)
+         */
     byte[] createCertificateRest(AuthenticationToken authenticationToken, EnrollPkcs10CertificateRequest enrollCertificateRequest)
             throws CertificateProfileDoesNotExistException, CADoesntExistsException, AuthorizationDeniedException, EndEntityProfileNotFoundException,
             EjbcaException, EndEntityProfileValidationException;
@@ -703,6 +857,17 @@ public interface RaMasterApi {
      * @since RA Master API version 13 (EJBCA 7.9.0)
      */
     EndEntityInformation searchUserWithoutViewEndEntityAccessRule(AuthenticationToken authenticationToken, String username);
+
+    /**
+     * Checks whether the status of an end entity allows enrollment.
+     * This method takes into account whether renewal before expiration is allowed.
+     *
+     * @param authenticationToken Authentication token
+     * @param username Username of end entity
+     * @return true if the end entity is in a state that allows enrollment. false if not, or if not authorized.
+     * @since RA Master API version 14 (EJBCA 7.10.0)
+     */
+    boolean canEndEntityEnroll(AuthenticationToken authenticationToken, String username);
 
     /**
      * Gets the certificate chain for the most recently created certificate for the end entity with the given user name.
@@ -733,11 +898,11 @@ public interface RaMasterApi {
             throws ApprovalException, WaitingForApprovalException;
 
     /**
-     * @see EndEntityManagementSessionLocal#revokeCert(AuthenticationToken, BigInteger, Date, String, int, boolean)
+     * @see EndEntityManagementSessionLocal#revokeCert(AuthenticationToken, BigInteger, Date, Date, String, int, boolean)
      * @throws CADoesntExistsException in addition to the above throws if the CA (from issuer DN) is not handled by this instance, fail-fast
      * @since RA Master API version 3 (EJBCA 6.12.0)
      */
-    void revokeCert(AuthenticationToken authenticationToken, BigInteger certSerNo, Date revocationDate, String issuerDn, int reason, boolean checkDate)
+     void revokeCert(AuthenticationToken authenticationToken, BigInteger certSerNo, Date revocationDate, String issuerDn, int reason, boolean checkDate)
             throws AuthorizationDeniedException, NoSuchEndEntityException, ApprovalException, WaitingForApprovalException,
             RevokeBackDateNotAllowedForProfileException, AlreadyRevokedException, CADoesntExistsException;
 
@@ -871,7 +1036,7 @@ public interface RaMasterApi {
      * @param certSNinHex of the certificate to recover
      * @param issuerDN issuer of the certificate
      * @param password new
-     * @param hardTokenSN see {@link org.ejbca.core.protocol.ws.common.IEjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
+     * @param hardTokenSN see {@link org.ejbca.core.protocol.ws.EjbcaWS#certificateRequest IEjbcaWS.certificateRequest()}
      * @return KeyStore generated, post recovery
      * @throws AuthorizationDeniedException if administrator isn't authorized to operations carried out during key recovery and enrollment
      * @throws WaitingForApprovalException if operation requires approval (expected to be thrown with approvals enabled). The request ID will be included as a field in this exception.
@@ -1344,6 +1509,15 @@ public interface RaMasterApi {
             throws AuthorizationDeniedException, EndEntityProfileNotFoundException;
 
     /**
+     * Fetches the end entity profile for REST API.
+     *
+     * @param profileName the end entity profile name.
+     * @return  end entity profile as rest response object.
+     * @since RA Master API version 4 (EJBCA 7.10.0)
+     */
+    public RaEndEntityProfileResponse getEndEntityProfile(AuthenticationToken authenticationToken, final String profileName) throws EndEntityProfileNotFoundException, AuthorizationDeniedException;
+
+    /**
      * Fetches the certificate profile by ID in XML format.
      *
      * @param profileId the certificate profile ID.
@@ -1416,6 +1590,14 @@ public interface RaMasterApi {
    AcmeOrder getAcmeOrderById(String orderId);
 
    /**
+    * Get AcmeOrder by orderId if the status is pending.
+    * This ensures only one method to access this at time.
+    * @param orderId order id
+    * @return the sought AcmeOrder or null if not found, or if not pending
+    */
+   AcmeOrder getIfReadyAcmeOrder(String orderId);
+
+   /**
     * Get AcmeOrders by accountId.
     * @param accountId a related account id
     * @return the collection of sought AcmeOrders or null if not found
@@ -1474,7 +1656,15 @@ public interface RaMasterApi {
      * @param accountId a related account id
      * @return the list of sought AcmeAuthorizations or null if not found
      */
-  List<AcmeAuthorization> getAcmeAuthorizationsByAccountId (final String accountId);
+  List<AcmeAuthorization> getAcmeAuthorizationsByAccountId (String accountId);
+
+    /**
+     * Get not expired AcmeAuthorizations by accountId and identifiers.
+     * @param accountId a related account id
+     * @param identifiers the list of ACME identifiers
+     * @return the list of sought AcmeAuthorizations or null if not found
+     */
+     List<AcmeAuthorization> getAcmePreAuthorizationsByAccountIdAndIdentifiers(String accountId, List<AcmeIdentifier> identifiers);
 
     /**
      * Create or update the AcmeAuthorization.
@@ -1534,6 +1724,15 @@ public interface RaMasterApi {
 
 
     /**
+     * Gets the global configuration for the concrete type <T extends ConfigurationBase> trying local db first.
+     *
+     * @param type type the concrete global configuration object class.
+     * @return the global configuration or null.
+     */
+    <T extends ConfigurationBase> T getGlobalConfigurationLocalFirst(Class<T> type);
+
+
+    /**
      * Dispatch SCEP message over RaMasterApi, returning enough information to update status in Intune
      *
      * @param authenticationToken the origin of the request
@@ -1585,4 +1784,84 @@ public interface RaMasterApi {
      */
     byte[] doEtsiOperation(AuthenticationToken authenticationToken, String ecaCertificateId, 
                                                 byte[] requestBody, int operationCode) throws AuthorizationDeniedException, EjbcaException;
+
+    /**
+     * Returns information related to user certificate: EE profile name, CA name, Certificte Profile name and username.
+     * Used for self renewal
+     * @param serno current certificate serial number
+     * @param issuerDn issuer DN
+     * @return certificate data related to certificate renew
+     */
+    RaCertificateDataOnRenew getCertificateDataForRenew(BigInteger serno, String issuerDn);
+
+    /**
+     * Returns renewed certificate as byte array
+     * @param renewCertificateData information required for certificate self renewal
+     * @return renewed certificate
+     */
+    byte[] selfRenewCertificate(RaSelfRenewCertificateData renewCertificateData) throws AuthorizationDeniedException, EjbcaException, NoSuchEndEntityException, WaitingForApprovalException, CertificateSerialNumberException, EndEntityProfileValidationException, IllegalNameException, CADoesntExistsException;
+
+    /**
+     * Return the username of a certificate data object matching the given issuer DN and serial
+     * number (there may be only one).
+     *
+     * @param issuerDn The DN of the issuing CA
+     * @param serialNumber the serial number of the sought certificate.
+     * @return the matching username
+     * @since RA Master API version 18 (EJBCA 8.3.0)
+     */
+    String findUsernameByIssuerDnAndSerialNumber(String issuerDn, String serialNumber);
+
+    byte[] generateOrKeyRecoverTokenV2(AuthenticationToken authenticationToken, GenerateOrKeyRecoverTokenRequest request)
+            throws AuthorizationDeniedException, CADoesntExistsException, EjbcaException;
+
+    /**
+     * @param authenticationToken  The authentication token
+     * @param keyImportRequestData All data required to perform key import of all the supplied keys
+     * @return A list of all the failed imports along with failure reasons
+     */
+    List<KeyImportFailure> keyImportV2(AuthenticationToken authenticationToken, KeyImportRequestData keyImportRequestData)
+            throws AuthorizationDeniedException, EjbcaException, CADoesntExistsException;
+
+    /**
+     * Requests an OAuth token from the authorization server using the given key info and authorization code.
+     * If the key info references a key binding, the signing will be performed on the node that owns the key binding.
+     *
+     * @param oAuthKeyInfo the OAuth provider configuration, potentially referencing a key binding.
+     * @param code the authorization code received from the authorization server.
+     * @param redirectUri the redirect URI used in the original authorization request.
+     * @return the OAuth grant response, or null if not supported by this node.
+     * @throws IOException if the token request fails due to a network error.
+     * @throws CryptoTokenOfflineException if the crypto token holding the key binding is offline.
+     * @throws KeyBindingNotFoundException if the referenced key binding cannot be found.
+     * @since RA Master API version 23
+     */
+    OAuthGrantResponseInfo requestOAuthToken(OAuthKeyInfo oAuthKeyInfo, String code, String redirectUri)
+            throws IOException, CryptoTokenOfflineException, KeyBindingNotFoundException;
+
+    /**
+     * Sends a refresh token request to the authorization server using the given key info and refresh token.
+     * If the key info references a key binding, the signing will be performed on the node that owns the key binding.
+     *
+     * @param refreshToken the refresh token.
+     * @param oAuthKeyInfo the OAuth provider configuration, potentially referencing a key binding.
+     * @param redirectUri the redirect URI used in the original authorization request.
+     * @return the OAuth grant response, or null if not supported by this node.
+     * @throws IOException if the token request fails due to a network error.
+     * @throws CryptoTokenOfflineException if the crypto token holding the key binding is offline.
+     * @throws KeyBindingNotFoundException if the referenced key binding cannot be found.
+     * @since RA Master API version 23
+     */
+    OAuthGrantResponseInfo sendOAuthRefreshTokenRequest(String refreshToken, OAuthKeyInfo oAuthKeyInfo, String redirectUri)
+            throws IOException, CryptoTokenOfflineException, KeyBindingNotFoundException;
+
+    /**
+     * Return total count of certificates in database
+     *
+     * @param authenticationToken
+     * @param isActive only count the active certificates
+     * @return
+     * @throws AuthorizationDeniedException
+     */
+    Long getCertificateCount(AuthenticationToken authenticationToken, Boolean isActive) throws AuthorizationDeniedException;
 }

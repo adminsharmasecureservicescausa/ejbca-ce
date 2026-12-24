@@ -13,7 +13,9 @@
 package org.ejbca.ui.web.rest.api.io.response;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 
 /**
@@ -21,12 +23,21 @@ import org.cesecore.certificates.endentity.EndEntityConstants;
  */
 public class EndEntityRestResponse {
 
+    @Schema(description = "Username", example = "JohnDoe")
     private String username;
+    @Schema(description = "Subject Distinguished Name", example = "CN=John Doe,SURNAME=Doe,GIVENNAME=John,C=SE")
     private String dn;
+    @Schema(description = "Subject Alternative Name (SAN)", example = "rfc822Name=john.doe@example.com")
     private String subjectAltName;
+    @Schema(description = "Email", example = "john.doe@example.com")
     private String email;
+    @Schema(description = "End Entity status", example = "NEW",
+            allowableValues = "NEW, FAILED, INITIALIZED, INPROCESS, GENERATED, REVOKED, HISTORICAL, KEYRECOVERY, WAITINGFORADDAPPROVAL"
+    )
     private String status;
+    @Schema(description = "Token type", example = "P12", allowableValues = "USERGENERATED, P12, BCFKS, JKS, PEM")
     private String token;
+    @Schema(description = "Extended Information")
     private List<ExtendedInformationRestResponseComponent> extensionData;
 
     private EndEntityRestResponse(String username, String dn, String subjectAltName, String email, String status, String token,
@@ -37,7 +48,16 @@ public class EndEntityRestResponse {
         this.email = email;
         this.status = status;
         this.token = token;
-        this.extensionData = extensionData;
+        this.extensionData = extensionData == null ?
+                null :
+                extensionData.stream()
+                .filter(component->!component.isInternalName())
+                .collect(Collectors.toUnmodifiableList());
+    }
+    
+    // Test only
+    public EndEntityRestResponse() {
+        
     }
 
     /**

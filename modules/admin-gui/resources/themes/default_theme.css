@@ -15,14 +15,17 @@
 * {
 	font-family: Verdana, Arial, Helvetica, Geneva, sans-serif;
 }
+html, body {
+    /* push down footer to bottom of page when there is too little content. */
+    height: 100%;
+    font-size: 14px;
+}
 body {
 	margin: 0;
 	padding: 0;
 	background-color: #FFF;
 	color: #000;
-	font-size: 11pt;
-	/* push down footer to bottom of page when there is too little content. */
-	height: 100%;
+	font-size: 14px;
 }
 code, code *, pre, pre *, .monospace {
 	font-family: "DejaVu Sans Mono", "Liberation Mono", Consolas, "Courier New", Courier, monospace;
@@ -32,42 +35,38 @@ a img {
 }
 
 /* Help Text */
-p.help {
-	font-size: 0.70em;
-	line-height: 0.70em;
-}
-p.help, .helpNormal {
+.help {
+	font-size: 0.80rem;
+	line-height: 0.80rem;
 	white-space: normal;
 	color: #606060;		/* Keep it, for old web browsers */
 	color: rgba(0,0,0,.6);
-}
-.helpNotWide {
-	max-width: 40em;
+	vertical-align: middle;
 }
 
 /* Used in template.xhtml */
 #messagesAndContent {
     min-height: 100%;
     padding-left: 30px;
-    padding-right: 15px;
+    padding-right: 30px;
 }
 #contentBlock {
-    padding-top: 7px;
-    padding-bottom: 40px;
+    padding-top: 10px;
+    padding-bottom: 10px;
 }
 #footerBlock {
     position: relative;
-    margin-top: -47px;
-    height: 40px;
-    padding-left: 30px;
-    padding-right: 15px;
-    clear: both;
-    text-align: center;
+    bottom: 2.5rem;
+    height: 2.5rem;
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
 }
 #footerInner {
-    line-height: 40px;
+    line-height: 2rem;
     vertical-align: middle;
-    height: 40px;
+    height: 2rem;
 }
 #modalBlock {
     position: fixed;
@@ -90,104 +89,6 @@ p.help, .helpNormal {
     border: 1px solid #aeaeae;
     border-radius: 5px;
 }
-
-/*--------------------------------------------------------------------------*/
-/* TOP BANNER */
-#topFrame {
-	display: block;
-	height: 100px;
-	width: 100%;
-	margin: 0;
-	padding: 0;
-	border: none;
-}
-
-/*--------------------------------------------------------------------------*/
-/* NAVIGATION */
-
-body#menu {
-	margin: 0em;
-	padding: 0em;
-	background-color: #FFF;
-	color: #000;
-}
-
-#navigation {
-	margin: 0em;
-	padding: .75em .75em .75em 1.25em;
-	background-color: #EEE;
-	font-family: Verdana, Arial, Helvetica, Geneva, sans-serif;
-	font-size: 9pt;
-	font-weight: bold;
-	border-radius: 0em 1em 1em 0em;
-	-o-border-radius: 0em 1em 1em 0em;
-	-moz-border-radius: 0em 1em 1em 0em;
-	-khtml-border-radius: 0em 1em 1em 0em;
-	-webkit-border-radius: 0em 1em 1em 0em;
-	
-	width: 17em;
-	float: left;
-}
-
-#navigation ul {
-	margin: 0em;
-	padding: 0em;
-}
-#navigation li {
-	list-style-type: none;
-}
-
-#navigation .section {
-	margin: .5em 0em .75em 0em;
-}
-#navigation li.section strong, #navigation .section-header {
-	font-size: 11pt;
-	text-shadow: .1em .1em .2em rgba(0,0,0,.2);
-	-o-text-shadow: .1em .1em .2em #BBB;
-	-moz-text-shadow: .1em .1em .2em rgba(0,0,0,.2);
-	-khtml-text-shadow: .1em .1em .2em #BBB;
-	-webkit-text-shadow: .1em .1em .2em rgba(0,0,0,.2);
-}
-#navigation li.section ul, #navigation .section-content {
-	margin-top: .25em;
-}
-
-#navigation a {
-	display: block;
-	padding: .15em .25em .15em .4em;
-	margin-left: -.3em;
-	padding-left: .4em;
-	border-left: 0px none transparent;
-    text-decoration: none;
-}
-#navigation ul ul a, #navigation .section-content a {
-	margin-left: 0em;
-	padding-left: 1em;
-	border-left: .5em solid transparent;
-}
-#navigation .misc-section-header {
-	display: none;
-}
-
-#navigation a:link,
-#navigation a:visited {
-	background-color: transparent;
-	border-color: transparent;
-	color: #00A;
-}
-#navigation a:hover,
-#navigation a:focus,
-#navigation a:active {
-	background-color: #FFF;
-	border-color: #E77;
-	color: #A00;
-	box-shadow: .15em .15em .45em rgba(0,0,0,.2);
-	-o-box-shadow: .15em .15em .45em #BBB;
-	-moz-box-shadow: .15em .15em .45em rgba(0,0,0,.2);
-	-khtml-box-shadow: .15em .15em .45em #BBB;
-	-webkit-box-shadow: .15em .15em .45em rgba(0,0,0,.2);
-}
-
 
 /*--------------------------------------------------------------------------*/
 /* HEADER & FOOTER */
@@ -215,43 +116,31 @@ body#header {
 	-webkit-text-shadow: .04em .04em 0em rgba(0,0,0,.1);
 }
 #header div#banner img {
-	max-height: 84px;
-	margin-top: 0px;
+	max-height: 60px;
+	margin: 10px;
 }
 #header div#banner span {
 	vertical-align: 5px;
 	font-size: .8em;
 }
 
-/* --- Footer */
-div#footer {
-	margin-top: 1.5em;
-	text-align: center;
-}
-#footer a:link,
-#footer a:visited {
-	color: #00A;
-	text-decoration: none;
-}
-#footer a:hover,
-#footer a:focus,
-#footer a:active {
-	color: #A00;
-	text-decoration: underline;
-}
-
-
 /*--------------------------------------------------------------------------*/
 /* CONTENT */
+#page-content-wrapper {
+    min-height: 100vh;
+    padding-bottom: 2.5rem; /* footer height */
+    overflow: auto;
+}
+
 .main-wrapper {
-	margin: .5em 1em .5em 18em;
+	margin: 1em auto;
 }
 
 h1 {
-	margin-top: 0em;
-	margin-bottom: .2em;
+	margin-top: 0;
+	margin-bottom: 1em;
 	text-align: left;
-	font-size: 2em;
+	font-size: 2rem;
 	color: #284E81;
 	text-shadow: .05em .05em 0em rgba(0,0,0,.1);
 	-o-text-shadow: .05em .05em 0em #DDD;
@@ -263,35 +152,39 @@ h2 {
 	margin-top: .5em;
 	margin-bottom: .5em;
 	text-align: left;
-	font-size: 1.5em;
+	font-size: 1.6rem;
 	color: #284E81;
 }
 h3 {
 	margin-top: .5em;
 	margin-bottom: 0em;
 	text-align: left;
-	font-size: 1.2em;
+	font-size: 1.2rem;
 	color: #000;
 }
 h4 {
 	margin-top: .5em;
 	margin-bottom: 0em;
 	text-align: left;
-	font-size: 1em;
+	font-size: 1rem;
 	color: #000;
 }
+h4.margin-bottom {
+	margin:0 0 .5em 0;
+}
 a {
+	color:#000000;
 	background-color: transparent;
 	text-decoration: none;
 }
 a:link,
 a:visited {
-	color: #00A;
+	color: #000000;
 }
 a:hover,
 a:focus,
 a:active {
-	color: #A00;
+	color: #284E81;
 }
 input,
 textarea,
@@ -301,7 +194,7 @@ select {
 input[type=obligatory] {
 	font-size: 11pt;
 	box-shadow: 0 0 5px rgba(255, 157, 20, 1);
-    -webkit-box-shadow: 0 0 5px rgba(255, 157, 20, 1); 
+    -webkit-box-shadow: 0 0 5px rgba(255, 157, 20, 1);
     -moz-box-shadow: 0 0 5px rgba(255, 157, 20, 1);
     -o-box-shadow: 0 0 5px #FF9D14;
 	border: 1px solid rgba(255, 157, 20, 0.8);
@@ -339,7 +232,7 @@ input.selectButton.disabled {
 }
 input.selectButton.selected {
 	border: 2px solid #666;
-	padding: 0px 4px;
+	padding: .5rem .5rem;
 	background: #66c;
 	color: #fff;
 	/* Parsed if supported by the browser */
@@ -357,7 +250,7 @@ input.selectButton.enabled:hover {
 	color: HighlightText;
 }
 input[type=number] {
-    height: 1em;
+    height: 1.6em;
 }
 div.message {
 	margin-top: 1.0em;
@@ -369,13 +262,12 @@ div.message {
 
 /* --- Tables */
 table {
-	font-size: 1em;
+	font-size: 1rem;
 }
 table th,
 table td {
 	margin: 0px;
-	padding: 2px 3px;
-	border: none;
+	padding: .5rem .5rem;
 	vertical-align: top;
 }
 table h3 {
@@ -394,6 +286,7 @@ table.grid td {
 	margin: 0px;
 	padding: 2px 3px;
 	border: 1px solid #2E5A94;
+	font-size: 1rem !important;
 }
 /* nested table */
 table.grid table td {
@@ -428,29 +321,38 @@ form table fieldset {
 
 /* --- Forms: System Configurations titles */
 table .titles {
-	font-size: 1.05em;
+	font-size: 1rem;
 	font-weight: bold;
 }
 
 /* --- Forms: Help */
 table .help {
-/*	display: none;		/* Hide all in-line help */
 	line-height: 1.40em;
 	white-space: normal;
-/*	font-size: .9em;	/* Smaller font size */
-	color: #606060;		/* Keep it, for old web browsers */
+	font-size: .8rem;
+	font-weight:normal;
+	margin: .2em .1em;
+
+	color: #606060;
 	color: rgba(0,0,0,.6);
 }
-table p.help {
-	margin: .2em .1em;
+
+table label {
+	font-size: .9rem;
+	vertical-align: middle;
 }
-table span.help {
-}
+
 /* Add End-Entity */
 table#addendentity .help {
 	font-size: .8em;
 }
-
+table .warning {
+    line-height: 1.40em;
+    white-space: normal;
+/*  font-size: .9em;    /* Smaller font size */
+    color: #E15E66;     /* Keep it, for old web browsers */
+    color: rgba(224,0,0,.6);
+}
 
 /* --- Forms: Grid */
 
@@ -467,22 +369,8 @@ table.grid tfoot tr:active {
 }
 
 /* Columns */
-.gridColumn1 {
-	white-space: nowrap;
-}
-.gridColumn2 {
-	white-space: nowrap;
-}
 .gridCenter {
 	text-align: center;
-}
-.gridColumnRight {
-	text-align: right;
-	width: 50%;
-}
-.gridColumnLeft {
-	text-align: left;
-	vertical-align: middle;
 }
 
 /* --- Forms: List/Actions */
@@ -512,7 +400,7 @@ table.edit-bottom,
 table.edit-ctnd,
 table.edit {
 	margin: .75em -2px 0em -2px;
-	border-spacing: 3px 1px;
+	border-spacing: 3px 3px;
 }
 table.subsection,
 table.edit-bottom {
@@ -525,17 +413,45 @@ table.edit-top tr td,
 table.edit-ctnd tr td,
 table.edit-bottom tr td,
 table.edit tr td {
-	padding: .25em .5em;
-	line-height: 1.60em;
+	border: 1px solid rgba(0, 0, 0, .08);
+	padding: .6rem .6rem;
 }
 /* Columns */
 .editColumn1 {
 	width: 35%;
 	text-align: right;
+	font-weight: 700;
+}
+.editColumnEE1 {
+	width: 45%;
+	font-weight: 700;
+	text-align: right;
+	word-wrap: break-word;
+	word-break: break-all;
+}
+.editColumnEE2 {
+	width: 55%;
+	text-align: left;
+	word-wrap: break-word;
+	word-break: break-all;
+}
+.viewEeColumn1 {
+	width: 50%;
+	font-weight: 700;
+	text-align: right;
+	word-wrap: break-word;
+	word-break: break-all;
+}
+.viewEeColumn2 {
+	width: 50%;
+	text-align: left;
+	word-wrap: break-word;
+	word-break: break-all;
 }
 .editColumnSystem1 {
 	width: 35%;
-	text-align: left;
+	text-align: right;
+	font-weight: 700;
 }
 .editColumn2 {
 	width: 65%;
@@ -563,7 +479,7 @@ table.edit tr td {
 	width: 10%;
 	text-align: center;
 	vertical-align: middle;
-} 
+}
 .editColumn-eeProfile2 {
 	width: 40%;
 	text-align: right;
@@ -572,39 +488,12 @@ table.edit tr td {
 	width: 50%;
 	text-align: left;
 }
-.column1-cafunctions {
-	width: 15%;
-	text-align: center;
-	vertical-align: middle;
-} 
-.column2-cafunctions {
-	width: 30%;
-	text-align: center;
-	vertical-align: middle;
-}
-.column3-cafunctions {
-	width: 55%;
-	text-align: left;
-}
-.fixEditColumn1 {
-	width: 360px;
-	min-width: 360px;
-	text-align: left
-}
-.fixEditColumn2 {
-	width: auto;
-	text-align: left
-}
-
 .column-checkbox1 {
 	width: 3%;
 	text-align: left;
 }
 .column-checkbox2 {
 	width: 15%;
-	text-align: left;
-}
-.column-checkbox3 {
 	text-align: left;
 }
 .column-align-right {
@@ -614,7 +503,6 @@ table.edit tr td {
 	width: 16.5%;
 	text-align: left;
 }
-
 
 /* Titles (and Sections) */
 table tr.section td,
@@ -638,9 +526,9 @@ table.edit-top tr:first-child td,
 table.edit tr:first-child td,
 table.edit-bottom tr.section td,
 table.edit tr.section td {
-	background-color: #FEEECD;
-	border-top: 3px solid #FEDD9A;
-	color: #A00;
+	background-color: #f8f9fa;
+	border: 1px solid #e9ecef;
+	color: #284E81;
 }
 table.edit-top tr:first-child td.field,		/* For JSF */
 table.edit tr:first-child td.field {
@@ -648,9 +536,9 @@ table.edit tr:first-child td.field {
 }
 table.edit-bottom tr:last-child td,
 table.edit tr:last-child td {
-	background-color: #FEEECD;
-	border-bottom: 3px solid #FEDD9A;
-	color: #A00;
+	background-color: #f8f9fa;
+	border: 1px solid #e9ecef;
+	color: #495057;
 }
 /* Titles */
 table.edit-top tr.title td,
@@ -691,7 +579,7 @@ table.view-top {
 
 table.view tr td,
 table.view-top tr td {
-	padding: .15em .5em !important;
+	padding: .5em .5em !important;
 	line-height: 1.4em;
 }
 
@@ -743,6 +631,39 @@ table.edit table tr td {
 	color: #000 !important;
 }
 
+table tr td table tbody tr:nth-child(n+2) td input,
+table tr td table tbody tr:nth-child(n+2) input,
+table tr td table tbody tr:nth-child(n+2) td select,
+table tr td table tbody tr:nth-child(n+2) select {
+	margin-top:5px !important;
+}
+
+table tr td table tbody tr td {
+	vertical-align: middle;
+}
+
+table tr td table tbody tr td input:nth-child(n+2) {
+	margin-left:5px !important;
+}
+
+table.action tr td select,
+table.action tr td input,
+table.action tr td textarea,
+table.edit-top tr td select,
+table.edit-top tr td input,
+table.edit-top tr td textarea,
+table.edit-bottom tr td select,
+table.edit-bottom tr td input,
+table.edit-bottom tr td textarea,
+table.edit tr td select,
+table.edit tr td input,
+table.edit tr td textarea {
+	font-size: .9rem !important;
+}
+
+table.hideEmpty tr td:empty {
+	display: none;
+}
 
 /* --- Forms: Search/Results */
 table.search tr td {
@@ -848,16 +769,29 @@ table.results table.actions tbody tr:active {
 /* CONTENT > PAGES */
 
 /* --- Page: Home */
-h3#welcome {
+h2#welcome {
 	color: #2E5A94;
 	text-shadow: .1em .1em .15em rgba(0,0,0,.1);
 	-o-text-shadow: .1em .1em .15em #DDD;
 	-moz-text-shadow: .1em .1em .15em rgba(0,0,0,.1);
 	-khtml-text-shadow: .1em .1em .15em #DDD;
 	-webkit-text-shadow: .1em .1em .15em rgba(0,0,0,.1);
+    margin-top: 0;
 }
 div#information {
 	margin-top: .5em;
+}
+#information > table > tbody > tr > td {
+    padding: 0.3rem 1rem 0.3rem 0;
+    line-height: 1.5rem;
+}
+/* Aligns icons with the text */
+#information > table > tbody > tr > td img {
+    vertical-align: middle;
+    margin-right: 0.2rem;
+}
+#information .warning {
+	color: #FF0000;
 }
 div#home {
 	margin-top: 1.5em;
@@ -867,22 +801,17 @@ div#home {
 	padding: 0em;
 }
 div.status {
-	margin: 0em 1em 0em 0em;
+	margin: 0;
 }
 div.status h4 {
-	margin: 0px;
-	padding: 3px 4px;
-	background: #5B8CCD none;
-	border: 1px solid #2E5A94;
-	border-bottom: 0px none;
-	border-radius: .8em .8em 0em 0em;
-	-o-border-radius: .8em .8em 0em 0em;
-	-moz-border-radius: .8em .8em 0em 0em;
-	-khtml-border-radius: .8em .8em 0em 0em;
-	-webkit-border-radius: .8em .8em 0em 0em;
-	color: #FFF;
-	font-size: small;
+	font-weight: 700;
+	vertical-align: middle;
+	margin: 0;
+	padding: 1rem 1rem;
+	background: #fb4c2f none;
+	color: #FFFFFF;
 }
+
 div.status h4 a:link,
 div.status h4 a:visited,
 div.status h4 a:hover,
@@ -893,11 +822,13 @@ div.status h4 a:active {
 }
 div.status table {
 	width: 100%;
+	border: 1px solid #e9ecef;
 }
 div.status h4,
 div.status table th,
 div.status table td {
 	white-space: nowrap;
+	border: 0;
 }
 div.status table td.ca-status,
 div.status table td.crl-status,
@@ -909,13 +840,15 @@ div.status table td img {
 	height: 16px;
 	margin-top: .1em;
 }
+div.status table.grid tr:hover {
+	background: #FFF;
+}
+
+div.status table.grid tbody tr td {
+	padding: 1em;
+}
 
 /* --- Page: CA > CryptoTokens */
-form#cryptotokens table {
-	border-collapse: collapse;
-	right: auto; /* ??? */
-	left: auto;
-}
 form#cryptotokens img.statusIcon {
 	border-width: 0;
 }
@@ -995,7 +928,6 @@ select option.cvcoption_header {
     padding: 3px;
     color: #000;
 }
-.commandButtonExport  {margin-left: 10px;}
 
 /*---------Page CA > Publishers -------------------*/
 .cloneButton {margin-right: 10px;}
@@ -1008,6 +940,12 @@ table#endentityprofile.edit tr td:first-child {
 }
 table#endentityprofile.edit tr td input[name="textfieldpassword"] {
 	margin-bottom: .1em;
+}
+
+.missingEmailConfiguration {
+	display: block;
+	max-width: 250px;
+	word-wrap: break-word;
 }
 
 /* --- Page: RA > Add End-Entity */
@@ -1154,6 +1092,17 @@ table#config tr td:first-child {
 	vertical-align: top;
 }
 
+.protocolStatus {
+	white-space: nowrap;
+}
+
+.protocolStatus img {
+	width: 16px;
+	height: 16px;
+	border-width: 0;
+	margin: 0 0.2em 0.1em 0.2em;
+	vertical-align: middle;
+}
 
 /* --- Login page */
 .loginPage {
@@ -1174,19 +1123,45 @@ table#config tr td:first-child {
 	margin-top: 3ex;
 }
 
+/* --- Search end entity page */
+.searchEndEntityTable button {
+	margin-right: .5em;
+}
+
+/* --- Publisher Queue page */
+.publisherQueueTable input {
+	margin-right: .5em;
+}
+/* --- PkiMetal Validator */
+.linter-profiles {
+	max-height: 20em;
+	max-width: 40em;
+	overflow: scroll;
+}
+.linter-profiles.ui-selectmanycheckbox.layout-line-direction.ui-grid-responsive > div {
+	display: block;
+}
 /*--------------------------------------------------------------------------*/
 /* TABLES */
 
-.Row0, #Row0 { color: black; font-size: 9pt; background-color: #F7F9FF; }
-.Row1, #Row1 { color: black; font-size: 9pt; background-color: #E5ECFF; }
+.Row0, #Row0 {
+	color: #495057;
+	font-size: .9rem;
+	background-color: #fbfcfc;
+}
 
-.RowAlt0, #RowAlt0 { color: black; font-size: 9pt; background-color: #F8F0FA; }
-.RowAlt1, #RowAlt1 { color: black; font-size: 9pt; background-color: #E6E6FA; }
+.Row1, #Row1 {
+	color: #495057;
+	font-size: .9rem;
+	background-color: #FFFFFF;
+}
+
+.RowAlt0, #RowAlt0 { color: black; font-size: .9rem; background-color: #F8F0FA; }
+.RowAlt1, #RowAlt1 { color: black; font-size: .9rem; background-color: #E6E6FA; }
 
 .label { vertical-align: top; text-align: right; }
 .field { vertical-align: top; text-align: left; }
 
-.listCaption { font-weight: bold; font-size: 1.2em; text-align: left; background-color: #5B8CCD; color: #FFF; padding-left: .25em; }
 .listHeader { color: #777; font-size: 1.1em; font-weight: bold; text-align: left; }
 
 .subheader { color: #777; font-size: 0.7em; font-weight: bold; text-align: left; }
@@ -1228,11 +1203,11 @@ table#config tr td:first-child {
 }
 
 /* --- Table: My Preferences */
-.myPreferencesColumn { 
-    text-align: left; 
-    width: 50%; 
+.myPreferencesColumn {
+    text-align: left;
+    width: 50%;
 }
-    
+
 /* --- Table: SUP > Logs */
 
 td#InfoRow0 { color: black; font-size: 9pt; background-color: white; }
@@ -1287,9 +1262,6 @@ body.popup {
 .popup table {
 	width: 100%;
 	border: 0px none;
-}
-.popup table tr td {
-	padding: .1em .3em;
 }
 /* Titles (and Sections) */
 .popup table tr.section td,
@@ -1354,19 +1326,19 @@ body.popup {
 }
 
 .mandatory {
-	border:2px solid #FFC300;
+	border:2px solid #D32F2F !important;
 }
 
 .smallHelp {
 	line-height: 1.4em;
-	font-size: 0.70em;
+	font-size: 0.7rem;
 	white-space: normal;
 	color: #606060;		/* Keep it, for old web browsers */
 	color: rgba(0,0,0,.6);
 }
 
-.alert, .errorMessage { color: red; font-size: 11pt; font-weight: bold; background-color: white; }
-.info { color: black; font-size: 11pt; font-weight: bold; background-color: white; }
+.alert, .errorMessage { color: red; font-size: 11pt; font-weight: bold; background-color: white; white-space: pre-line; }
+.info { color: black; font-size: 11pt; font-weight: bold; background-color: white; white-space: pre-line; }
 
 .commandLink { font-size: 9pt; font-weight: bold; text-decoration: none; text-align: right; margin-left: .5em; margin-right: .5em; }
 .commandButton { font-size: 9pt; margin-top: 2em; margin-bottom: 2em; vertical-align: bottom;}
@@ -1438,13 +1410,6 @@ a.button:active {
 	position: relative;
 	top: 1px;
 }
-.infoMessage {
-	font-style: italic;
-	padding: 0.5em;
-	border-radius: 0.3em;
-	background: #fcfcfc;
-	margin-bottom: 1em;
-}
 .propertyTable {
 	border: 0px;
 	right: auto;
@@ -1496,28 +1461,312 @@ a.button:active {
 .expandOnClick:focus { width: 100%; display: inline; overflow: auto; color:#000000; white-space: pre-wrap; cursor: pointer; }
 .expandOnClick:focus:after { content: ""; }
 
-/* 
- * Cards for the EJBCA Configuration Checker. Based on the CSS template from WC3.
- * https://www.w3schools.com/howto/howto_css_cards.asp
- */
-.card {
-    box-shadow: 0 2px 4px 0 rgba(0,0,0,0.2);
-    transition: 0.3s;
-    border-radius: 3px;
-    margin-top: 10px;
-    padding: 10px;
-    width: 250px;
-    font-size: 0.8em;
-}
-
-.card:hover { box-shadow: 0 4px 8px 0 rgba(0,0,0,0.2); }
-.card.prio-info { background-color: #b3ecff; }
-.card.prio-warn { background-color: #ffcc00; }
-.card.prio-error { background-color: #ff8566; }
-
 /* Line break stack traces */
 .preformatted {
     white-space: pre-wrap;
+}
+
+/* Set on document.documentElement */
+.waiting { cursor: wait; opacity: 0.5; }
+.waiting input { cursor: wait; }
+
+/* PrimeFaces class adjustments: START */
+
+/* Restore vertical centering of row content in PrimeFaces DataTables */
+.ui-datatable table td {
+    vertical-align: middle;
+}
+
+.ui-datatable table td img.status {
+	vertical-align: text-bottom;
+	margin-right: 0.5rem;
+	border: 0;
+	max-width: 16px;
+	max-height: 16px;
+}
+
+.ui-datatable table td a, .ui-panelgrid-cell a {
+	color: #000000;
+}
+
+.ui-datatable table td a:hover, .ui-panelgrid-cell a:hover{
+	text-decoration: underline;
+}
+
+.no-header thead {
+	display: none;
+}
+
+/* Remove cell focus borders */
+.ui-datatable-data td[role="gridcell"]:focus {
+    outline: none;
+    outline-offset: 0;
+    border: 1px solid rgba(0,0,0,.08);
+}
+
+.ui-datatable .ui-datatable-data tr td.custom-padding {
+	padding: 0.5em;
+}
+
+body .ui-panelgrid .ui-panelgrid-cell {
+	padding: 0.5em 0.5em 0.5em 0;
+}
+
+/* Match the file upload button style to the plain PrimeFaces buttons  */
+input[type="file"] {
+    color: #495057;
+    background: #fff;
+    border: 1px solid #ced4da;
+    outline: none;
+    font-size: 1rem;
+    border-radius: 4px;
+}
+
+input[type="file"]:hover {
+    border-color: #2196f3;
+}
+
+input[type="file"]::file-selector-button {
+    background-color: #fff;
+    color: #495057;
+    border: none;
+    border-right: 1px solid #ced4da;
+    height: 100%;
+    padding: calc(0.5rem + 0.5px);
+}
+
+input[type="file"]::file-selector-button:hover {
+    background-color: #f5f5f5;
+}
+
+/* Make sure old-styled elements are shown as disabled */
+input[type="button"]:disabled:not(.ui-state-disabled),
+input[type="text"]:disabled:not(.ui-state-disabled),
+input[type="password"]:disabled:not(.ui-state-disabled),
+select:disabled:not(.ui-state-disabled),
+textarea:disabled:not(.ui-state-disabled) {
+    opacity: 0.6;
+    border: 1px solid rgba(0,0,0,0.3);
+}
+
+/* Add some margins to checkboxes */
+
+.ui-chkbox {
+	display: inline-flex;
+	align-items: center;
+	vertical-align: middle;
+	margin: 0 5px 0 0 !important;
+	width: auto;
+	height: auto
+}
+
+.ui-selectbooleancheckbox + label .ui-outputlabel-label {
+    vertical-align: middle;
+}
+
+/* Align text in the table footer */
+
+body .ui-datatable .ui-datatable-footer {
+	text-align: right;
+}
+
+.no-summary > span.ui-message-info-summary {
+    margin: 0;
+}
+
+#infoMessage .ui-messages-info-icon,
+#warnMessage .ui-messages-warn-icon,
+#errorMessage .ui-messages-error-icon {
+    margin-top: -0.2rem !important;
+}
+
+.ui-messages-error:has(ul li:nth-child(2)) .ui-messages-error-icon,
+.ui-messages-warn:has(ul li:nth-child(2)) .ui-messages-warn-icon,
+.ui-messages-info:has(ul li:nth-child(2)) .ui-messages-info-icon {
+    display: none;
+}
+
+.ui-messages-error:has(ul li:nth-child(2)) ul,
+.ui-messages-warn:has(ul li:nth-child(2)) ul,
+.ui-messages-info:has(ul li:nth-child(2)) ul {
+    list-style-type: disc;
+    padding-left: 1rem;
+}
+
+.ui-datatable table td.verticalAlignTop {
+	vertical-align: top;
+}
+
+.display-block {
+	display:block;
+}
+
+.ui-chkbox .ui-chkbox-label {
+	font-size: .9rem;
+}
+
+table.ui-md-1, table.ui-md-2, table.ui-md-3, table.ui-md-4, table.ui-md-5, table.ui-md-6, table.ui-md-7, table.ui-md-8, table.ui-md-9, table.ui-md-10, table.ui-md-11, table.ui-md-12 {
+	padding: 0 !important;
+}
+
+/* PrimeFaces class adjustments: END */
+
+.table-layout-auto {
+    display: table;
+}
+
+.table-layout-auto table {
+    table-layout: auto !important;
+}
+
+.table-title-column {
+    font-weight: bold;
+    max-width: 35vw;
+    min-width: 3rem;
+    word-break: break-word;
+}
+
+.vertical-padding-1 {
+    padding-top: 1rem;
+    padding-bottom: 1rem;
+}
+
+.left-padding-1 {
+	padding-left: 1rem !important;
+}
+
+.text-align-center {
+    text-align: center !important;
+}
+
+.text-align-left {
+	text-align: left !important;
+}
+
+.text-align-right {
+	text-align: right !important;
+}
+
+.action-buttons {
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+}
+
+.action-buttons input[type="submit"] {
+    flex: 0 0 auto;
+    max-width: unset;
+    box-sizing: border-box;
+    white-space: nowrap;
+}
+
+.action-buttons input[type="submit"]:disabled {
+	background-color: rgba(239, 239, 239, 0.3);
+	color: lightgray;
+}
+
+.no-border,
+.no-border table {
+    border: none;
+    border-collapse: collapse;
+}
+
+.no-padding,
+.no-padding table tr td,
+table.no-padding tr td  {
+    padding: 0;
+}
+
+table.no-left-padding-1st-column td:nth-child(1),
+table.no-left-padding-1st-column th:nth-child(1) {
+    padding-left: 0;
+}
+
+.no-margin {
+    margin: 0;
+}
+
+.padding-bottom-1-rem,
+.row-padding-bottom-1-rem,
+.row-padding-bottom-1-rem table tr td,
+table.row-padding-bottom-1-rem tr td {
+    padding-bottom: 1rem;
+}
+
+.padding-top-1-rem {
+    padding-top: 1rem;
+}
+
+.margin-top-1-rem {
+    margin-top: 1rem;
+}
+
+.margin-top-half-rem {
+	margin-top: .5rem;
+}
+
+.margin-left-half-rem {
+	margin-left: .5rem;
+}
+
+.margin-right-half-rem {
+	margin-right: .5rem;
+}
+
+.cell-padding-right-1-rem,
+.cell-padding-right-1-rem table tr td {
+    padding-right: 1rem;
+}
+
+label.break-line {
+    display: block;
+}
+
+.inline-block {
+    display: inline-block;
+}
+
+.align-checkboxes {
+    text-align: left;
+    padding-left: 1rem;
+    padding-right: 1rem;
+}
+
+label.align-label > span.ui-outputlabel-label {
+    display: flex;
+    align-items: center;
+    height: 100%;
+}
+
+.form-vertical-align {
+	table-layout: auto !important;
+}
+
+.form-vertical-align td {
+	vertical-align: middle !important;
+	padding: .5rem .5rem .5rem 0 !important;
+}
+
+.form-vertical-align td:first-child {
+	vertical-align: middle !important;
+}
+
+.form-label-col {
+	width: 1%;
+	white-space: nowrap;
+}
+
+.form-label-col label {
+	font-size: 1rem;
+}
+
+p.compositeText {
+	line-height:1.8rem;
+}
+
+.compositeKeyColor {
+	color:#284E81;
 }
 
 /*--------------------------------------------------------------------------*/

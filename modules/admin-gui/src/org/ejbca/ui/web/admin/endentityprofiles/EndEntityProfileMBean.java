@@ -12,9 +12,7 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin.endentityprofiles;
 
-import java.io.IOException;
 import java.io.Serializable;
-import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -29,20 +27,19 @@ import java.util.TreeMap;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ViewScoped;
-import javax.faces.context.FacesContext;
-import javax.faces.model.SelectItem;
-import javax.servlet.http.Part;
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
 
-import org.apache.commons.io.IOUtils;
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.math.NumberUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
+import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CAFactory;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.ca.ssh.SshCa;
@@ -50,40 +47,43 @@ import org.cesecore.certificates.certificate.certextensions.standard.CabForumOrg
 import org.cesecore.certificates.certificate.ssh.SshEndEntityProfileFields;
 import org.cesecore.certificates.crl.RevocationReasons;
 import org.cesecore.certificates.endentity.EndEntityConstants;
-import org.cesecore.certificates.util.DnComponents;
 import org.cesecore.util.ValidityDate;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
 import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
+import org.ejbca.core.model.ra.raadmin.EndEntityProfileExistsException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileNotFoundException;
 import org.ejbca.core.model.ra.raadmin.UserNotification;
 import org.ejbca.core.model.ra.raadmin.validators.RegexFieldValidator;
 import org.ejbca.ui.web.admin.BaseManagedBean;
 import org.ejbca.ui.web.jsf.configuration.EjbcaWebBean;
-import org.ejbca.util.HttpTools;
-import org.ejbca.util.PrinterManager;
 import org.ejbca.util.mail.MailSender;
+
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.KeyStoreCipher;
 
 /**
  *
  * JSF MBean backing end entity profile page.
  *
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class EndEntityProfileMBean extends BaseManagedBean implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Logger log = Logger.getLogger(EndEntityProfileMBean.class);
 
     public static final String PARAMETER_PROFILE_ID = "id";
-    private static final int MAX_TEMPLATE_FILESIZE = 2*1024*1024;
-
+    
     /** Minimum and maximum options to show for password length restriction */
     private static final int PASSWORD_LIMIT_MIN = 4;
     private static final int PASSWORD_LIMIT_MAX = 16;
     private static final int MAX_FAILED_LOGINS_DEFAULT = 3;
     private static final int NUMBER_OF_REQUESTS_MAX = 6;
+    
+    private static final String PROFILE_ALREADY_EXISTS = "EEPROFILEALREADYEXISTS";
 
     @EJB
     private AuthorizationSessionLocal authorizationSession;
@@ -95,9 +95,9 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
     private final EjbcaWebBean ejbcaWebBean = getEjbcaWebBean();
     private EndEntityProfile profiledata;
     private List<UserNotification> userNotifications;
-    private String[] printerNames = null;
     private Integer profileId;
     private String profileName;
+    private String currentProfileName;
     private boolean viewOnly;
     private final List<String> editerrors = new ArrayList<>();
     private String validityStartTime;
@@ -108,8 +108,6 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
     private List<NameComponentGuiWrapper> subjectDnComponentList = null;
     private List<NameComponentGuiWrapper> subjectAltNameComponentList;
     private List<NameComponentGuiWrapper> sshFieldList = null;
-
-    private Part templateFileUpload;
 
     public EndEntityProfileMBean() {
         super(AccessRulesConstants.REGULAR_VIEWENDENTITYPROFILES);
@@ -123,26 +121,69 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
         private final String name;
         private final boolean emailField;
         private final boolean dnsField;
+        private final boolean upnField; // upn fields also needs to have email like format eg xxx@yyy
         /** Corresponds to the removal checkboxes on the left */
         private boolean shouldRemove = false;
         /** Stores the last used validation regex in case the user mis-clicks and wants to undo */
         private String lastUsedValidationString = "";
 
-        public NameComponentGuiWrapper(final String name, final int[] field, final boolean emailField, final boolean dnsField) {
+        public NameComponentGuiWrapper(final String name, final int[] field, final boolean emailField, 
+                final boolean dnsField, final boolean upnField) {
             this.name = name;
             this.field = field;
             this.emailField = emailField;
             this.dnsField = dnsField;
+            this.upnField = upnField;
             lastUsedValidationString = getValidationString();
+        }
+        
+        public boolean isDomainOrListOfDomains() {
+            final String value = getValue();
+            return value != null && value.length() > 0 && !value.contains("@");
+        }
+        
+        public boolean isMixedListOfDomainsAndEmails() {
+            final String[] values = getValue().split(";");
+            if (values.length > 1) {
+                boolean isDomain = false;
+                boolean isEmail = false;
+                for (String value : values ) {
+                    if (value.contains("@")) {
+                        isEmail = true;
+                    } else {
+                        isDomain = true;
+                    }
+                    if (isEmail & isDomain) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        
+        public boolean isListOfEmails() {
+            final String[] values = getValue().split(";");
+            if (values.length > 1) {
+                for (String value : values ) {
+                    if (!value.contains("@") | !value.contains(".")) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return false;
         }
 
         public boolean isEmailField() {
             return emailField;
         }
 
-
         public boolean isDnsField() {
             return dnsField;
+        }
+        
+        public boolean isUpnField() {
+            return upnField;
         }
 
         public String getName() {
@@ -201,6 +242,10 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
 
         public boolean getUseEndEntityDns() {
             return dnsField && isCopy();
+        }
+        
+        public boolean getUseEndEntityUpn() {
+            return upnField && isCopy();
         }
 
         public boolean isRequired() {
@@ -269,18 +314,26 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
     private void postConstruct() {
         if (profiledata == null) {
             final String profileIdParam = FacesContext.getCurrentInstance().getExternalContext().getRequestParameterMap().get(PARAMETER_PROFILE_ID);
-            if (!NumberUtils.isNumber(profileIdParam)) {
+            if (!NumberUtils.isCreatable(profileIdParam)) {
                 throw new IllegalStateException("Internal error. Missing or invalid " + PARAMETER_PROFILE_ID + " HTTP request parameter.");
             }
             loadProfile(Integer.valueOf(profileIdParam));
-            viewOnly = !authorizationSession.isAuthorizedNoLogging(getAdmin(), AccessRulesConstants.REGULAR_EDITENDENTITYPROFILES);
+            viewOnly = FacesContext.getCurrentInstance().getExternalContext().getRequestParameterMap().get("viewonly")!=null || 
+                    !authorizationSession.isAuthorizedNoLogging(getAdmin(), AccessRulesConstants.REGULAR_EDITENDENTITYPROFILES);
         }
     }
 
     private void loadProfile(final int id) {
         profileId = id;
-        profileName = endEntityProfileSession.getEndEntityProfileName(id);
-        profiledata = endEntityProfileSession.getEndEntityProfile(id);
+        if(id==0) {
+            profileName = "";
+            profiledata = new EndEntityProfile();
+            profiledata.setAvailableCAs(caSession.getAuthorizedCaIds(getAdmin()));
+        } else {
+            profileName = endEntityProfileSession.getEndEntityProfileName(id);
+            currentProfileName = profileName;
+            profiledata = endEntityProfileSession.getEndEntityProfile(id);
+        }
         validityStartTime = ejbcaWebBean.getISO8601FromImpliedUTCOrRelative(profiledata.getValidityStartTime());
         validityEndTime = ejbcaWebBean.getISO8601FromImpliedUTCOrRelative(profiledata.getValidityEndTime());
         userNotifications = new ArrayList<>(profiledata.getUserNotifications());
@@ -301,9 +354,33 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
     public String getEndEntityProfileName() {
         return profileName;
     }
+    
+    public void setEndEntityProfileName(String profileName) {
+        this.profileName = profileName;
+    }
 
-    public int getEndEntityProfileId() {
-        return profileId;
+    public String getEndEntityProfileId() {
+        return profileId!=0 ? "" + profileId : "None";
+    }
+    
+    public boolean isSshProfile() {
+        return profiledata.getProfileType()==EndEntityProfile.PROFILE_TYPE_SSH;
+    }
+    
+    public String getEndEntityProfileType() {
+        return profiledata.getProfileType()==EndEntityProfile.PROFILE_TYPE_SSH ? "SSH" : "Default";
+    }
+    
+    public void setEndEntityProfileTypeDefault() {
+        if (!isViewOnly()) {
+            profiledata.setProfileType(EndEntityProfile.PROFILE_TYPE_DEFAULT);
+        }
+    }
+    
+    public void setEndEntityProfileTypeSsh() {
+        if (!isViewOnly()) {
+            profiledata.setProfileType(EndEntityProfile.PROFILE_TYPE_SSH);
+        }
     }
 
     // PASSWORD, USERNAME AND EMAIL
@@ -327,6 +404,16 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
     public String getUsername() {
         return profiledata.getUsernameDefault();
     }
+
+    public String getUsernamePrefix() {
+        return profiledata.getUsernamePrefix();
+    }
+
+    public void setUsernamePrefix(final String usernamePrefix) { profiledata.setUsernamePrefix(usernamePrefix); }
+
+    public String getUsernameSuffix() { return profiledata.getUsernameSuffix(); }
+
+    public void setUsernameSuffix(final String usernameSuffix) { profiledata.setUsernameSuffix(usernameSuffix); }
 
     public void setUseValidationForUsername(final boolean useValidation) {
         profiledata.setUseValidationForUsername(useValidation);
@@ -581,7 +668,7 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
             for (int[] field : fieldDataList) {
                 final String fieldName = ejbcaWebBean.getText(DnComponents.getLanguageConstantFromProfileId(field[EndEntityProfile.FIELDTYPE]));
                 final boolean isEmailField = EndEntityProfile.isFieldOfType(field[EndEntityProfile.FIELDTYPE], DnComponents.DNEMAILADDRESS);
-                components.add(new NameComponentGuiWrapper(fieldName, field, isEmailField, false));
+                components.add(new NameComponentGuiWrapper(fieldName, field, isEmailField, false, false));
             }
             subjectDnComponentList = components;
         }
@@ -598,7 +685,7 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
             }
             for (int[] field : fieldDataList) {
                 final String fieldName = ejbcaWebBean.getText(SshEndEntityProfileFields.getLanguageKey(field[EndEntityProfile.FIELDTYPE]));
-                principals.add(new NameComponentGuiWrapper(fieldName, field, false, false));
+                principals.add(new NameComponentGuiWrapper(fieldName, field, false, false, false));
             }
             sshFieldList = principals;
         }
@@ -643,6 +730,13 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
             }
         }
         sshFieldList = null; // reload state from profile
+    }
+
+    public List<SelectItem> getSshVerifyRequiredOptions() {
+        final List<SelectItem> options = new ArrayList<>();
+        options.add(new SelectItem(true, ejbcaWebBean.getText("BOOL_TRUE")));
+        options.add(new SelectItem(false, ejbcaWebBean.getText("BOOL_FALSE")));
+        return options;
     }
 
     // OTHER SUBJECT ATTRIBUTES
@@ -702,7 +796,8 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
                 final String fieldName = ejbcaWebBean.getText(DnComponents.getLanguageConstantFromProfileId(field[EndEntityProfile.FIELDTYPE]));
                 final boolean isEmailField = EndEntityProfile.isFieldOfType(field[EndEntityProfile.FIELDTYPE], DnComponents.RFC822NAME);
                 final boolean isDnsField = EndEntityProfile.isFieldOfType(field[EndEntityProfile.FIELDTYPE], DnComponents.DNSNAME);
-                final NameComponentGuiWrapper guiWrapper = new NameComponentGuiWrapper(fieldName, field, isEmailField, isDnsField);
+                final boolean isUpnField = EndEntityProfile.isFieldOfType(field[EndEntityProfile.FIELDTYPE], DnComponents.UPN);
+                final NameComponentGuiWrapper guiWrapper = new NameComponentGuiWrapper(fieldName, field, isEmailField, isDnsField, isUpnField);
                 if (EndEntityProfile.isFieldOfType(field[EndEntityProfile.FIELDTYPE], DnComponents.UPN)) {
                     guiWrapper.setHelpText(ejbcaWebBean.getText("ALT_MS_UPN_HELP"));
                 }
@@ -761,7 +856,7 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
             }
             for (int[] field : fieldDataList) {
                 final String fieldName = ejbcaWebBean.getText(DnComponents.getLanguageConstantFromProfileId(field[EndEntityProfile.FIELDTYPE]));
-                components.add(new NameComponentGuiWrapper(fieldName, field, false, false));
+                components.add(new NameComponentGuiWrapper(fieldName, field, false, false, false));
             }
             subjectDirectoryAttributesComponentList = components;
         }
@@ -823,7 +918,7 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
 
     public List<SelectItem> getAllCasWithAnyCaOption() {
         final List<SelectItem> list = new ArrayList<>();
-        list.add(new SelectItem(SecConst.ALLCAS, ejbcaWebBean.getText("ANYCA")));
+        list.add(new SelectItem(CAConstants.ALLCAS, ejbcaWebBean.getText("ANYCA")));
         list.addAll(getAllCas());
         return list;
     }
@@ -872,6 +967,22 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
 
     public void setAvailableTokenTypes(final Collection<Integer> tokenTypes) {
         profiledata.setAvailableTokenTypes(tokenTypes);
+    }
+    
+    public List<SelectItem> getAvailableP12Ciphers() {
+        final List<SelectItem> ciphers = new ArrayList<>();
+        for(KeyStoreCipher keyStoreCipher : KeyStoreCipher.values()) {
+            ciphers.add(new SelectItem(keyStoreCipher, keyStoreCipher.getLabel()));
+        }
+        return ciphers;
+    }
+    
+    public void setP12Cipher(final KeyStoreCipher keyStoreCipher) {
+        profiledata.setP12Cipher(keyStoreCipher);
+    }
+    
+    public KeyStoreCipher getP12Cipher() {
+        return profiledata.getP12Cipher();
     }
 
     // OTHER CERTIFICATE DATA
@@ -1105,6 +1216,14 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
     public void setRevocationReasonModifiable(boolean modifiable) {
         profiledata.setIssuanceRevocationReasonModifiable(modifiable);
     }
+    
+    public boolean isRevocationReasonDefault() {
+        return profiledata.isIssuanceRevocationReasonDefault();
+    }
+
+    public void setRevocationReasonDefault(boolean defaultValue) {
+        profiledata.setIssuanceRevocationReasonDefault(defaultValue);
+    }
 
     public boolean getUseSendNotification() {
         return profiledata.isSendNotificationUsed();
@@ -1123,7 +1242,7 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
     }
 
     public boolean isNotificationAdded() {
-        return getUserNotifications().size() > 0;
+        return !getUserNotifications().isEmpty();
     }
 
     public void addNotification() {
@@ -1170,134 +1289,48 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
     public void setSendNotificationRequired(boolean isRequired) {
         profiledata.setSendNotificationRequired(isRequired);
     }
-
-    public boolean isUsePrintUserData() {
-        return profiledata.getUsePrinting();
-    }
-
-    public void setUsePrintUserData(boolean use) {
-        profiledata.setUsePrinting(use);
-    }
-
-    public boolean isPrintUserDataDefault() {
-        return profiledata.getPrintingDefault();
-    }
-
-    public void setPrintUserDataDefault(boolean printDefault) {
-        profiledata.setPrintingDefault(printDefault);
-    }
-
-    public boolean isPrintUserDataRequired() {
-        return profiledata.getPrintingRequired();
-    }
-
-    public void setPrintUserDataRequired(boolean printRequired) {
-        profiledata.setPrintingRequired(printRequired);
-    }
-
-    public List<SelectItem> getPrinters() {
-        if (printerNames == null) {
-            printerNames = PrinterManager.listPrinters();
+    
+    private void validateEndEntityProfileName() {
+        profileName = profileName.trim();
+        if (StringUtils.isBlank(getEndEntityProfileName())) {
+            editerrors.add(ejbcaWebBean.getText("EEPROFILENAMEREQUIRED"));
+        } else if (!StringTools.checkFieldForLegalChars(getEndEntityProfileName())) {
+            editerrors.add(ejbcaWebBean.getText("ONLYCHARACTERS"));
+        } else if ("EMPTY".equals(getEndEntityProfileName())) {
+            editerrors.add(ejbcaWebBean.getText("EEPROFILENAMEFORBIDDEN"));
         }
-        final List<SelectItem> printersReturned = new ArrayList<>();
-        if (printerNames.length == 0) {
-            printersReturned.add(new SelectItem(null, ejbcaWebBean.getText("ERRORNOPRINTERFOUND")));
-        } else {
-            for (final String printerName : printerNames) {
-                printersReturned.add(new SelectItem(printerName, printerName));
-            }
-        }
-        return printersReturned;
-    }
-
-    public String getCurrentPrinter() {
-        return profiledata.getPrinterName();
-    }
-
-    public void setCurrentPrinter(final String printerName) {
-        profiledata.setPrinterName(StringUtils.defaultString(printerName));
-    }
-
-    public List<SelectItem> getNumberOfCopies() {
-        final List<SelectItem> numberOfCopiesReturned = new ArrayList<>();
-        for (int copyInt = 0; copyInt < 5; copyInt++) {
-            numberOfCopiesReturned.add(new SelectItem(copyInt, String.valueOf(copyInt)));
-        }
-        return numberOfCopiesReturned;
-    }
-
-    public int getCurrentNumberCopies() {
-        return profiledata.getPrintedCopies();
-    }
-
-    public void setCurrentNumberCopies(int numberOfCopies) {
-        profiledata.setPrintedCopies(numberOfCopies);
-    }
-
-    public String getCurrentTemplate() {
-        final String currentTemplate = profiledata.getPrinterSVGFileName();
-        if (StringUtils.isEmpty(currentTemplate)) {
-            return ejbcaWebBean.getText("NOTEMPLATEUPLOADED");
-        } else {
-            return currentTemplate;
-        }
-    }
-
-    public Part getTemplateFileUpload() {
-        return templateFileUpload;
-    }
-
-    public void setTemplateFileUpload(final Part templateFileUpload) {
-        this.templateFileUpload = templateFileUpload;
-    }
-
-    public void uploadTemplate() {
-        log.trace(">uploadTemplate");
-        if (templateFileUpload == null) {
-            log.debug("Template file was null");
-            addErrorMessage("YOUMUSTSELECT");
-            return;
-        }
-        byte[] contents = null;
-        if (templateFileUpload.getSize() > MAX_TEMPLATE_FILESIZE) {
-            addErrorMessage("TEMPLATEUPLOADFAILED");
-            return;
-        }
-        try {
-            contents = IOUtils.toByteArray(templateFileUpload.getInputStream(), templateFileUpload.getSize());
-        } catch (IOException e) {
-            log.info("Caught exception when trying to get template file upload", e);
-        }
-        final String filename = HttpTools.getUploadFilename(templateFileUpload);
-        if (contents == null || contents.length == 0 || StringUtils.isEmpty(filename)) {
-            log.info("No template file uploaded, or empty file.");
-            addErrorMessage("TEMPLATEUPLOADFAILED");
-            return;
-        }
-        if (log.isDebugEnabled()) {
-            log.debug("Uploaded template of " + contents.length + " bytes");
-        }
-        final String contentsString = new String(contents, StandardCharsets.UTF_8);
-        profiledata.setPrinterSVGData(contentsString);
-        profiledata.setPrinterSVGFileName(filename);
-        log.trace("<uploadTemplate");
     }
 
     /**
      * Performs validation for fields that cannot be validated using JSF validators or required attributes.
      */
     private void validateProfile() {
+        validateEndEntityProfileName();
         validateUsernameRegex();
 
         // E-mail
         if (profiledata.isEmailUsed() && !profiledata.isEmailModifiable() && StringUtils.isEmpty(profiledata.getEmailDomain())) {
             editerrors.add(ejbcaWebBean.getText("EMAILEMPTYNONMODIFIABLE"));
         }
+        
+        // Password strength
+        if (profiledata.useAutoGeneratedPasswd() && (profiledata.getAutoGenPwdStrength() < profiledata.getMinPwdStrength())) {
+            editerrors.add(ejbcaWebBean.getText("AUTOGENPWTOOWEAK"));
+        }
+        
         // Subject DN, SAN and Subject Directory Attributes
         validateNameComponents(getSubjectDnComponentList());
         validateNameComponents(getSubjectAltNameComponentList());
         validateNameComponents(getSubjectDirectoryAttributeComponentList());
         validateUseCnForDnsName(getSubjectAltNameComponentList(), getSubjectDnComponentList());
+        validateUpnCopy();
+        
+        // Ssh fields
+        if(profiledata.isProfileTypeSsh()) {
+            validateNameComponents(getSshFieldList());
+            validateSshCriticalOptions();
+        }
+        
         // Available Certificate Profiles
         final List<Integer> availableCertProfs = profiledata.getAvailableCertificateProfileIds();
         if (!availableCertProfs.contains(profiledata.getDefaultCertificateProfile())) {
@@ -1305,7 +1338,7 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
         }
         // Available CAs
         final List<Integer> availableCas = profiledata.getAvailableCAs();
-        if (!availableCas.contains(SecConst.ALLCAS) && !availableCas.contains(profiledata.getDefaultCA())) {
+        if (!availableCas.contains(CAConstants.ALLCAS) && !availableCas.contains(profiledata.getDefaultCA())) {
             editerrors.add(ejbcaWebBean.getText("DEFAULTAVAILABLECA"));
         }
         // Token types
@@ -1317,12 +1350,6 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
         if (!ejbcaWebBean.getGlobalConfiguration().getEnableKeyRecovery()) {
             profiledata.setKeyRecoverableUsed(false);
             profiledata.setKeyRecoverableRequired(false);
-        }
-        // Printing
-        if (profiledata.getUsePrinting()) {
-            if (StringUtils.isEmpty(profiledata.getPrinterName())) {
-                editerrors.add(ejbcaWebBean.getText("MUSTSELECTPRINTER"));
-            }
         }
         // Validity time
         final String startTime = profiledata.getValidityStartTime();
@@ -1373,6 +1400,26 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
             validateFieldRegex(profiledata.getUsernameDefaultValidation(), "Username");
         }
     }
+    
+    private void validateSshCriticalOptions() {
+        if(StringUtils.isBlank(profiledata.getSshForceCommand()) && !profiledata.isSshForceCommandModifiable()) {
+            editerrors.add(ejbcaWebBean.getText("SUBJECTDNFIELDEMPTY") + " " + SshEndEntityProfileFields.SSH_CRITICAL_OPTION_FORCE_COMMAND_CERT_PROP);
+        }
+        
+        if(StringUtils.isBlank(profiledata.getSshSourceAddress()) && !profiledata.isSshSourceAddressModifiable()) {
+            editerrors.add(ejbcaWebBean.getText("SUBJECTDNFIELDEMPTY") + " " + SshEndEntityProfileFields.SSH_CRITICAL_OPTION_SOURCE_ADDRESS_CERT_PROP);
+        }
+        
+    }
+    
+    private void validateUpnCopy() {
+        for(int i=0; i<profiledata.getNumberOfField(DnComponents.UPN); i++) {
+            if(profiledata.getCopy(DnComponents.UPN, i) && profiledata.getValue(DnComponents.UPN, i).contains(";")) {
+                editerrors.add( "UPN with copy CN should not contain multiple possible values "
+                        + "separate by ';': " + profiledata.getValue(DnComponents.UPN, i));
+            }
+        }
+    }
 
     private void validateNameComponents(final List<NameComponentGuiWrapper> list) {
         for (final NameComponentGuiWrapper component : list) {
@@ -1385,6 +1432,21 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
                 } else {
                     editerrors.add(ejbcaWebBean.getText("SUBJECTDNFIELDEMPTY") + " " + name);
                 }
+            }
+            // SAN e-mail with list of domains and e-mails = invalid 
+            if (component.isEmailField() && component.isMixedListOfDomainsAndEmails() && !component.isModifiable()) {
+                editerrors.add(ejbcaWebBean.getText("EMAILDEFAULTWITHLISTMUSTNOTINCLUDEDOMAINSANDEMAILS"));
+            }
+            // SAN e-mail with domain (domain.de) or list of domains (domain1.de;domain2.de;...) + non-modifiable = invalid 
+            if (component.isEmailField() && component.isDomainOrListOfDomains() && !component.isModifiable()) {
+                editerrors.add(ejbcaWebBean.getText("EMAILDEFAULTWITHDOMAINONLYMUSTBEMODIFIABLE"));
+            }
+            // SAN e-mail with list of e-mails and size > 1 (m@domain1.de;m@domain2.de;...) + modifiable = invalid
+            if (component.isEmailField() && component.isListOfEmails() && component.isModifiable()) {
+                editerrors.add(ejbcaWebBean.getText("EMAILDEFAULTWITHLISTOFEMAILSMUSTBEUNMODIFIABLE"));
+            }
+            if (component.isEmailField() && !component.isRequired() && !component.isModifiable() && StringTools.isValidEmail(component.getValue())) {
+                editerrors.add(ejbcaWebBean.getText("EMAILDEFAULTWITHEMAILMUSTBEMODIFIABLEOROPTIONAL"));
             }
             if (component.isUseValidation()) {
                 validateFieldRegex(component.getValidationString(), name);
@@ -1420,8 +1482,8 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
     }
 
     public void cleanUpUnused() {
-        if (profiledata.getAvailableCAs().contains(SecConst.ALLCAS)) {
-            profiledata.setAvailableCAs(new ArrayList<>(Collections.singletonList(SecConst.ALLCAS)));
+        if (profiledata.getAvailableCAs().contains(CAConstants.ALLCAS)) {
+            profiledata.setAvailableCAs(new ArrayList<>(Collections.singletonList(CAConstants.ALLCAS)));
         }
         if (!profiledata.isEmailUsed()) {
             profiledata.setEmailRequired(false);
@@ -1453,10 +1515,6 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
             profiledata.setSendNotificationRequired(false);
             profiledata.setSendNotificationDefault(false);
         }
-        if (!profiledata.getUsePrinting()) {
-            profiledata.setPrintingRequired(false);
-            profiledata.setPrintingDefault(false);
-        }
     }
 
     /** Sets fields that need special handling */
@@ -1482,9 +1540,36 @@ public class EndEntityProfileMBean extends BaseManagedBean implements Serializab
         log.trace(">saveProfile");
         clearMessages();
         setSpecialFields();
-        validateProfile();
+        validateProfile();        
         if (editerrors.isEmpty()) {
             cleanUpUnused();
+            if (profileId==0) {
+                try {
+                    profileName = profileName.trim();
+                    endEntityProfileSession.addEndEntityProfile(getAdmin(), profileName, profiledata);
+                } catch (EndEntityProfileExistsException e) {
+                    addErrorMessage(PROFILE_ALREADY_EXISTS);
+                    return;
+                } catch (AuthorizationDeniedException e) {
+                    addNonTranslatedErrorMessage(e);
+                    return;
+                }
+                log.debug("Successfully added End Entity Profile");
+                redirect("editendentityprofiles.xhtml", EndEntityProfilesMBean.PARAMETER_PROFILE_SAVED, profileName);
+                log.trace("<saveProfile: success"); 
+            }
+            if (!profileName.equals(currentProfileName)) {
+                try {
+                    endEntityProfileSession.renameEndEntityProfile(getAdmin(), currentProfileName, profileName);
+                    log.debug("Renamed End Entity Profile");
+                } catch (EndEntityProfileExistsException e) {
+                    addErrorMessage(PROFILE_ALREADY_EXISTS);
+                    return;
+                } catch (AuthorizationDeniedException e) {
+                    addNonTranslatedErrorMessage(e);
+                    return;
+                }
+            }
             endEntityProfileSession.changeEndEntityProfile(getAdmin(), profileName, profiledata);
             log.debug("Successfully edited End Entity Profile");
             redirect("editendentityprofiles.xhtml", EndEntityProfilesMBean.PARAMETER_PROFILE_SAVED, profileName);

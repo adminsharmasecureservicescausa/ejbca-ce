@@ -25,9 +25,11 @@ import java.util.List;
 
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extensions;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.cesecore.certificates.certificate.request.PKCS10RequestMessage;
 import org.cesecore.certificates.certificate.request.RequestMessage;
-import org.cesecore.util.CertTools;
+
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Holder for a modified Pkcs10RequestMessage
@@ -69,7 +71,7 @@ public class Pkcs10RequestDnAdapter implements RequestMessage {
 		if ( name==null ) {
 			return null;
 		}
-		return CertTools.stringToBCDNString(name.toString());
+		return DnComponents.stringToBCDNString(name.toString());
 	}
 	@Override
 	public X500Name getRequestX500Name() {
@@ -104,6 +106,10 @@ public class Pkcs10RequestDnAdapter implements RequestMessage {
 			NoSuchAlgorithmException, NoSuchProviderException {
 		return this.original.getRequestPublicKey();
 	}
+    @Override
+    public SubjectPublicKeyInfo getRequestSubjectPublicKeyInfo() {
+        return this.original.getRequestSubjectPublicKeyInfo();
+    }
 	@Override
 	public boolean verify() throws InvalidKeyException,
 			NoSuchAlgorithmException, NoSuchProviderException {

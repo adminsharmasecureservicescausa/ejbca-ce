@@ -12,30 +12,29 @@
  *************************************************************************/
 package org.ejbca.core.ejb.ca.publisher;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.jndi.JndiConstants;
 import org.ejbca.core.model.ca.publisher.BasePublisher;
 import org.ejbca.core.model.ca.publisher.PublisherConnectionException;
 import org.ejbca.core.model.ca.publisher.PublisherDoesntExistsException;
+import org.ejbca.core.model.ca.publisher.PublisherException;
 import org.ejbca.core.model.ca.publisher.PublisherExistsException;
 
 import java.util.Map;
 
 /**
- * @version $Id$
  *
  */
 
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "PublisherProxySessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class PublisherProxySessionBean implements PublisherProxySessionRemote {
 
@@ -59,7 +58,7 @@ public class PublisherProxySessionBean implements PublisherProxySessionRemote {
     }
 
     @Override
-    public int getPublisherId(String name) {
+    public Integer getPublisherId(String name) {
         return publisherSession.getPublisherId(name);
     }
 
@@ -80,9 +79,14 @@ public class PublisherProxySessionBean implements PublisherProxySessionRemote {
     }
 
     @Override
-    public void renamePublisher(AuthenticationToken admin, String oldname, String newname) throws PublisherExistsException, AuthorizationDeniedException {
+    public void renamePublisher(AuthenticationToken admin, String oldname, String newname) throws PublisherExistsException, AuthorizationDeniedException, PublisherDoesntExistsException {
         publisherSession.renamePublisher(admin, oldname, newname);
 
+    }
+
+    @Override
+    public void validateInput(int publisherId) throws PublisherException {
+        publisherSession.validateInput(publisherId);
     }
 
     @Override
@@ -95,17 +99,4 @@ public class PublisherProxySessionBean implements PublisherProxySessionRemote {
         publisherSession.flushPublisherCache();
     }
 
-    @Override
-    public void internalChangePublisherNoFlushCache(String name, BasePublisher publisher) throws AuthorizationDeniedException {
-        PublisherData htp = PublisherData.findByName(entityManager, name);
-        if (htp != null) {
-            htp.setPublisher(publisher);
-        }
-    }
-
-    @Override
-    public int adhocUpgradeTo6_3_1_1() {
-        return publisherSession.adhocUpgradeTo6_3_1_1();
-    }
-    
 }

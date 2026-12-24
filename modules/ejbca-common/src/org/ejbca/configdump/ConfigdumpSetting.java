@@ -16,6 +16,7 @@ import java.io.File;
 import java.io.Serializable;
 import java.text.ParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -23,7 +24,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 
 /**
  * Data class containing settings for configuration dump.
@@ -41,12 +42,14 @@ public class ConfigdumpSetting implements Serializable {
     public enum ItemType {
 
         ACMECONFIG("acme-config", "ACMECONFIG"),
+        AUTOENROLLMENTCONFIG("autoenrollment-config","AUTOENROLLMENTCONFIG"),
         CA("certification-authorities", "CA"),
         CRYPTOTOKEN("crypto-tokens", "CRYPTOTOKEN"),
         PUBLISHER("publishers", "PUBLISHER"),
         APPROVALPROFILE("approval-profiles", "Approval Profile"),
         CERTPROFILE("certificate-profiles", "CERTPROFILE"),
         EEPROFILE("end-entity-profiles", "EEPROFILE"),
+        EEPROFILECONFIG("end-entity-profiles", "EEPROFILECONFIG"),
         SERVICE("services", "Services"),
         ROLE("admin-roles", "ROLE"),
         KEYBINDING("internal-key-bindings", "KEYBINDING"),
@@ -58,9 +61,16 @@ public class ConfigdumpSetting implements Serializable {
         ESTCONFIG("est-config", "ESTCONFIG"),
         VALIDATOR("validators", "Validator"),
         CTLOG("ct-logs", "CT Log"),
+        CTCONFIG("ct-logs", "Global CT Configuration"),
         EXTENDEDKEYUSAGE("extended-key-usage", "EXTENDEDKEYUSAGE"),
         CERTEXTENSION("custom-certificate-extensions", "CERTEXTENSION"),
-        OAUTHKEY("trusted-oauth-providers", "OAUTHKEY");
+        OAUTHKEY("trusted-oauth-providers", "OAUTHKEY"),
+        AVAILABLEPROTOCOLS("available-protocols", "AVAILABLEPROTOCOLS"),
+        EXTERNALACCOUNTBINDING("external-account-bindings", "EXTERNALACCOUNTBINDINGS"),
+        GLOBALCESECORECONFIG("system-config", "GLOBALCESECORECONFIG"),
+        OAUTH("oauth-configuration", "OAUTH"),
+        CACONFIG("certification-authorities", "CA Configuration"),
+        GLOBALCONFIG("system-config", "GLOBALCONFIG");
         // Unimplemented:
         // ENDENTITY, SYSCONFIG, CMPCONFIG, PEERCONFIG
 
@@ -77,6 +87,17 @@ public class ConfigdumpSetting implements Serializable {
         public String getName() {
             return name;
         }
+
+        public static Optional<ItemType> fromSubdirectory(final String subdirectory) {
+            return Arrays.stream(values())
+                    .filter(itemType -> subdirectory.equals(itemType.getSubdirectory()))
+                    .findAny();
+        }
+
+        public static ItemType fromSubdirectoryOrName(final String itemTypeString){
+            return ItemType.fromSubdirectory(itemTypeString).orElseGet(() -> ItemType.valueOf(itemTypeString));
+        }
+
     }
 
     public enum ProcessingMode {
@@ -191,16 +212,18 @@ public class ConfigdumpSetting implements Serializable {
     private List<ConfigdumpPattern> excludedAnyType = new ArrayList<>();
     private boolean ignoreErrors;
     private boolean ignoreWarnings;
+    private boolean expandVariables;
     private NonInteractiveMode nonInteractiveMode = NonInteractiveMode.NONE;
     private ProcessingMode processingMode;
     private OverwriteMode overwriteMode = OverwriteMode.NONE;
     private ResolveReferenceMode resolveReferenceMode = ResolveReferenceMode.NO_RESOLUTION_SET;
     private Map<ConfigdumpItem<?>, OverwriteMode> overwriteResolutions = new HashMap<>();
-    private Map<ConfigdumpItem<?>, ResolveReferenceMode> resolveReferenceModeResolutions = new HashMap<>();
-    private Map<ConfigdumpItem<?>, String> passwords = new HashMap<>();
+    private final Map<ConfigdumpItem<?>, ResolveReferenceMode> resolveReferenceModeResolutions = new HashMap<>();
+    private final Map<ConfigdumpItem<?>, Map<String, String>> passwords = new HashMap<>();
     private boolean initializeCas;
     private boolean exportDefaults;
     private boolean exportExternalCas = true; // needs to be true in import mode, or overwrite detection will not work
+    private boolean exportCasForPeerImport;
     private ConfigdumpType configdumpType = ConfigdumpType.FILESYSTEM;
     private byte[] importData;  // will be null if configdumpType == FILESYSTEM
 
@@ -231,6 +254,16 @@ public class ConfigdumpSetting implements Serializable {
     public void setIncluded(Map<ItemType, List<ConfigdumpPattern>> included) {
         this.included = included;
     }
+    
+    public void addIncludedPattern(ItemType itemType, ConfigdumpPattern pattern) {
+        if(this.included==null) {
+            this.included = new HashMap<ItemType, List<ConfigdumpPattern>> ();
+        }
+        if(!this.included.containsKey(itemType)) {
+            this.included.put(itemType, new ArrayList<ConfigdumpPattern>());
+        }
+        this.included.get(itemType).add(pattern);
+    }
 
     public void setExcluded(Map<ItemType, List<ConfigdumpPattern>> excluded) {
         this.excluded = excluded;
@@ -259,7 +292,15 @@ public class ConfigdumpSetting implements Serializable {
     public void setIgnoreWarnings(final boolean ignoreWarnings) {
         this.ignoreWarnings = ignoreWarnings;
     }
-    
+
+    public boolean getExpandVariables() {
+        return expandVariables;
+    }
+
+    public void setExpandVariables(final boolean expandVariables) {
+        this.expandVariables = expandVariables;
+    }
+
     public NonInteractiveMode getNonInteractiveMode() {
         return nonInteractiveMode;
     }
@@ -335,7 +376,7 @@ public class ConfigdumpSetting implements Serializable {
     public void setExportExternalCas(final boolean exportExternalCas) {
         this.exportExternalCas = exportExternalCas;
     }
-
+    
     public boolean isIncluded(final ItemType type, final String nameStr) {
         
         final List<ConfigdumpPattern> includeList = included.get(type);
@@ -378,11 +419,14 @@ public class ConfigdumpSetting implements Serializable {
         return true;
     }
 
-    public void putPassword(final ConfigdumpItem<?> configdumpItem, final String password) {
-        passwords.put(configdumpItem, password);
+    public void putPassword(final ConfigdumpItem<?> configdumpItem, final String field, final String password) {
+        if(!passwords.containsKey(configdumpItem)){
+            passwords.put(configdumpItem, new HashMap<>());
+        }
+        passwords.get(configdumpItem).put(field, password);
     }
 
-    public Optional<String> getPasswordFor(final ConfigdumpItem<?> configdumpItem) {
+    public Optional<Map<String,String>> getPasswordFor(final ConfigdumpItem<?> configdumpItem) {
         return Optional.ofNullable(passwords.get(configdumpItem));
     }
 
@@ -400,5 +444,13 @@ public class ConfigdumpSetting implements Serializable {
 
     public void setImportData(byte[] importData) {
         this.importData = importData;
+    }
+
+    public boolean isExportCasForPeerImport() {
+        return exportCasForPeerImport;
+    }
+
+    public void setExportCasForPeerImport(boolean exportCasForPeerImport) {
+        this.exportCasForPeerImport = exportCasForPeerImport;
     }
 }

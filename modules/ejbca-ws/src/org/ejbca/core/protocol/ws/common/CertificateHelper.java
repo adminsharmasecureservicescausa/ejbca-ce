@@ -16,8 +16,9 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 
 import org.cesecore.certificates.certificate.CertificateConstants;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
+
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
 
 /**
  * Class used to generate a java.security.Certificate from a 
@@ -40,7 +41,11 @@ public class CertificateHelper {
 	 * Indicates that the requester want a BASE64 encoded pkcs7 with the complete chain in the CertificateResponse object.
 	 */
 	public static final String RESPONSETYPE_PKCS7WITHCHAIN = "PKCS7WITHCHAIN";
-	
+	/**
+     * Indicates that the CMC full PKI response(MSAE key archival) in the CertificateResponse object.
+     */
+    public static final String RESPONSETYPE_CMC_FULL_PKI = "CMCFULLPKI";
+    
 	/**
 	 * Request data types for WS
 	 */
@@ -54,6 +59,7 @@ public class CertificateHelper {
 	 * Method that builds a certificate from the data in the WS response.
 	 * @param certificateData byte array with base64 encoded Certificate type
 	 * @return Certificate
+	 * @throws CertificateException if {@code certificateData} can not be decoded
 	 */
 	public static Certificate getCertificate(byte[] certificateData) throws CertificateException{
         Certificate retval = CertTools.getCertfromByteArray(Base64.decode(certificateData), Certificate.class); 

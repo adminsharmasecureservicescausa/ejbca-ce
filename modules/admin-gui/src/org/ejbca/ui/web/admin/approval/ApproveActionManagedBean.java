@@ -23,17 +23,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ViewScoped;
-import javax.faces.context.FacesContext;
-import javax.faces.event.ActionEvent;
-import javax.faces.model.ListDataModel;
-import javax.faces.model.SelectItem;
+import jakarta.ejb.EJB;
+import jakarta.faces.event.ActionEvent;
+import jakarta.faces.model.ListDataModel;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
 
 import org.apache.log4j.Logger;
-import org.apache.myfaces.renderkit.html.util.AddResource;
-import org.apache.myfaces.renderkit.html.util.AddResourceFactory;
 import org.cesecore.authentication.AuthenticationFailedException;
 import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -41,18 +38,19 @@ import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.internal.InternalResources;
 import org.cesecore.roles.AccessRulesHelper;
-import org.cesecore.roles.Role;
 import org.cesecore.roles.RoleInformation;
 import org.cesecore.roles.management.RoleSessionLocal;
-import org.cesecore.roles.member.RoleMember;
+import org.cesecore.roles.member.RoleMemberDataSessionLocal;
 import org.cesecore.roles.member.RoleMemberSessionLocal;
 import org.cesecore.util.ui.DynamicUiProperty;
 import org.cesecore.util.ui.PropertyValidationException;
 import org.ejbca.core.ejb.approval.ApprovalExecutionSessionLocal;
 import org.ejbca.core.ejb.approval.ApprovalProfileSessionLocal;
 import org.ejbca.core.ejb.approval.ApprovalSessionLocal;
+import org.ejbca.core.ejb.ra.EndEntityExistsException;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionLocal;
 import org.ejbca.core.model.approval.AdminAlreadyApprovedRequestException;
 import org.ejbca.core.model.approval.Approval;
@@ -75,13 +73,14 @@ import org.ejbca.util.query.ApprovalMatch;
 import org.ejbca.util.query.BasicMatch;
 import org.ejbca.util.query.IllegalQueryException;
 import org.ejbca.util.query.Query;
+import org.primefaces.PrimeFaces;
 
 /**
  * Session scoped bean for displaying information about an approval request.
  *
  */
 @ViewScoped
-@ManagedBean(name="approvalActionManagedBean")
+@Named("approvalActionManagedBean")
 public class ApproveActionManagedBean extends BaseManagedBean {
     private static final long serialVersionUID = 1940920496104779323L;
     private static final Logger log = Logger.getLogger(ApproveActionManagedBean.class);
@@ -121,7 +120,8 @@ public class ApproveActionManagedBean extends BaseManagedBean {
     private RoleSessionLocal roleSession;
     @EJB
     private RoleMemberSessionLocal roleMemberSession;
-
+    @EJB
+    private RoleMemberDataSessionLocal roleMemberDataSession;
     @EJB
     private AuthorizationSessionLocal authorizationSession;
     @EJB
@@ -150,9 +150,14 @@ public class ApproveActionManagedBean extends BaseManagedBean {
 	private HashMap<Integer, String> statustext = null;
 	private Map<Integer, Action> partitionActions;
 
-	private ListDataModel<ApprovalPartitionProfileGuiObject> partitionsAuthorizedToView = null;
+	// partitionsAuthorizedToViewList is the backing object for partitionsAuthorizedToView.  
+	// partitionsAuthorizedToView should only be accessed via getPartitionsAuthorizedToView
+	// to ensure correct initialization
+	private transient ListDataModel<ApprovalPartitionProfileGuiObject> partitionsAuthorizedToView = null;
+	private List<ApprovalPartitionProfileGuiObject> partitionsAuthorizedToViewList= null;
 	private Set<Integer> partitionsAuthorizedToApprove = null;
-	private ListDataModel<ApprovalPartitionProfileGuiObject> previousPartitions = null;
+	
+	private transient ListDataModel<ApprovalPartitionProfileGuiObject> previousPartitions = null;
 
 	public HashMap<Integer, String> getStatusText(){
 	    if(statustext == null){
@@ -208,7 +213,7 @@ public class ApproveActionManagedBean extends BaseManagedBean {
     }
 
     public Action getActionForPartition() {
-        Action result = getPartitionActions().get(partitionsAuthorizedToView.getRowData().getPartitionId());
+        Action result = getPartitionActions().get(getPartitionsAuthorizedToView().getRowData().getPartitionId());
         if(result != null) {
             return result;
         } else {
@@ -233,7 +238,7 @@ public class ApproveActionManagedBean extends BaseManagedBean {
     }
 
     public void setActionForPartition(final Action action) {
-        getPartitionActions().put(partitionsAuthorizedToView.getRowData().getPartitionId(), action);
+        getPartitionActions().put(getPartitionsAuthorizedToView().getRowData().getPartitionId(), action);
     }
 
     public String saveState(ActionEvent event) {
@@ -242,7 +247,7 @@ public class ApproveActionManagedBean extends BaseManagedBean {
         if (approvalDataVO != null) {
             ApprovalRequest approvalRequest = approvalDataVO.getApprovalRequest();
             ApprovalProfile storedApprovalProfile = approvalRequest.getApprovalProfile();
-            for (Iterator<ApprovalPartitionProfileGuiObject> iter = partitionsAuthorizedToView.iterator(); iter.hasNext(); ) {
+            for (Iterator<ApprovalPartitionProfileGuiObject> iter = getPartitionsAuthorizedToView().iterator(); iter.hasNext(); ) {
                 boolean isRejected = false;
                 ApprovalPartitionProfileGuiObject approvalPartitionGuiObject = iter.next();
                 Integer partitionId = approvalPartitionGuiObject.getPartitionId();
@@ -276,7 +281,7 @@ public class ApproveActionManagedBean extends BaseManagedBean {
                     } catch (ApprovalRequestExpiredException e) {
                         addErrorMessage("APPROVALREQUESTEXPIRED");
                         closeWindow = false;
-                    } catch (ApprovalRequestExecutionException e) {
+                    } catch (ApprovalRequestExecutionException | EndEntityExistsException e) {
                         addErrorMessage("ERROREXECUTINGREQUEST");
                         closeWindow = false;
                     } catch (AuthorizationDeniedException | AuthenticationFailedException e) {
@@ -326,13 +331,7 @@ public class ApproveActionManagedBean extends BaseManagedBean {
     }
 
     private void closeWindow() {
-        //Hack for closing the window after saving
-        FacesContext facesContext = FacesContext.getCurrentInstance();
-        //Add the Javascript to the rendered page's header for immediate execution
-        AddResource addResource = AddResourceFactory.getInstance(facesContext);
-        //Think of a better solution and you're free to implement it.
-        addResource.addInlineScriptAtPosition(facesContext, AddResource.HEADER_BEGIN, "window.close();");
-        //I'm so, so sorry. I have dishonored my dojo.
+        PrimeFaces.current().executeScript("window.close();");
     }
 
     public void setUniqueId(int uniqueId) {
@@ -423,22 +422,18 @@ public class ApproveActionManagedBean extends BaseManagedBean {
             if (approvalProfile != null) {
                 ApprovalStep step = approvalProfile.getFirstStep();
                 ApprovalStep currentStep = getCurrentStep();
+                List<RoleDataDto> rolesTokenIsMemberOf = roleSession.getRolesAuthenticationTokenIsMemberOf(getAdmin());
                 while (step != null) {
                     if (currentStep != null && step.equals(currentStep)) {
                         break;
                     }
                     for (ApprovalPartition approvalPartition : step.getPartitions().values()) {
-                        try {
-                            if (approvalDataVOView.getApprovalProfile().canViewPartition(getAdmin(), approvalPartition)) {
-                                authorizedPartitions.add(new ApprovalPartitionProfileGuiObject(
-                                        approvalDataVOView.getApprovalProfile().getApprovalProfileTypeIdentifier(),
-                                        approvalPartition.getPartitionIdentifier(),
-                                        approvalPartition.getProperty(PartitionedApprovalProfile.PROPERTY_NAME).getValueAsString(),
-                                        getPartitionProperties(approvalPartition)));
-                            }
-                        } catch (AuthenticationFailedException e) {
-                            //We shouldn't have gotten here in the UI with an invalid token
-                            throw new IllegalStateException("Trying to perform an approval with an invalid authenticatin token.", e);
+                        if (approvalDataVOView.getApprovalProfile().canView(rolesTokenIsMemberOf, approvalPartition)) {
+                            authorizedPartitions.add(new ApprovalPartitionProfileGuiObject(
+                                    approvalDataVOView.getApprovalProfile().getApprovalProfileTypeIdentifier(),
+                                    approvalPartition.getPartitionIdentifier(),
+                                    approvalPartition.getProperty(PartitionedApprovalProfile.PROPERTY_NAME).getValueAsString(),
+                                    getPartitionProperties(approvalPartition)));
                         }
                     }
                     step = approvalDataVOView.getApprovalProfile().getStep(step.getNextStep());
@@ -456,17 +451,19 @@ public class ApproveActionManagedBean extends BaseManagedBean {
      */
     public ListDataModel<ApprovalPartitionProfileGuiObject> getApprovalPartitions() {
         if (partitionsAuthorizedToView == null) {
-            List<ApprovalPartitionProfileGuiObject> authorizedPartitions = new ArrayList<>();
-            partitionsAuthorizedToApprove = new HashSet<>();
-            //Make sure we're not reading stale data
-            final ApprovalProfile approvalProfile = approvalProfileSession.getApprovalProfile(approvalDataVOView.getApprovalProfile().getProfileId());
-            if (getCurrentStep() != null) {
-                final ApprovalStep approvalStep = approvalProfile.getStep(getCurrentStep().getStepIdentifier());
-                for (Integer approvalPartitionId : getCurrentStep().getPartitions().keySet()) {
-                    ApprovalPartition approvalPartition = approvalStep.getPartition(approvalPartitionId);
-                    if (approvalPartition != null) {
-                        try {
-                            if (approvalDataVOView.getApprovalProfile().canViewPartition(getAdmin(), approvalPartition)) {
+            if (partitionsAuthorizedToViewList == null) {
+                List<ApprovalPartitionProfileGuiObject> authorizedPartitions = new ArrayList<>();
+                partitionsAuthorizedToApprove = new HashSet<>();
+                //Make sure we're not reading stale data
+                final ApprovalProfile approvalProfile = approvalProfileSession
+                        .getApprovalProfile(approvalDataVOView.getApprovalProfile().getProfileId());
+                if (getCurrentStep() != null) {
+                    final ApprovalStep approvalStep = approvalProfile.getStep(getCurrentStep().getStepIdentifier());
+                    List<RoleDataDto> roles = roleSession.getRolesAuthenticationTokenIsMemberOf(getAdmin());
+                    for (Integer approvalPartitionId : getCurrentStep().getPartitions().keySet()) {
+                        ApprovalPartition approvalPartition = approvalStep.getPartition(approvalPartitionId);
+                        if (approvalPartition != null) {
+                            if (approvalProfile.canView(roles, approvalPartition)) {
                                 final DynamicUiProperty<? extends Serializable> nameProperty = approvalPartition
                                         .getProperty(PartitionedApprovalProfile.PROPERTY_NAME);
                                 authorizedPartitions.add(new ApprovalPartitionProfileGuiObject(
@@ -474,20 +471,17 @@ public class ApproveActionManagedBean extends BaseManagedBean {
                                         approvalPartition.getPartitionIdentifier(), nameProperty != null ? nameProperty.getValueAsString() : "-",
                                         getPartitionProperties(approvalPartition)));
                             }
-                            if (approvalDataVOView.getApprovalProfile().canApprovePartition(getAdmin(), approvalPartition)) {
+                            if (approvalProfile.canApprove(roles, approvalPartition)) {
                                 partitionsAuthorizedToApprove.add(approvalPartition.getPartitionIdentifier());
                             }
-                        } catch (AuthenticationFailedException e) {
-                            //We shouldn't have gotten here in the UI with an invalid token
-                            throw new IllegalStateException("Trying to perform an approval with an invalid authenticatin token.", e);
                         }
                     }
                 }
+                partitionsAuthorizedToViewList = authorizedPartitions;
             }
-            partitionsAuthorizedToView = new ListDataModel<>(authorizedPartitions);
-
+            partitionsAuthorizedToView = new ListDataModel<>(partitionsAuthorizedToViewList);
         }
-        return partitionsAuthorizedToView;
+        return getPartitionsAuthorizedToView();
     }
 
     public boolean canApprovePartition(ApprovalPartitionProfileGuiObject partition) {
@@ -562,19 +556,12 @@ public class ApproveActionManagedBean extends BaseManagedBean {
                         approvalPartition.getPropertyList().get(propertyName));
                 switch (propertyClone.getPropertyCallback()) {
                 case ROLES:
-                    final List<Role> allAuthorizedRoles = roleSession.getAuthorizedRoles(getAdmin());
+                    final List<RoleDataDto> allAuthorizedRoles = roleSession.getAuthorizedRoles(getAdmin());
                     final List<RoleInformation> roleRepresentations = new ArrayList<>();
-                    for (final Role role : allAuthorizedRoles) {
+                    for (final RoleDataDto role : allAuthorizedRoles) {
                         if (AccessRulesHelper.hasAccessToResource(role.getAccessRules(), AccessRulesConstants.REGULAR_APPROVEENDENTITY)
                                 || AccessRulesHelper.hasAccessToResource(role.getAccessRules(), AccessRulesConstants.REGULAR_APPROVECAACTION)) {
-                            try {
-                                final List<RoleMember> roleMembers = roleMemberSession.getRoleMembersByRoleId(getAdmin(), role.getRoleId());
-                                roleRepresentations.add(RoleInformation.fromRoleMembers(role.getRoleId(), role.getNameSpace(), role.getRoleName(), roleMembers));
-                            } catch (AuthorizationDeniedException e) {
-                                if (log.isDebugEnabled()) {
-                                    log.debug("Not authorized to members of authorized role '"+role.getRoleNameFull()+"' (?):" + e.getMessage());
-                                }
-                            }
+                            roleRepresentations.add(new RoleInformation(role.getId(), role.getNameSpace(), role.getName()));
                         }
                     }
                     if (!roleRepresentations.contains(propertyClone.getDefaultValue())) {
@@ -686,7 +673,7 @@ public class ApproveActionManagedBean extends BaseManagedBean {
       */
     private List<RoleInformation> updateRoleMembers(final RoleInformation roleToUpdate) {
         final AuthenticationToken alwaysAllowToken = new AlwaysAllowLocalAuthenticationToken("Approval update");
-        Role role;
+        RoleDataDto role;
         try {
            role = roleSession.getRole(alwaysAllowToken, roleToUpdate.getIdentifier());
         } catch (AuthorizationDeniedException e) {
@@ -694,15 +681,10 @@ public class ApproveActionManagedBean extends BaseManagedBean {
         }
         final List<RoleInformation> roleRepresentations = new ArrayList<>();
         if (role != null) {
-            if (role.getRoleId() == roleToUpdate.getIdentifier()
+            if (role.getId() == roleToUpdate.getIdentifier()
                     && (AccessRulesHelper.hasAccessToResource(role.getAccessRules(), AccessRulesConstants.REGULAR_APPROVEENDENTITY)
                             || AccessRulesHelper.hasAccessToResource(role.getAccessRules(), AccessRulesConstants.REGULAR_APPROVECAACTION))) {
-                try {
-                    final List<RoleMember> roleMembers = roleMemberSession.getRoleMembersByRoleId(alwaysAllowToken, role.getRoleId());
-                    roleRepresentations.add(RoleInformation.fromRoleMembers(role.getRoleId(), role.getNameSpace(), role.getRoleName(), roleMembers));
-                } catch (AuthorizationDeniedException e) {
-                    throw new IllegalStateException(e);
-                }
+                roleRepresentations.add(new RoleInformation(role.getId(), role.getNameSpace(), role.getName()));
             }
         }
         return roleRepresentations;
@@ -745,4 +727,8 @@ public class ApproveActionManagedBean extends BaseManagedBean {
              log.error("Invalid propery value while setting the encoded values for property clone!" + e);
          }
      }
+
+    public ListDataModel<ApprovalPartitionProfileGuiObject> getPartitionsAuthorizedToView() {
+        return partitionsAuthorizedToView;
+    }
 }

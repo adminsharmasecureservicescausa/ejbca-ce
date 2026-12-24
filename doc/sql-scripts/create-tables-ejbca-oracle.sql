@@ -1,35 +1,3 @@
-CREATE TABLE AccessRulesData (
-    pK NUMBER(10) NOT NULL,
-    accessRule VARCHAR2(255 byte) NOT NULL,
-    isRecursive NUMBER(1) NOT NULL,
-    rowProtection CLOB,
-    rowVersion NUMBER(10) NOT NULL,
-    rule NUMBER(10) NOT NULL,
-    AdminGroupData_accessRules NUMBER(10),
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminEntityData (
-    pK NUMBER(10) NOT NULL,
-    cAId NUMBER(10) NOT NULL,
-    matchType NUMBER(10) NOT NULL,
-    matchValue VARCHAR2(255 byte),
-    matchWith NUMBER(10) NOT NULL,
-    rowProtection CLOB,
-    rowVersion NUMBER(10) NOT NULL,
-    tokenType VARCHAR2(255 byte),
-    AdminGroupData_adminEntities NUMBER(10),
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminGroupData (
-    pK NUMBER(10) NOT NULL,
-    adminGroupName VARCHAR2(255 byte) NOT NULL,
-    rowProtection CLOB,
-    rowVersion NUMBER(10) NOT NULL,
-    PRIMARY KEY (pK)
-);
-
 CREATE TABLE AdminPreferencesData (
     id VARCHAR2(255 byte) NOT NULL,
     data BLOB NOT NULL,
@@ -47,7 +15,7 @@ CREATE TABLE ApprovalData (
     endEntityProfileId NUMBER(10) NOT NULL,
     expireDate NUMBER(19) NOT NULL,
     remainingApprovals NUMBER(10) NOT NULL,
-    subjectDn VARCHAR2(255 byte),
+    subjectDn VARCHAR2(400 byte),
     email VARCHAR2(255 byte),
     reqAdminCertIssuerDn VARCHAR2(255 byte),
     reqAdminCertSn VARCHAR2(255 byte),
@@ -145,13 +113,14 @@ CREATE TABLE CertificateData (
     expireDate NUMBER(19) NOT NULL,
     issuerDN VARCHAR2(255 byte) NOT NULL,
     notBefore NUMBER(19),
+    invalidityDate NUMBER(19),
     revocationDate NUMBER(19) NOT NULL,
     revocationReason NUMBER(10) NOT NULL,
     rowProtection CLOB,
     rowVersion NUMBER(10) NOT NULL,
     serialNumber VARCHAR2(255 byte) NOT NULL,
     status NUMBER(10) NOT NULL,
-    subjectAltName VARCHAR2(2000 byte),
+    subjectAltName VARCHAR2(4000 byte),
     subjectDN VARCHAR2(400 byte) NULL,
     subjectKeyId VARCHAR2(255 byte),
     accountBindingId VARCHAR2(255 byte),
@@ -338,7 +307,7 @@ CREATE TABLE UserData (
     rowProtection CLOB,
     rowVersion NUMBER(10) NOT NULL,
     status NUMBER(10) NOT NULL,
-    subjectAltName VARCHAR2(2000 byte),
+    subjectAltName VARCHAR2(4000 byte),
     subjectDN VARCHAR2(400 byte),
     subjectEmail VARCHAR2(255 byte),
     timeCreated NUMBER(19) NOT NULL,
@@ -347,20 +316,6 @@ CREATE TABLE UserData (
     type NUMBER(10) NOT NULL,
     PRIMARY KEY (username)
 );
-
-CREATE TABLE UserDataSourceData (
-    id NUMBER(10) NOT NULL,
-    data CLOB,
-    name VARCHAR2(255 byte) NOT NULL,
-    rowProtection CLOB,
-    rowVersion NUMBER(10) NOT NULL,
-    updateCounter NUMBER(10) NOT NULL,
-    PRIMARY KEY (id)
-);
-
-alter table AccessRulesData add constraint FKABB4C1DFDBBC970 foreign key (AdminGroupData_accessRules) references AdminGroupData;
-
-alter table AdminEntityData add constraint FKD9A99EBCB3A110AD foreign key (AdminGroupData_adminEntities) references AdminGroupData;
 
 CREATE TABLE NoConflictCertificateData (
     id VARCHAR2(255 byte) NOT NULL,
@@ -373,13 +328,14 @@ CREATE TABLE NoConflictCertificateData (
     expireDate NUMBER(19) NOT NULL,
     issuerDN VARCHAR2(255 byte) NOT NULL,
     notBefore NUMBER(19),
+    invalidityDate NUMBER(19),
     revocationDate NUMBER(19) NOT NULL,
     revocationReason NUMBER(10) NOT NULL,
     rowProtection CLOB,
     rowVersion NUMBER(10) NOT NULL,
     serialNumber VARCHAR2(255 byte) NOT NULL,
     status NUMBER(10) NOT NULL,
-    subjectAltName VARCHAR2(2000 byte),
+    subjectAltName VARCHAR2(4000 byte),
     subjectDN VARCHAR2(400 byte) NULL,
     subjectKeyId VARCHAR2(255 byte),
     accountBindingId VARCHAR2(255 byte),
@@ -431,6 +387,10 @@ CREATE TABLE AcmeChallengeData (
 
 CREATE TABLE AcmeAuthorizationData (
     authorizationId VARCHAR2(255 byte) NOT NULL,
+    identifier VARCHAR(255 byte),
+    identifierType VARCHAR(20 byte),
+    expires NUMBER(19),
+    status VARCHAR(20 byte),
     orderId VARCHAR2(255 byte),
     accountId VARCHAR2(255 byte) NOT NULL,
     rawData CLOB,
@@ -440,7 +400,7 @@ CREATE TABLE AcmeAuthorizationData (
 );
 
 CREATE TABLE SctData (
-	pk VARCHAR(255 byte) NOT NULL,
+    pk VARCHAR(255 byte) NOT NULL,
     logId NUMBER(10) NOT NULL,
     fingerprint VARCHAR(255 byte) NOT NULL,
     certificateExpirationDate NUMBER(19) NOT NULL,

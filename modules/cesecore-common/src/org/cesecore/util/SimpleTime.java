@@ -13,6 +13,7 @@
  
 package org.cesecore.util;
 
+import java.io.Serializable;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,9 +30,10 @@ import org.apache.log4j.Logger;
  * Maximum time value is 292471208y 8mo 7d 7h 12m 55s 807ms
  * -> SimpleTime.getInstance(Long.MAX_VALUE).toString()
  */
-public class SimpleTime {
+public class SimpleTime implements Serializable {
 
-	public static final long MILLISECONDS_PER_YEAR = 31536000000L; // 365 days
+	private static final long serialVersionUID = 1L;
+    public static final long MILLISECONDS_PER_YEAR = 31536000000L; // 365 days
 	public static final long MILLISECONDS_PER_MONTH = 2592000000L; // 30 days
     public static final long MILLISECONDS_PER_DAY = 86400000L;
 	public static final long MILLISECONDS_PER_HOUR = 3600000L;
@@ -111,7 +113,7 @@ public class SimpleTime {
 	 * @throws Exception if unable to parse a String
 	 */
 	private SimpleTime(String time) throws Exception {
-	    setTime(parseMillies(time));
+	    setTime(parseMillis(time));
 	}
 
 	/**
@@ -123,7 +125,7 @@ public class SimpleTime {
 		if (time == null || time.trim().length()==0) {
 			time = defaultTime;
 		}
-		setTime(parseMillies(time));
+		setTime(parseMillis(time));
 	}
 	
 	/**
@@ -234,7 +236,7 @@ public class SimpleTime {
         return SimpleTime.getMilliSecondsFormat().format(millis, MILLISECONDS_FACTOR, zeroType);
     }
     
-    public static final long parseMillies(String time) throws NumberFormatException {
+    public static final long parseMillis(String time) throws NumberFormatException {
         return SimpleTime.getMilliSecondsFormat().parseMillis(time);
     }
     

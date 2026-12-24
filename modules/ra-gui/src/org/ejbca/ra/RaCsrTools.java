@@ -1,0 +1,95 @@
+/*************************************************************************
+ *                                                                       *
+ *  EJBCA Community: The OpenSource Certificate Authority                *
+ *                                                                       *
+ *  This software is free software; you can redistribute it and/or       *
+ *  modify it under the terms of the GNU Lesser General Public           *
+ *  License as published by the Free Software Foundation; either         *
+ *  version 2.1 of the License, or any later version.                    *
+ *                                                                       *
+ *  See terms of license at gnu.org.                                     *
+ *                                                                       *
+ *************************************************************************/
+ 
+ 
+package org.ejbca.ra;
+
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import org.apache.log4j.Logger;
+import org.cesecore.certificates.certificate.request.PKCS10RequestMessage;
+import org.cesecore.certificates.certificate.request.RequestMessage;
+import org.cesecore.certificates.certificate.request.RequestMessageUtils;
+import org.cesecore.certificates.certificateprofile.CertificateProfile;
+import org.ejbca.config.WebConfiguration;
+
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.validator.ValidatorException;
+import java.security.InvalidKeyException;
+import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
+import java.security.PublicKey;
+
+public class RaCsrTools {
+    private static final Logger log = Logger.getLogger(RaCsrTools.class);
+
+    public static void validateCsr(Object value, EnrollWithRequestIdBean bean, RaLocaleBean raLocaleBean,
+                                     final CertificateProfile certificateProfile, String usernameOrId, boolean isUsername) throws ValidatorException {
+        bean.setSelectedAlgorithm(null);
+        final String valueStr = value.toString();
+        if (valueStr != null && valueStr.length() > EnrollMakeNewRequestBean.MAX_CSR_LENGTH) {
+            log.info("CSR uploaded was too large: "+valueStr.length());
+            throw new ValidatorException(new FacesMessage(raLocaleBean.getMessage("enroll_invalid_certificate_request")));
+        }
+        RequestMessage certRequest = RequestMessageUtils.parseRequestMessage(valueStr.getBytes());
+        if (certRequest == null) {
+            throw new ValidatorException(new FacesMessage(raLocaleBean.getMessage("enroll_invalid_certificate_request")));
+        }
+        //Get public key algorithm from CSR and check if it's allowed in certificate profile or by PQC configuration
+        try {
+            final String keySpecification = AlgorithmTools.getKeySpecification(certRequest.getRequestPublicKey());
+            final String keyAlgorithm = AlgorithmTools.getKeyAlgorithm(certRequest.getRequestPublicKey());
+            if (AlgorithmTools.isPQC(keyAlgorithm) && !WebConfiguration.isPQCEnabled()) {
+                throw new ValidatorException(new FacesMessage(raLocaleBean.getMessage("enroll_key_algorithm_is_not_available", getKeyAlgorithmMessageString(keyAlgorithm, keySpecification))));
+            }
+            // If we have an End Entity, use this to verify that the algorithm and keyspec are allowed
+            if (certificateProfile != null) {
+                if (!certificateProfile.isKeyTypeAllowed(keyAlgorithm, keySpecification)) {
+                    throw new ValidatorException(new FacesMessage(raLocaleBean.getMessage("enroll_key_algorithm_is_not_available", keyAlgorithm + "_" + keySpecification)));
+                }
+            } else {
+                if (log.isDebugEnabled()) {
+                    log.debug("Ignoring algorithm validation on CSR because we can not find a Certificate Profile for "
+                             + (isUsername ? "user: " : "request with ID: ")
+                            + usernameOrId);
+                }
+            }
+            bean.setSelectedAlgorithm(keyAlgorithm + " " + keySpecification);
+            bean.setCertificateRequest(valueStr);
+            bean.setAlgorithmUiRepresentationString(keyAlgorithm, keySpecification);
+            if (certRequest instanceof PKCS10RequestMessage) {
+                PKCS10RequestMessage pkcs10RequestMessage = (PKCS10RequestMessage) certRequest;
+                PublicKey alternativePublicKey = pkcs10RequestMessage.getAlternativePublicKey();
+                if (alternativePublicKey != null) {
+                    final String alternativeKeyAlgorithm = AlgorithmTools.getKeyAlgorithm(alternativePublicKey);
+                    final String alternativeKeySpecification = AlgorithmTools.getKeySpecification(alternativePublicKey);
+                    bean.setAlternativeAlgorithmUiRepresentation(alternativeKeyAlgorithm, alternativeKeySpecification);
+                }
+                else {
+                    bean.setAlternativeAlgorithmUiRepresentation(null, null);
+                }
+            }
+        } catch (InvalidKeyException | NoSuchAlgorithmException e) {
+            final String msg = raLocaleBean.getMessage("enroll_unknown_key_algorithm");
+            if (log.isDebugEnabled()) {
+                log.debug(msg + ": " + e.getMessage());
+            }
+            throw new ValidatorException(new FacesMessage(msg));
+        } catch (NoSuchProviderException e) {
+            throw new RuntimeException(e.getMessage());
+        }
+    }
+    
+    private static String getKeyAlgorithmMessageString(String alg, String spec ) {
+        return alg.equals(spec)? alg : alg + "_" + spec;
+    }
+}

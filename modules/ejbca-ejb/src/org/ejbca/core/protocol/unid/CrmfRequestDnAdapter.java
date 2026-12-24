@@ -24,18 +24,19 @@ import java.security.cert.Certificate;
 import java.util.Date;
 import java.util.List;
 
+import com.keyfactor.util.certificate.DnComponents;
+
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.cesecore.certificates.certificate.request.RequestMessage;
-import org.cesecore.util.CertTools;
 import org.ejbca.core.protocol.cmp.ICrmfRequestMessage;
 
 /**
  * Holder for a modified ICrmfRequestMessage
  */
 public class CrmfRequestDnAdapter implements ICrmfRequestMessage {
-  
+
     private static final long serialVersionUID = -4884813822503768798L;
 
     private final ICrmfRequestMessage original;
@@ -71,7 +72,7 @@ public class CrmfRequestDnAdapter implements ICrmfRequestMessage {
 		if ( name==null ) {
 			return null;
 		}
-		return CertTools.stringToBCDNString(name.toString());
+		return DnComponents.stringToBCDNString(name.toString());
 	}
 	@Override
 	public X500Name getRequestX500Name() {
@@ -155,7 +156,7 @@ public class CrmfRequestDnAdapter implements ICrmfRequestMessage {
 	public int getRequestId() {
 		return this.original.getRequestId();
 	}
-	
+
     @Override
     public void setResponseKeyInfo(PrivateKey key, String provider) {
         this.original.setResponseKeyInfo(key, provider);
@@ -224,10 +225,38 @@ public class CrmfRequestDnAdapter implements ICrmfRequestMessage {
     @Override
     public void setPassword(String pwd) {
         this.original.setPassword(pwd);
-        
+
     }
     @Override
     public void setRequestValidityNotAfter(Date notAfter) {
         this.original.setRequestValidityNotAfter(notAfter);
+    }
+	@Override
+	public String getPbmac1PrfAlg() {
+		return this.original.getPbmac1PrfAlg();
+	}
+	@Override
+	public String getPbmac1Key() {
+		return this.original.getPbmac1Key();
+	}
+	@Override
+	public String getPbmac1KeyId() {
+		return this.original.getPbmac1KeyId();
+	}
+	@Override
+	public String getPbmac1MacAlg() {
+		return this.original.getPbmac1MacAlg();
+	}
+	@Override
+	public int getPbmac1IterationCount() {
+		return this.original.getPbmac1IterationCount();
+	}
+	@Override
+	public int getPbmac1DkLen() {
+		return this.original.getPbmac1DkLen();
+	}
+    @Override
+    public int getPvno() {
+        return this.original.getPvno();
     }
 }

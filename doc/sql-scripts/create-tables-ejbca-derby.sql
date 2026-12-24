@@ -1,35 +1,3 @@
-CREATE TABLE AccessRulesData (
-    pK INTEGER NOT NULL,
-    accessRule VARCHAR(256) NOT NULL,
-    isRecursive SMALLINT NOT NULL,
-    rowProtection CLOB(10 K),
-    rowVersion INTEGER NOT NULL,
-    rule INTEGER NOT NULL,
-    AdminGroupData_accessRules INTEGER,
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminEntityData (
-    pK INTEGER NOT NULL,
-    cAId INTEGER NOT NULL,
-    matchType INTEGER NOT NULL,
-    matchValue VARCHAR(256),
-    matchWith INTEGER NOT NULL,
-    rowProtection CLOB(10 K),
-    rowVersion INTEGER NOT NULL,
-    tokenType VARCHAR(256),
-    AdminGroupData_adminEntities INTEGER,
-    PRIMARY KEY (pK)
-);
-
-CREATE TABLE AdminGroupData (
-    pK INTEGER NOT NULL,
-    adminGroupName VARCHAR(256) NOT NULL,
-    rowProtection CLOB(10 K),
-    rowVersion INTEGER NOT NULL,
-    PRIMARY KEY (pK)
-);
-
 CREATE TABLE AdminPreferencesData (
     id VARCHAR(256) NOT NULL,
     data BLOB NOT NULL,
@@ -47,7 +15,7 @@ CREATE TABLE ApprovalData (
     endEntityProfileId INTEGER NOT NULL,
     expireDate BIGINT NOT NULL,
     remainingApprovals INTEGER NOT NULL,
-    subjectDn VARCHAR(256),
+    subjectDn VARCHAR(400),
     email VARCHAR(256),
     reqAdminCertIssuerDn VARCHAR(256),
     reqAdminCertSn VARCHAR(256),
@@ -145,13 +113,14 @@ CREATE TABLE CertificateData (
     expireDate BIGINT NOT NULL,
     issuerDN VARCHAR(256) NOT NULL,
     notBefore BIGINT,
+    invalidityDate BIGINT,
     revocationDate BIGINT NOT NULL,
     revocationReason INTEGER NOT NULL,
     rowProtection CLOB(10 K),
     rowVersion INTEGER NOT NULL,
     serialNumber VARCHAR(256) NOT NULL,
     status INTEGER NOT NULL,
-    subjectAltName VARCHAR(2000),
+    subjectAltName VARCHAR(8000),
     subjectDN VARCHAR(400) NOT NULL,
     subjectKeyId VARCHAR(256),
     accountBindingId VARCHAR(256),
@@ -173,13 +142,14 @@ CREATE TABLE NoConflictCertificateData (
     expireDate BIGINT NOT NULL,
     issuerDN VARCHAR(256) NOT NULL,
     notBefore BIGINT,
+    invalidityDate BIGINT,
     revocationDate BIGINT NOT NULL,
     revocationReason INTEGER NOT NULL,
     rowProtection CLOB(10 K),
     rowVersion INTEGER NOT NULL,
     serialNumber VARCHAR(256) NOT NULL,
     status INTEGER NOT NULL,
-    subjectAltName VARCHAR(2000),
+    subjectAltName VARCHAR(8000),
     subjectDN VARCHAR(400) NOT NULL,
     subjectKeyId VARCHAR(256),
     accountBindingId VARCHAR(256),
@@ -366,7 +336,7 @@ CREATE TABLE UserData (
     rowProtection CLOB(10 K),
     rowVersion INTEGER NOT NULL,
     status INTEGER NOT NULL,
-    subjectAltName VARCHAR(2000),
+    subjectAltName VARCHAR(8000),
     subjectDN VARCHAR(400),
     subjectEmail VARCHAR(256),
     timeCreated BIGINT NOT NULL,
@@ -374,16 +344,6 @@ CREATE TABLE UserData (
     tokenType INTEGER NOT NULL,
     type INTEGER NOT NULL,
     PRIMARY KEY (username)
-);
-
-CREATE TABLE UserDataSourceData (
-    id INTEGER NOT NULL,
-    data CLOB,
-    name VARCHAR(256) NOT NULL,
-    rowProtection CLOB(10 K),
-    rowVersion INTEGER NOT NULL,
-    updateCounter INTEGER NOT NULL,
-    PRIMARY KEY (id)
 );
 
 CREATE TABLE AcmeNonceData (
@@ -426,6 +386,10 @@ CREATE TABLE AcmeChallengeData (
 
 CREATE TABLE AcmeAuthorizationData (
     authorizationId VARCHAR(256) NOT NULL,
+    identifier VARCHAR(256),
+    identifierType VARCHAR(20),
+    expires BIGINT,
+    status VARCHAR(20),
     orderId VARCHAR(256),
     accountId VARCHAR(256) NOT NULL,
     rawData CLOB(10 K),
@@ -435,7 +399,7 @@ CREATE TABLE AcmeAuthorizationData (
 );
 
 CREATE TABLE SctData (
-	pk VARCHAR(256) NOT NULL,
+    pk VARCHAR(256) NOT NULL,
     logId INTEGER NOT NULL,
     fingerprint VARCHAR(256) NOT NULL,
     certificateExpirationDate BIGINT NOT NULL,
@@ -465,8 +429,3 @@ CREATE TABLE IncompleteIssuanceJournalData (
     rowVersion INTEGER NOT NULL,
     PRIMARY KEY (serialNumberAndCaId)
 );
-
-alter table AccessRulesData add constraint FKABB4C1DFDBBC970 foreign key (AdminGroupData_accessRules) references AdminGroupData;
-
-alter table AdminEntityData add constraint FKD9A99EBCB3A110AD foreign key (AdminGroupData_adminEntities) references AdminGroupData;
-

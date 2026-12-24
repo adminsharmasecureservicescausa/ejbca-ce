@@ -34,24 +34,26 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.regex.Pattern;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringEscapeUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.text.StringEscapeUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.CesecoreException;
 import org.cesecore.keys.validation.DnsNameValidator;
 import org.cesecore.keys.validation.IssuancePhase;
+import org.cesecore.keys.validation.ValidationRequestParameters;
 import org.cesecore.keys.validation.Validator;
 import org.cesecore.keys.validation.ValidatorBase;
 import org.cesecore.profiles.Profile;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.ValidityDate;
 import org.cesecore.util.ui.DynamicUiActionCallback;
 import org.cesecore.util.ui.DynamicUiCallbackException;
 import org.cesecore.util.ui.DynamicUiModel;
 import org.cesecore.util.ui.DynamicUiProperty;
 import org.cesecore.util.ui.PropertyValidationException;
+
+import com.keyfactor.CesecoreException;
+import com.keyfactor.util.CertTools;
 
 
 public class DomainAllowlistValidator extends ValidatorBase implements DnsNameValidator {
@@ -77,6 +79,8 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
     private static final String TEST_BUTTON_KEY = "test_button";
     private static final String TEST_BUTTON_TEXT = "test_button_text";
     private static final String TEST_RESULT_KEY = "test_result";
+    
+    private static final String VALIDATE_EMAIL_DOMAINS = "validate_email_domains";
     
     /** Dynamic UI model extension. */
     protected DynamicUiModel uiModel;
@@ -110,6 +114,8 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
     @Override
     public void initDynamicUiModel() {
         uiModel = new DynamicUiModel(data, getFilteredDataMapForLogging()) {
+            private static final long serialVersionUID = 1L;
+
             @Override
             public Map<String, Object> getRawData() throws CesecoreException {
                 final Map<String, Object> rawData = super.getRawData();
@@ -133,7 +139,7 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
         if (getWhitelistDate() != null) {
             addTestControls();
         }
-        
+        populateUiValidateEmailDomainsOptional();
     }
     
     public void changeWhitelist(final byte[] bytes) throws DomainListFileException {
@@ -206,7 +212,7 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
         try {
             final String text = intres.getLocalizedMessage("validator.domainallowlist.info_text",
                     CollectionUtils.size(getWhitelist()), ValidityDate.formatAsUTC(blacklistDate), getWhitelistSha256());
-            final String html = StringEscapeUtils.escapeHtml(text).replace("|", "<br />");
+            final String html = StringEscapeUtils.escapeHtml4(text).replace("|", "<br />");
             uiProperty.setValue(html);
         } catch (PropertyValidationException e) {
             throw new IllegalStateException(e);
@@ -236,6 +242,7 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
         testButton.setRenderingHint(DynamicUiProperty.RENDER_BUTTON);
         testButton.setTransientValue(true);
         testButton.setActionCallback(new DynamicUiActionCallback() {
+            private static final long serialVersionUID = 1L;
             @Override
             public void action(final Object parameter) throws DynamicUiCallbackException, CesecoreException {
                 final DynamicUiProperty<?> domainEntryProperty = uiModel.getProperties().get(TEST_DOMAINENTRY_KEY);
@@ -255,6 +262,12 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
         resultLabel.setTransientValue(true);
         uiModel.add(resultLabel);
     }
+    
+    private void populateUiValidateEmailDomainsOptional() {
+        final DynamicUiProperty<Boolean> uiProperty = new DynamicUiProperty<>(Boolean.class, VALIDATE_EMAIL_DOMAINS, getValidateEmailDomains());
+        uiProperty.setRenderingHint(DynamicUiProperty.RENDER_CHECKBOX);
+        uiModel.add(uiProperty);
+    }
 
     @Override
     public DynamicUiModel getDynamicUiModel() {
@@ -262,7 +275,8 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
     }
 
     @Override
-    public Entry<Boolean, List<String>> validate(ExecutorService executorService, String... domainNames) {        
+    public Entry<Boolean, List<String>> validate(ExecutorService executorService, ValidationRequestParameters validationRequestParameters,
+            String... domainNames) {
         final Set<String> whiteList = getWhitelist();
         if(whiteList==null || whiteList.isEmpty()) {
             return new AbstractMap.SimpleEntry<>(false, Arrays.asList("Allowed domain list is not initialized."));
@@ -304,9 +318,9 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
         if (StringUtils.isBlank(domain)) {
             return "";
         }
-        final Entry<Boolean,List<String>> result = validate(null, domain.trim());
+        final Entry<Boolean,List<String>> result = validate(null, null, domain.trim());
         if (result.getKey()) {
-            return StringEscapeUtils.escapeHtml(intres.getLocalizedMessage("validator.domainallowlist.validation_successful", getProfileName()));
+            return StringEscapeUtils.escapeHtml4(intres.getLocalizedMessage("validator.domainallowlist.validation_successful", getProfileName()));
         } else if (CollectionUtils.isEmpty(result.getValue())) {
             return "Failed to check domain"; // Bug. Should never happen
         } else {
@@ -315,7 +329,7 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
                 if (sb.length() != 0) {
                     sb.append("<br />");
                 }
-                sb.append(StringEscapeUtils.escapeHtml(message));
+                sb.append(StringEscapeUtils.escapeHtml4(message));
             }
             return sb.toString();
         }
@@ -356,5 +370,23 @@ public class DomainAllowlistValidator extends ValidatorBase implements DnsNameVa
     public void setWhitelistSha256(final String sha256) {
         putData(WHITELIST_SHA256_KEY, sha256);
     }
+    
+    public boolean getValidateEmailDomains() {
+        return getData(VALIDATE_EMAIL_DOMAINS, true);
+    }
 
+    public void setValidateEmailDomains(final boolean validateEmailDomains) {
+        putData(VALIDATE_EMAIL_DOMAINS, validateEmailDomains);
+    }
+
+    @Override
+    public boolean isValidatorAlwaysApplicable() {
+        return true;
+    }
+    
+    @Override
+    public boolean validateEmailDomains() {
+        return getValidateEmailDomains();
+    }
+    
 }

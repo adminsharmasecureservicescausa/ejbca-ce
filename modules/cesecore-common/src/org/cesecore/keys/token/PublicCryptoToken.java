@@ -30,15 +30,24 @@ import java.security.spec.AlgorithmParameterSpec;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
 
 import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.NoSuchPaddingException;
 
 import org.apache.log4j.Logger;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.BaseCryptoToken;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import com.keyfactor.util.keys.token.KeyGenParams;
+
 import java.nio.file.Path;
 
 
@@ -46,7 +55,6 @@ import java.nio.file.Path;
  * Just to be used for encryption (not decryption) and verifying (not signing)
  * by the public part of an asymmetric key.
  * 
- * @version $Id$
  */
 public class PublicCryptoToken implements CryptoToken {
 
@@ -299,6 +307,26 @@ public class PublicCryptoToken implements CryptoToken {
     @Override
     public void setTokenName(final String tokenName) {
         this.tokenName = tokenName;
+    }
+    
+    @Override
+    public Set<Long> getKeyUsagesFromKey(String arg0, boolean arg1, long... arg2) throws CryptoTokenOfflineException {
+        if (!arg1) {
+            throw new CryptoTokenOfflineException("Implementation does not contain any private keys to use for test.");
+        }
+        // Not implemented.
+        return new TreeSet<Long>();
+    }
+
+    @Override
+    public Set<Long> getKeyUsagesFromPrivateKey(String arg0) throws CryptoTokenOfflineException {
+        throw new CryptoTokenOfflineException("Implementation does not contain any private keys to use for test.");
+    }
+
+    @Override
+    public Set<Long> getKeyUsagesFromPublicKey(String arg0) throws CryptoTokenOfflineException {
+    	// Not implemented.
+        return new TreeSet<Long>();
     }
 
 }

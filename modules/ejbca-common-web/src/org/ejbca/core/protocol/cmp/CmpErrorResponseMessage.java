@@ -16,17 +16,21 @@ import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.PrivateKey;
+import java.security.SignatureException;
 import java.security.cert.CRL;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateEncodingException;
 import java.util.Collection;
 
+import com.keyfactor.util.CertTools;
+
+import com.keyfactor.util.crypto.algorithm.SignatureParameter;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.DERUTF8String;
 import org.bouncycastle.asn1.cmp.CMPObjectIdentifiers;
 import org.bouncycastle.asn1.cmp.ErrorMsgContent;
 import org.bouncycastle.asn1.cmp.PKIBody;
 import org.bouncycastle.asn1.cmp.PKIFreeText;
-import org.bouncycastle.asn1.cmp.PKIHeader;
 import org.bouncycastle.asn1.cmp.PKIHeaderBuilder;
 import org.bouncycastle.asn1.cmp.PKIMessage;
 import org.bouncycastle.asn1.cmp.PKIStatus;
@@ -40,7 +44,6 @@ import org.cesecore.certificates.certificate.request.ResponseStatus;
 /**
  * A very simple error message, no protection, or PBE protection
  *
- * @version $Id$
  */
 public class CmpErrorResponseMessage extends BaseCmpMessage implements ResponseMessage {
 
@@ -62,6 +65,13 @@ public class CmpErrorResponseMessage extends BaseCmpMessage implements ResponseM
     private FailInfo failInfo = null;
     private int requestId = 0;
 	private int requestType = 23; // 23 is general error message
+    /** Private key used to sign the response message */
+    private transient PrivateKey signKey = null;
+    /** Signature algorithm normally used to sign with above signKey, for example CAs signatue algorithm */
+    private transient String signAlg = null;
+	private Collection<Certificate> signCerts = null;
+	private String provider = null;
+	private String digestAlg = null;
 
 
 	@Override
@@ -114,34 +124,68 @@ public class CmpErrorResponseMessage extends BaseCmpMessage implements ResponseM
 	@Override
     public boolean create() throws InvalidKeyException, NoSuchAlgorithmException, NoSuchProviderException {
 		final PKIHeaderBuilder myPKIHeaderBuilder = CmpMessageHelper.createPKIHeaderBuilder(getSender(), getRecipient(), getSenderNonce(), getRecipientNonce(), getTransactionId());
-		boolean pbeProtected = (getPbeDigestAlg() != null) && (getPbeMacAlg() != null) && (getPbeKeyId() != null) && (getPbeKey() != null) ;
+		final boolean pbeProtected = (getPbeDigestAlg() != null) && (getPbeMacAlg() != null) && (getPbeKey() != null) ;
+		final boolean pbmac1Protected = (getPbmac1PrfAlg() != null) && (getPbmac1MacAlg() != null) && (getPbmac1Key() != null);
 		if(pbeProtected) {
 		    myPKIHeaderBuilder.setProtectionAlg(new AlgorithmIdentifier(CMPObjectIdentifiers.passwordBasedMac));
 		}
-		final PKIHeader myPKIHeader = myPKIHeaderBuilder.build();
-		
 		PKIStatusInfo myPKIStatusInfo = new PKIStatusInfo(PKIStatus.rejection);
 		if(failInfo != null && failText != null) {
 		    myPKIStatusInfo = new PKIStatusInfo(PKIStatus.rejection, new PKIFreeText(new DERUTF8String(failText)), CmpMessageHelper.getPKIFailureInfo(failInfo.intValue()));
 		} else if(failText != null) {
 		    myPKIStatusInfo = new PKIStatusInfo(PKIStatus.rejection, new PKIFreeText(new DERUTF8String(failText)));
 		}
-		
 		PKIBody myPKIBody = null;
-		log.debug("Create error message from requestType: "+requestType);
+		if (log.isDebugEnabled()) {
+		    log.debug("Create error message from requestType: " + requestType);
+		}
 		if (requestType==0 || requestType==2) {
 			myPKIBody = CmpMessageHelper.createCertRequestRejectBody(myPKIStatusInfo, requestId, requestType);
 		} else {
 			ErrorMsgContent myErrorContent = new ErrorMsgContent(myPKIStatusInfo);
 			myPKIBody = new PKIBody(23, myErrorContent); // 23 = error						
 		}
-		PKIMessage myPKIMessage = new PKIMessage(myPKIHeader, myPKIBody);
-		if ( pbeProtected ) {
-			responseMessage = CmpMessageHelper.protectPKIMessageWithPBE(myPKIMessage, getPbeKeyId(), getPbeKey(), getPbeDigestAlg(), getPbeMacAlg(), getPbeIterationCount());
-		} else {
-			responseMessage = CmpMessageHelper.pkiMessageToByteArray(myPKIMessage);			
+		if (pbeProtected) {
+			responseMessage = CmpMessageHelper.protectPKIMessageWithPBE(new PKIMessage(myPKIHeaderBuilder.build(), myPKIBody), getPbeKeyId(), getPbeKey(), getPbeDigestAlg(), getPbeMacAlg(),
+					getPbeIterationCount());
+		} else if (pbmac1Protected) {
+			responseMessage = CmpMessageHelper.pkiMessageToByteArray(CmpMessageHelper.protectPKIMessageWithPBMAC1(new PKIMessage(myPKIHeaderBuilder.build(), myPKIBody), getPbmac1KeyId(),
+					getPbmac1Key(), getPbmac1MacAlg(), getPbmac1IterationCount(), getPbmac1DkLen(), getPbmac1PrfAlg()));
+		}
+		else if ((this.signKey != null) && (this.signCerts != null)) {
+		    myPKIHeaderBuilder.setSenderKID(CertTools.getSubjectKeyId(signCerts.iterator().next()));
+		    PKIMessage myPKIMessage = new PKIMessage(myPKIHeaderBuilder.build(), myPKIBody);
+		    try {
+				SignatureParameter signatureParameter = determineSignatureParameterFromRequest();
+		        responseMessage = CmpMessageHelper.signPKIMessage(myPKIMessage, this.signCerts, this.signKey, signAlg, digestAlg, this.provider, signatureParameter);
+		    } catch (InvalidKeyException | CertificateEncodingException | NoSuchProviderException | NoSuchAlgorithmException | SecurityException
+		              | SignatureException e) {
+		        responseMessage = checkAndSendResponseMessage(responseMessage, myPKIHeaderBuilder, myPKIBody, e);
+		    }
+		    responseMessage = checkAndSendResponseMessage(responseMessage, myPKIHeaderBuilder, myPKIBody, null);
+		}
+		else {
+			responseMessage = CmpMessageHelper.pkiMessageToByteArray(new PKIMessage(myPKIHeaderBuilder.build(), myPKIBody));
 		}
 		return true;		
+	}
+
+	private byte[] checkAndSendResponseMessage(byte[] message, PKIHeaderBuilder myPKIHeaderBuilder, PKIBody myPKIBody, Exception exception) {
+	    if ((exception != null) || (message == null)) {
+	        if (log.isDebugEnabled()) {
+	            log.debug(constructLogMessage(exception));
+	        }
+	        return responseMessage = CmpMessageHelper.pkiMessageToByteArray(new PKIMessage(myPKIHeaderBuilder.build(), myPKIBody));
+	    }
+	    return message;
+	}
+
+	private String constructLogMessage(Exception exception) {
+	    String logMessage = "Could not sign CmpErrorResponseMessage, creating unprotected error message. ";
+	    if (exception == null) {
+	        return logMessage;
+	    }
+	    return logMessage + exception.getMessage();
 	}
 
 	@Override
@@ -150,8 +194,11 @@ public class CmpErrorResponseMessage extends BaseCmpMessage implements ResponseM
 	}
 
 	@Override
-	public void setSignKeyInfo(Collection<Certificate> certs, PrivateKey key,
-			String provider) {
+	public void setSignKeyInfo(Collection<Certificate> certs, PrivateKey key, String alg, String provider) {
+	    this.signKey = key;
+	    this.signAlg = alg;
+	    this.signCerts = certs;
+	    this.provider = provider;
 	}
 
 	@Override
@@ -160,6 +207,7 @@ public class CmpErrorResponseMessage extends BaseCmpMessage implements ResponseM
 
 	@Override
 	public void setPreferredDigestAlg(String digest) {
+	    this.digestAlg = digest;
 	}
 
 	@Override

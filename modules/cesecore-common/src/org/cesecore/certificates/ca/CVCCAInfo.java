@@ -22,9 +22,10 @@ import java.util.Map;
 
 import org.cesecore.certificates.ca.catoken.CAToken;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.SimpleTime;
-import org.cesecore.util.StringTools;
+
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Holds non-sensitive information about a CVC CA (Card Verifiable Certificate).
@@ -65,6 +66,7 @@ public class CVCCAInfo extends CAInfo {
                 false, // useCertReqHistory
                 true, // useUserStorage
                 true, // useCertificateStorage
+                false,   // addCompromisedKeysToBlockList
 				false // acceptRevocationNonExistingEntry
             );
     }
@@ -82,9 +84,10 @@ public class CVCCAInfo extends CAInfo {
 			Map<ApprovalRequestType, Integer> approvals,
 			boolean includeInHealthCheck, boolean doEnforceUniquePublicKeys, boolean doEnforceKeyRenewal,
 			boolean doEnforceUniqueDistinguishedName, boolean doEnforceUniqueSubjectDNSerialnumber,
-			boolean useCertReqHistory, boolean useUserStorage, boolean useCertificateStorage, boolean acceptRevocationNonExistingEntry) {
-		this.subjectdn = CertTools.stringToBCDNString(StringTools.strip(subjectDn));
-		this.caid = CertTools.stringToBCDNString(this.subjectdn).hashCode();
+            boolean useCertReqHistory, boolean useUserStorage, boolean useCertificateStorage, boolean addCompromisedKeysToBlockList,
+            boolean acceptRevocationNonExistingEntry) {
+		this.subjectdn = DnComponents.stringToBCDNString(StringTools.strip(subjectDn));
+		this.caid = DnComponents.stringToBCDNString(this.subjectdn).hashCode();
 		this.name = name;
 		this.status = status;
 		this.updatetime = updateTime;
@@ -116,6 +119,7 @@ public class CVCCAInfo extends CAInfo {
 		this.useCertReqHistory = useCertReqHistory;
         this.useUserStorage = useUserStorage;
         this.useCertificateStorage = useCertificateStorage;
+        this.addCompromisedKeysToBlockList = addCompromisedKeysToBlockList ;
         this.acceptRevocationNonExistingEntry = acceptRevocationNonExistingEntry;
 	}
 
@@ -130,8 +134,8 @@ public class CVCCAInfo extends CAInfo {
 			Map<ApprovalRequestType, Integer> approvals,
 			boolean includeInHealthCheck, boolean doEnforceUniquePublicKeys, boolean doEnforceKeyRenewal,
 			boolean doEnforceUniqueDistinguishedName, boolean doEnforceUniqueSubjectDNSerialnumber,
-			boolean useCertReqHistory, boolean useUserStorage, boolean useCertificateStorage, boolean acceptRevocationNonExistingEntry,
-			int defaultCertprofileId) {
+            boolean useCertReqHistory, boolean useUserStorage, boolean useCertificateStorage, boolean addCompromisedKeysToBlockList,
+            boolean acceptRevocationNonExistingEntry, int defaultCertprofileId) {
 		this.caid = caid;
 		setEncodedValidity(encodedValidity);
 		this.catoken = catoken;
@@ -154,6 +158,7 @@ public class CVCCAInfo extends CAInfo {
 		this.useCertReqHistory = useCertReqHistory;
         this.useUserStorage = useUserStorage;
         this.useCertificateStorage = useCertificateStorage;
+        this.addCompromisedKeysToBlockList = addCompromisedKeysToBlockList ;
         this.acceptRevocationNonExistingEntry = acceptRevocationNonExistingEntry;
         this.defaultCertificateProfileId = defaultCertprofileId;
 	}

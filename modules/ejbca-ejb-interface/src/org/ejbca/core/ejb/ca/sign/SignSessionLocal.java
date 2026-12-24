@@ -16,7 +16,7 @@ import java.security.PublicKey;
 import java.security.cert.Certificate;
 import java.util.Date;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 import org.bouncycastle.its.ETSISignedDataBuilder;
 import org.bouncycastle.its.ITSCertificate;
@@ -42,12 +42,13 @@ import org.cesecore.certificates.certificate.request.CertificateResponseMessage;
 import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
 import org.ejbca.core.model.ca.AuthLoginException;
 import org.ejbca.core.model.ca.AuthStatusException;
+
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * Local interface for RSASignSession.
@@ -262,15 +263,18 @@ public interface SignSessionLocal extends SignSession {
      /**
       * Signs data as per IEEE 1609.2 section 5.3.1 by a crypto-token corresponding to an ECA.
       *  
-      * @param data
+      * @param signedDataBuilder
       * @param eca
       * @return
       * @throws CryptoTokenOfflineException
       * @throws SignRequestSignatureException
       */
-     byte[] signItsPayload(byte[] data, ECA eca)
-            throws CryptoTokenOfflineException, SignRequestSignatureException;
-
     byte[] signItsPayload(ETSISignedDataBuilder signedDataBuilder, ECA eca) 
             throws CryptoTokenOfflineException, SignRequestSignatureException;
+
+    Certificate createCertificate(AuthenticationToken admin, String username, String password, PublicKey pk, PublicKey altPK)
+            throws NoSuchEndEntityException, AuthorizationDeniedException, CADoesntExistsException, AuthStatusException, AuthLoginException,
+            IllegalKeyException, CertificateCreateException, IllegalNameException, CertificateRevokeException, CertificateSerialNumberException,
+            CryptoTokenOfflineException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException,
+            CustomCertificateSerialNumberException;
 }

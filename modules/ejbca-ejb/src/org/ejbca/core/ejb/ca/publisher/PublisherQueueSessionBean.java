@@ -28,19 +28,20 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.PreDestroy;
-import javax.annotation.Resource;
-import javax.ejb.CreateException;
-import javax.ejb.EJB;
-import javax.ejb.EJBException;
-import javax.ejb.FinderException;
-import javax.ejb.SessionContext;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import jakarta.annotation.Resource;
+import jakarta.ejb.CreateException;
+import jakarta.ejb.EJB;
+import jakarta.ejb.EJBException;
+import jakarta.ejb.FinderException;
+import jakarta.ejb.SessionContext;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.Query;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -48,13 +49,12 @@ import org.cesecore.certificates.certificate.BaseCertificateData;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.NoConflictCertificateStoreSessionLocal;
 import org.cesecore.certificates.crl.CRLData;
+import org.cesecore.certificates.crl.CrlStoreSessionLocal;
 import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.config.ExternalScriptsConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.oscp.OcspResponseData;
 import org.cesecore.util.ExternalScriptsAllowlist;
-import org.ejbca.config.EjbcaConfiguration;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.ejb.ocsp.OcspDataSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
@@ -64,11 +64,12 @@ import org.ejbca.core.model.ca.publisher.PublisherConst;
 import org.ejbca.core.model.ca.publisher.PublisherException;
 import org.ejbca.core.model.ca.publisher.PublisherQueueData;
 import org.ejbca.core.model.ca.publisher.PublisherQueueVolatileInformation;
+import org.ejbca.core.model.services.workers.PublishQueueProcessWorker;
 
 /**
  * Manages publisher queues which contains data to be republished, either because publishing failed or because publishing is done asynchronously.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "PublisherQueueSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
 
@@ -77,6 +78,9 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
     private static final ReentrantLock executorServiceLock = new ReentrantLock(false);
     private static final AtomicInteger beanInstanceCount = new AtomicInteger(0);
     private static volatile ExecutorService executorService = null;
+    private static final String TIMEOUT_MESSAGE_INDICATOR = "timed out";
+    
+    private static final long MAX_JOBS_PER_QUEUE_WORKER = 200000L;
 
     @PersistenceContext(unitName = "ejbca")
     private EntityManager entityManager;
@@ -93,6 +97,9 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
     @EJB
     private GlobalConfigurationSessionLocal globalConfigurationSession;
 
+    @EJB
+    private CrlStoreSessionLocal crlStoreSession;
+    
     /** not injected but created in ejbCreate, since it is ourself */
     private PublisherQueueSessionLocal publisherQueueSession;
 
@@ -174,9 +181,42 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
                 entityManager.remove(pqd);
             }
         } catch (Exception e) {
-            log.error(e);
+            log.error("Failed to remove publisher queue data", e);
         }
         log.trace("<removeQueueData()");
+    }
+
+    @Override
+    public void removeQueueDataByPublisherId(final int publisherId) {
+        if (log.isTraceEnabled()) {
+            log.trace(">removeQueueDataByPublisherId(publisherId: " + publisherId + ")");
+        }
+        final Query query = entityManager.createQuery("DELETE FROM PublisherQueueData pqd WHERE pqd.publisherId=:publisherId");
+        query.setParameter("publisherId", publisherId);
+        query.executeUpdate();
+        log.trace("<removeQueueDataByPublisherId()");
+
+    }
+
+    @Override
+    public PublishingResult publishQueueData(final AuthenticationToken admin, final String pk, final BasePublisher publisher) {
+        if (log.isTraceEnabled()) {
+            log.trace(">publishQueueData(pk: " + pk + ")");
+        }
+        PublishingResult result = null;
+        final org.ejbca.core.ejb.ca.publisher.PublisherQueueData entity = org.ejbca.core.ejb.ca.publisher.PublisherQueueData.findByPk(
+                entityManager, pk);
+        if (entity == null) {
+            log.warn("Trying to publish queue data that does not exist: " + pk);
+        } else {
+            PublisherQueueData pqd = new PublisherQueueData(entity.getPk(), new Date(entity.getTimeCreated()),
+                    new Date(entity.getLastUpdate()), entity.getPublishStatus(), entity.getTryCounter(),
+                    entity.getPublishType(), entity.getFingerprint(), entity.getPublisherId(),
+                    entity.getPublisherQueueVolatileData());
+            result = doPublish(admin, publisher, pqd);
+        }
+        log.trace("<publishQueueData()");
+        return result;
     }
 
     @Override
@@ -301,18 +341,23 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
 
     @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
     @Override
-    public PublishingResult plainFifoTryAlwaysLimit100EntriesOrderByTimeCreated(final AuthenticationToken admin, final BasePublisher publisher) {
+    public PublishingResult plainFifoTryAlwaysLimit100EntriesOrderByTimeCreated(final AuthenticationToken admin, final BasePublisher publisher,
+            final long maxNumberOfJobs) {   
+        if (maxNumberOfJobs > MAX_JOBS_PER_QUEUE_WORKER || maxNumberOfJobs <= 0) {
+            log.warn("Number of maxmimum jobs for the queue worker must be between 1 and " + MAX_JOBS_PER_QUEUE_WORKER + ". Using the default of "
+                    + PublishQueueProcessWorker.DEFAULT_QUEUE_WORKER_JOBS + " instead.");
+        }
         final PublishingResult result = new PublishingResult();
         PublishingResult intermediateResult;
         // Repeat this process as long as we actually manage to publish something
         // this is because when publishing starts to work we want to publish everything in one go, if possible.
-        // However we don't want to publish more than 20000 certificates each time, because we want to commit to the database some time as well.
-        int totalcount = 0;
+        // However, we don't want to publish more than 20000 certificates each time, because we want to commit to the database some time as well.
+        int totalCount = 0;
         do {
             intermediateResult = publisherQueueSession.doChunk(admin, publisher);
             result.append(intermediateResult);
-            totalcount += intermediateResult.getSuccesses();
-        } while ((intermediateResult.getSuccesses() > 0) && (totalcount < 20000));
+            totalCount += intermediateResult.getSuccesses();
+        } while ((intermediateResult.getSuccesses() > 0) && (totalCount < maxNumberOfJobs));
         return result;
     }
 
@@ -363,6 +408,7 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
                 userDataDN = voldata.getUserDN();
             }
             boolean published = false;
+            boolean connectionTimedOut = false;
 
             try {
                 if (publishType == PublisherConst.PUBLISH_TYPE_CERT) {
@@ -395,7 +441,7 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
                         log.debug("Publishing CRL");
                     }
 
-                    CRLData crlData = CRLData.findByFingerprint(entityManager, fingerprint);
+                    CRLData crlData = crlStoreSession.findByFingerprint(fingerprint);
 
                     if (crlData == null) {
                         throw new FinderException();
@@ -437,8 +483,13 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
                 // Publisher session have already logged this error nicely to
                 // getLogSession().log
                 log.debug(e.getMessage());
-                // We failed to publish, update failcount so we can break early if nothing succeeds but everything fails.
+                // We failed to publish, update failcount, so we can break early if nothing succeeds but everything fails.
                 result.addFailure(fingerprint, e.getMessage());
+                // We will want to break out early on timeout exceptions, to avoid delaying
+                // Publish Queue Process Service from moving on to the next publisher.
+                if (e.getMessage() != null && e.getMessage().contains(TIMEOUT_MESSAGE_INDICATOR)){
+                    connectionTimedOut = true;
+                }
             }
             if (published) {
                 if (publisher.getKeepPublishedInQueue()) {
@@ -454,6 +505,14 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
                 int tryCount = pqd.getTryCounter() + 1;
                 updateData(pqd.getPk(), pqd.getPublishStatus(), tryCount);
                 result.addFailure(fingerprint);
+            }
+            // Break out of the loop immediately if a connection timed out.
+            // Publisher is not available for now, so we don't want to get stuck here for up to 99 timeouts.
+            if (connectionTimedOut){
+                if (log.isDebugEnabled()) {
+                    log.debug("Connection timed out. Breaking out of publisher loop.");
+                }
+                break;
             }
             // If we don't manage to publish anything, but fails on all the
             // first ten ones we expect that this publisher is dead for now. We
@@ -512,6 +571,7 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
         }
     }
 
+
     /** Publishers do not run a part of regular transactions and expect to run in auto-commit mode. */
     @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
     @Override
@@ -552,10 +612,9 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
     public List<Object> publishCertificateNonTransactionalInternal(final List<BasePublisher> publishers, final AuthenticationToken admin,
             final CertificateDataWrapper certWrapper, final String password, final String userDN, final ExtendedInformation extendedinformation) {
         final List<Object> publisherResults = new ArrayList<Object>();
-        final boolean parallel = EjbcaConfiguration.isPublishParallelEnabled();
         // Are we doing parallel publishing (only meaningful if there is more than one publisher configured)?
-        if (parallel && publishers.size() > 1) {
-            final List<Future<Boolean>> futures = new ArrayList<Future<Boolean>>();
+        if (publishers.size() > 1) {
+            final List<Future<Boolean>> futures = new ArrayList<>();
             BasePublisher publisherFirst = null;
             for (final BasePublisher publisher : publishers) {
                 if (publisherFirst == null) {
@@ -563,7 +622,7 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
                     publisherFirst = publisher;
                 } else {
                     // ...and the rest of the publishers will be executed in new threads
-                    final Future<Boolean> future = getExecutorService().submit(new Callable<Boolean>() {
+                    final Future<Boolean> future = getExecutorService().submit(new Callable<>() {
                         @Override
                         public Boolean call() throws Exception {
                             if (!publishCertificateNonTransactional(publisher, admin, certWrapper, password, userDN, extendedinformation)) {
@@ -593,7 +652,7 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
                 Object publisherResult;
                 try {
                     final long maxTimeToWait = Math.max(1000L, deadline - System.currentTimeMillis());
-                    publisherResult = new Boolean(future.get(maxTimeToWait, TimeUnit.MILLISECONDS));
+                    publisherResult = Boolean.valueOf(future.get(maxTimeToWait, TimeUnit.MILLISECONDS));
                 } catch (Exception e) {
                     publisherResult = getAsPublisherException(e);
                 }
@@ -614,6 +673,7 @@ public class PublisherQueueSessionBean implements PublisherQueueSessionLocal {
         }
         return publisherResults;
     }
+
 
     private PublisherException getAsPublisherException(final Exception e) {
         if (log.isDebugEnabled()) {

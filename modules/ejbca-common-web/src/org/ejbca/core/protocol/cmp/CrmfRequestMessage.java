@@ -15,22 +15,22 @@ package org.ejbca.core.protocol.cmp;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.math.BigInteger;
 import java.security.InvalidKeyException;
-import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.security.Signature;
-import java.security.SignatureException;
 import java.security.cert.Certificate;
-import java.security.spec.InvalidKeySpecException;
-import java.security.spec.X509EncodedKeySpec;
 import java.util.Date;
 
-import org.apache.commons.lang.StringUtils;
+import com.keyfactor.util.CeSecoreNameStyle;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1BitString;
 import org.bouncycastle.asn1.ASN1Encodable;
@@ -38,8 +38,6 @@ import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1OutputStream;
-import org.bouncycastle.asn1.DERBitString;
-import org.bouncycastle.asn1.DERNull;
 import org.bouncycastle.asn1.cmp.CMPObjectIdentifiers;
 import org.bouncycastle.asn1.cmp.InfoTypeAndValue;
 import org.bouncycastle.asn1.cmp.PKIBody;
@@ -53,32 +51,38 @@ import org.bouncycastle.asn1.crmf.CertRequest;
 import org.bouncycastle.asn1.crmf.CertTemplate;
 import org.bouncycastle.asn1.crmf.Controls;
 import org.bouncycastle.asn1.crmf.OptionalValidity;
+import org.bouncycastle.asn1.crmf.POPOPrivKey;
 import org.bouncycastle.asn1.crmf.POPOSigningKey;
 import org.bouncycastle.asn1.crmf.POPOSigningKeyInput;
 import org.bouncycastle.asn1.crmf.ProofOfPossession;
+import org.bouncycastle.asn1.crmf.SubsequentMessage;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.asn1.x509.Time;
-import org.bouncycastle.cms.CMSSignedGenerator;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.operator.ContentVerifier;
+import org.bouncycastle.operator.ContentVerifierProvider;
+import org.bouncycastle.operator.OperatorCreationException;
+import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
 import org.bouncycastle.util.Arrays;
-import org.cesecore.util.CeSecoreNameStyle;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.protocol.cmp.authentication.RegTokenPasswordExtractor;
 
 /**
  * Certificate request message (crmf) according to RFC4211.
- * - Supported POPO: 
+ * - Supported POPO:
  * -- raVerified (null), i.e. no POPO verification is done, it should be configurable if the CA should allow this or require a real POPO
- * -- Self signature, using the key in CertTemplate, or POPOSigningKeyInput (name and public key), option 2 and 3 in RFC4211, section "4.1.  Signature Key POP"
+ * -- Self signature, using the key in CertTemplate, or POPOSigningKeyInput (name and public key), option 2 and 3 in RFC4211, section "4.1. Signature Key POP"
+ * -- encrCert subsequentMessage, requesting an encrypted certificate back from the CA, see RFC4211 section 6.6 and RFC4211 section 2.1 as well as
+ *    RFC4210 section 5.2.2, which is updated by RFC9480 see section 2.7
  */
 public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMessage {
-	
+
 	private static final Logger log = Logger.getLogger(CrmfRequestMessage.class);
-	
+
     /**
      * Determines if a de-serialized file is compatible with this class.
      *
@@ -94,8 +98,6 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
 
     private int requestType = 0;
     private int requestId = 0;
-    private String b64SenderNonce = null;
-    private String b64TransId = null;
     /** Default CA DN */
     private String defaultCADN = null;
     private boolean allowRaVerifyPopo = false;
@@ -109,10 +111,15 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
     /** Overriding the notAfter in the request */
     protected Date notAfter = null;
 
-    /** Because PKIMessage is not serializable we need to have the serializable bytes save as well, so 
+    /** Because PKIMessage is not serializable we need to have the serializable bytes save as well, so
      * we can restore the PKIMessage after serialization/deserialization. */
     private byte[] pkimsgbytes = null;
     private transient CertReqMsg req = null;
+
+    /** preferred digest algorithm to use in replies, if applicable (for signature protection)
+     * is set from the request message, and this is brought into the algorithm selecting response protection if response
+     * is signature protected. */
+    private String preferredDigestAlg = null;
 
     /** Because CertReqMsg is not serializable we may need to encode/decode bytes if the object is lost during deserialization. */
     private CertReqMsg getReq() {
@@ -122,13 +129,10 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
         return this.req;
     }
 
-    /** preferred digest algorithm to use in replies, if applicable */
-    private String preferredDigestAlg = CMSSignedGenerator.DIGEST_SHA256;
-
     public CrmfRequestMessage() { }
 
     /**
-     * 
+     *
      * @param pkiMessage PKIMessage
      * @param defaultCA possibility to enforce a certain CA, instead of taking the CA subject DN from the request, if set to null the CA subject DN is taken from the request
      * @param allowRaVerifyPopo true if we allows the user/RA to specify the POP should not be verified
@@ -176,6 +180,7 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
         }
         requestId = this.req.getCertReq().getCertReqId().getValue().intValue();
         setTransactionId(getBase64FromAsn1OctetString(pkiHeader.getTransactionID()));
+        setPvno(pkiHeader.getPvno().getPositiveValue().intValue());
         setSenderNonce(getBase64FromAsn1OctetString(pkiHeader.getSenderNonce()));
         setRecipient(pkiHeader.getRecipient());
         setSender(pkiHeader.getSender());
@@ -193,38 +198,20 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
             // No public key, which may be OK if we are requesting server generated keys
             return null;
         }
-        final PublicKey pk = getPublicKey(keyInfo, BouncyCastleProvider.PROVIDER_NAME);
-        return pk;
+        return getPublicKey(keyInfo, BouncyCastleProvider.PROVIDER_NAME);
     }
 
     @Override
     public SubjectPublicKeyInfo getRequestSubjectPublicKeyInfo() {
         final CertRequest request = getReq().getCertReq();
         final CertTemplate templ = request.getCertTemplate();
-        final SubjectPublicKeyInfo keyInfo = templ.getPublicKey();
-        return keyInfo;
-    }
-
-    private PublicKey getPublicKey(final SubjectPublicKeyInfo subjectPKInfo, final String provider) throws NoSuchAlgorithmException,
-            NoSuchProviderException, InvalidKeyException {
-        // If there is no public key here, but only an empty bit string, it means we have called for server generated keys
-        // i.e. no public key to see here...
-        if (subjectPKInfo.getPublicKeyData().equals(DERNull.INSTANCE)) {
-            return null;
-        }
-        try {
-            final X509EncodedKeySpec xspec = new X509EncodedKeySpec(new DERBitString(subjectPKInfo).getBytes());
-            final AlgorithmIdentifier keyAlg = subjectPKInfo.getAlgorithm();
-            return KeyFactory.getInstance(keyAlg.getAlgorithm().getId(), provider).generatePublic(xspec);
-        } catch (InvalidKeySpecException | IOException e) {
-            final InvalidKeyException newe = new InvalidKeyException("Error decoding public key.");
-            newe.initCause(e);
-            throw newe;
-        }
+        return templ.getPublicKey();
     }
 
     @Override
     public PublicKey getProtocolEncrKey() throws InvalidKeyException, NoSuchAlgorithmException, NoSuchProviderException {
+        // In case of server generated keys, the client sends a protocol encryption key, asking the server
+        // to encrypt the sent back private key with this (public key). RFC4211 section 6.6
         final CertRequest request = getReq().getCertReq();
         Controls controls = request.getControls();
         if (controls != null) {
@@ -240,12 +227,12 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
                             }
                         }
                     }
-                }                
+                }
             }
         }
         return null;
     }
-    
+
     @Override
     public KeyPair getServerGenKeyPair() {
         return serverGenKeyPair;
@@ -257,6 +244,7 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
     }
 
     /** force a password, i.e. ignore the password in the request */
+    @Override
     public void setPassword(final String pwd) {
         this.password = pwd;
     }
@@ -280,6 +268,7 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
     }
 
     /** force a username, i.e. ignore the DN/username in the request */
+    @Override
     public void setUsername(final String username) {
         this.username = username;
     }
@@ -295,9 +284,9 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
             if (StringUtils.isEmpty(component)) {
                 component = "CN";
             }
-            String name = CertTools.getPartFromDN(getRequestDN(), component);
+            String name = DnComponents.getPartFromDN(getRequestDN(), component);
             if (name == null) {
-                log.error("No component " + component + " in DN: " + getRequestDN());
+                log.error("No component " + component + " in DN: " + LogRedactionUtils.getSubjectDnLogSafe(getRequestDN()));
             } else {
                 ret = name;
             }
@@ -318,7 +307,7 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
         final CertTemplate templ = getReq().getCertReq().getCertTemplate();
         final X500Name name = templ.getIssuer();
         if (name != null) {
-            ret = CertTools.stringToBCDNString(name.toString());
+            ret = DnComponents.stringToBCDNString(name.toString());
         } else {
             ret = defaultCADN;
         }
@@ -349,9 +338,9 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
     }
 
     /** Gets a requested certificate serial number of the subject. This is a standard field in the CertTemplate in the request.
-     * However the standard RFC 4211, section 5 (CertRequest syntax) says it MUST not be used. 
-     * Requesting custom certificate serial numbers is a very non-standard procedure anyhow, so we use it anyway. 
-     * 
+     * However the standard RFC 4211, section 5 (CertRequest syntax) says it MUST not be used.
+     * Requesting custom certificate serial numbers is a very non-standard procedure anyhow, so we use it anyway.
+     *
      * @return BigInteger the requested custom certificate serial number or null, normally this should return null.
      */
     public BigInteger getSubjectCertSerialNo() {
@@ -370,10 +359,10 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
         String ret = null;
         final X500Name name = getRequestX500Name();
         if (name != null) {
-            ret = CertTools.stringToBCDNString(name.toString());
+            ret = DnComponents.stringToBCDNString(name.toString());
         }
         if (log.isDebugEnabled()) {
-            log.debug("Request DN is: " + ret);
+            log.debug("Request DN is: " + LogRedactionUtils.getSubjectDnLogSafe(ret));
         }
         return ret;
     }
@@ -386,7 +375,7 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
             name = X500Name.getInstance(new CeSecoreNameStyle(), name);
         }
         if (log.isDebugEnabled()) {
-            log.debug("Request X500Name is: " + name);
+            log.debug("Request X500Name is: " + LogRedactionUtils.getSubjectDnLogSafe(name != null ? name.toString() : null));
         }
         return name;
     }
@@ -399,11 +388,11 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
         if (exts != null) {
             final Extension ext = exts.getExtension(Extension.subjectAlternativeName);
             if (ext != null) {
-                ret = CertTools.getAltNameStringFromExtension(ext);
+                ret = DnComponents.getAltNameStringFromExtension(ext);
             }
         }
         if (log.isDebugEnabled()) {
-            log.debug("Request altName is: " + ret);
+            log.debug("Request altName is: " + LogRedactionUtils.getSubjectAltNameLogSafe(ret));
         }
         return ret;
     }
@@ -452,7 +441,7 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
     @Override
     public void setRequestValidityNotAfter(Date notAfter) {
         this.notAfter = notAfter;
-        
+
     }
 
     @Override
@@ -472,11 +461,11 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
     @Override
     public boolean verify() throws InvalidKeyException, NoSuchAlgorithmException, NoSuchProviderException {
         boolean ret = false;
-        final ProofOfPossession pop = getReq().getPopo();
+        final ProofOfPossession pop = getReq().getPop();
         if (log.isDebugEnabled()) {
             log.debug("allowRaVerifyPopo: " + allowRaVerifyPopo);
             if (pop != null) {
-                log.debug("pop.getRaVerified(): " + (pop.getType() == ProofOfPossession.TYPE_RA_VERIFIED));                
+                log.debug("pop.getRaVerified(): " + (pop.getType() == ProofOfPossession.TYPE_RA_VERIFIED));
             } else {
                 log.debug("No POP in message");
             }
@@ -527,7 +516,7 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
                     // If subject is present in cert template it must be the same as in POPOSigningKeyInput
                     final X500Name subject = req.getCertTemplate().getSubject();
                     if (subject != null && !subject.toString().equals(pski.getSender().getName().toString())) {
-                        log.info("Subject '" + subject.toString() + "', is not equal to '" + pski.getSender().toString() + "'.");
+                        log.info("Subject '" + LogRedactionUtils.getSubjectDnLogSafe(subject.toString()) + "', is not equal to '" + LogRedactionUtils.getSubjectDnLogSafe(pski.getSender().toString()) + "'.");
                         protObject = null; // pski is not a valid protection object
                     }
                     // If public key is present in cert template it must be the same as in POPOSigningKeyInput
@@ -548,13 +537,23 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
                             log.debug("POP protection bytes length: " + protBytes.length);
                             log.debug("POP algorithm identifier is: " + algId.getAlgorithm().getId());
                         }
-                        final Signature sig = Signature.getInstance(algId.getAlgorithm().getId(), "BC");
-                        sig.initVerify(getRequestPublicKey());
-                        sig.update(protBytes);
-                        final ASN1BitString bs = sk.getSignature();
-                        ret = sig.verify(bs.getBytes());
-                        if (log.isDebugEnabled()) {
-                            log.debug("POP verify returns: " + ret);
+
+                        try {
+                            final ContentVerifierProvider verifierProvider = new JcaContentVerifierProviderBuilder().setProvider("BC").build(getRequestPublicKey());
+                            final ContentVerifier verifier = verifierProvider.get(algId);
+
+                            final OutputStream verifierStream = verifier.getOutputStream();
+                            verifierStream.write(protBytes);
+                            verifierStream.close();
+
+                            final ASN1BitString bs = sk.getSignature();
+                            ret = verifier.verify(bs.getBytes());
+
+                            if (log.isDebugEnabled()) {
+                                log.debug("POP verify returns: " + ret);
+                            }
+                        } catch (OperatorCreationException e) {
+                            log.info("POP verification failed: " + e.getMessage());
                         }
                     } else {
                         log.info("Can not verify POP, protObject exists but there is nothing in it.");
@@ -562,9 +561,35 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
                 }
             } catch (IOException e) {
                 log.error("Error encoding CertReqMsg: ", e);
-            } catch (SignatureException e) {
-                log.error("SignatureException verifying POP: ", e);
             }
+        } else if (pop.getType() == ProofOfPossession.TYPE_KEY_ENCIPHERMENT) {
+            // Looks like the requestor want to have the certificate sent back encrypted, verify that that is the case
+            final ASN1Encodable pObj = pop.getObject();
+            try {
+                final POPOPrivKey pk = POPOPrivKey.getInstance(pObj);
+                final int i = pk.getType();
+                if (i != POPOPrivKey.subsequentMessage) {
+                    log.info("Got POP type TYPE_KEY_ENCIPHERMENT but not with subsequentMessage(1), but " + i);
+                } else {
+                    final ASN1Integer m = SubsequentMessage.getInstance(pk.getValue());
+                    if (m != null && m.getValue().equals(SubsequentMessage.encrCert.getValue())) {
+                        log.info("Message requests POP as cert returned encrypted, RFC4211 4.2");
+                        // Only allow this for ML-KEM (or other PQC KEM keys)
+                        final String pubkeyAlg = getRequestPublicKey().getAlgorithm();
+                        if (AlgorithmTools.isKEM(pubkeyAlg)) {
+                            log.info("Got POP type TYPE_KEY_ENCIPHERMENT and SubsequentMessage, and request public key is " + pubkeyAlg + ", allowing.");
+                            return true;
+                        } else {
+                            log.info("Got POP type TYPE_KEY_ENCIPHERMENT and SubsequentMessage, but request public key is not PQC.");
+                        }
+                    } else {
+                        log.info("Got POP type TYPE_KEY_ENCIPHERMENT but not with encrCert(0), but " + i);
+                    }
+                }
+            } catch (IllegalArgumentException e) {
+                log.info("Got POP type TYPE_KEY_ENCIPHERMENT, but POPOPrivKey is not a SubsequentMessage. " + e.getMessage());
+            }
+            return false;
         }
         return ret;
     }
@@ -588,24 +613,6 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
         return null;
     }
 
-    public void setSenderNonce(final String b64nonce) {
-        this.b64SenderNonce = b64nonce;
-    }
-
-    @Override
-    public String getSenderNonce() {
-        return b64SenderNonce;
-    }
-
-    public void setTransactionId(final String b64transid) {
-        this.b64TransId = b64transid;
-    }
-
-    @Override
-    public String getTransactionId() {
-        return b64TransId;
-    }
-
     @Override
     public byte[] getRequestKeyInfo() {
         return null;
@@ -621,10 +628,10 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
             preferredDigestAlg = digestAlgo;
         }
     }
-    
+
     @Override
     public boolean includeCACert() {
-        // Adapter from interface RequestMessage.includeCACert() 
+        // Adapter from interface RequestMessage.includeCACert()
         // to BaseCmpMessage.isIncludeCaCert()
         return super.isIncludeCaCert();
     }
@@ -645,9 +652,14 @@ public class CrmfRequestMessage extends BaseCmpMessage implements ICrmfRequestMe
         final CertTemplate templ = getReq().getCertReq().getCertTemplate();
         final X500Name name = templ.getSubject();
         if (name != null) {
-            ret = CertTools.stringToBCDNString(name.toString());
+            ret = DnComponents.stringToBCDNString(name.toString());
         }
         return ret;
+    }
+
+    @Override
+    public ProofOfPossession getPOP() {
+        return getReq().getPop();
     }
 
     private CertReqMessages getCertReqFromTag(final PKIBody body, final int tag) {

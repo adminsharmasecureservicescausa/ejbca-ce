@@ -14,8 +14,8 @@ package org.ejbca.core.ejb.ca.publisher;
 
 import java.util.Collection;
 
-import javax.ejb.CreateException;
-import javax.ejb.Remote;
+import jakarta.ejb.CreateException;
+import jakarta.ejb.Remote;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.ejbca.core.model.ca.publisher.BasePublisher;
@@ -44,7 +44,7 @@ public interface PublisherQueueProxySessionRemote {
 
     Collection<PublisherQueueData> getPendingEntriesForPublisher(int publisherId);
     
-    PublishingResult plainFifoTryAlwaysLimit100EntriesOrderByTimeCreated(AuthenticationToken admin, BasePublisher publisher);
+    PublishingResult plainFifoTryAlwaysLimit100EntriesOrderByTimeCreated(AuthenticationToken admin, BasePublisher publisher, final long maxNumberOfJobs);
 
     /** Removes all entries in PublisherQueueData for a given publishers. Used in tests only */
     void removePublisherQueueEntries(String publisherName);

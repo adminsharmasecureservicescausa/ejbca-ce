@@ -12,38 +12,41 @@
  *************************************************************************/
 package org.cesecore.keybind;
 
-import java.security.SecureRandom;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.Resource;
-import javax.ejb.SessionContext;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.Query;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import jakarta.ejb.SessionContext;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.Query;
+import jakarta.persistence.TypedQuery;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.config.CesecoreConfiguration;
-import org.cesecore.internal.InternalResources;
 import org.cesecore.util.QueryResultWrapper;
+
+import com.keyfactor.util.RandomHelper;
 
 /**
  * @see org.cesecore.keybind.InternalKeyBindingDataSessionLocal
- * @version $Id$
+ *
  */
-@Stateless  //(mappedName = JndiConstants.APP_JNDI_PREFIX + "InternalKeyBindingDataSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class InternalKeyBindingDataSessionBean implements InternalKeyBindingDataSessionLocal {
 
     private static final Logger log = Logger.getLogger(InternalKeyBindingDataSessionBean.class);
-    private static final InternalResources intres = InternalResources.getInstance();
-    private static final Random rnd = new SecureRandom();
+    private static final Random rnd = RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm());
 
     @PersistenceContext(unitName = CesecoreConfiguration.PERSISTENCE_UNIT)
     private EntityManager entityManager;
@@ -141,16 +144,16 @@ public class InternalKeyBindingDataSessionBean implements InternalKeyBindingData
             final List<Integer> allUsedIds = getIds(null);
             Integer allocatedId = null;
             for (int i=0; i<100; i++) {
-                final int current = Integer.valueOf(rnd.nextInt());
+                final int current = rnd.nextInt();
                 if (!allUsedIds.contains(current)) {
                     allocatedId = current;
                     break;
                 }
             }
             if (allocatedId == null) {
-                throw new RuntimeException("Failed to allocate a new internalKeyBindingId.");
+                throw new IllegalStateException("Failed to allocate a new internalKeyBindingId.");
             }
-            internalKeyBindingId = allocatedId.intValue();
+            internalKeyBindingId = allocatedId;
             // We need to replace this object with an object that has the correct ID if we are going to cache it later
             internalKeyBinding = InternalKeyBindingFactory.INSTANCE.create(type, internalKeyBindingId, name,
                     status, certificateId, cryptoTokenId, keyPairAlias, dataMap);
@@ -165,17 +168,17 @@ public class InternalKeyBindingDataSessionBean implements InternalKeyBindingData
             // The InternalKeyBinding does not exist in the database, before we add it we want to check that the name is not in use
             if (isNameUsed(name)) {
                 if (log.isDebugEnabled()) {
-                    log.debug("isNameUsed("+name+")");
+                    log.debug("isNameUsed(" + name + ")");
                 }
-                throw new InternalKeyBindingNameInUseException(intres.getLocalizedMessage("internalkeybinding.nameisinuse", name));
+                throw new InternalKeyBindingNameInUseException("The name '" + name + "' is already in use by another Internal Key Binding.");                        
             }
             internalKeyBindingData = new InternalKeyBindingData(internalKeyBindingId, name, status, type, certificateId, cryptoTokenId, keyPairAlias, dataMap);
         } else {
             if (!isNameUsedByIdOnly(internalKeyBindingData.getName(), internalKeyBindingId)) {
                 if (log.isDebugEnabled()) {
-                    log.debug("!isNameUsedByIdOnly("+name+", "+internalKeyBindingId+")");
+                    log.debug("!isNameUsedByIdOnly(" + name + ", " + internalKeyBindingId + ")");
                 }
-                throw new InternalKeyBindingNameInUseException(intres.getLocalizedMessage("internalkeybinding.nameisinuse", name));
+                throw new InternalKeyBindingNameInUseException("The name '" + name + "' is already in use by another Internal Key Binding.");
             }
             // It might be the case that the calling transaction has already loaded a reference to this token
             // and hence we need to get the same one and perform updates on this object instead of trying to
@@ -214,16 +217,16 @@ public class InternalKeyBindingDataSessionBean implements InternalKeyBindingData
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public boolean isNameUsed(final String name) {
-        final Query query = entityManager.createQuery("SELECT a FROM InternalKeyBindingData a WHERE a.name=:name");
-        query.setParameter("name", name);
+        final Query query = entityManager.createQuery("SELECT a FROM InternalKeyBindingData a WHERE TRIM(LOWER(a.name)) = LOWER(:name)");
+        query.setParameter("name", StringUtils.trim(name));
         return !query.getResultList().isEmpty();
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public boolean isNameUsedByIdOnly(final String name, final int id) {
-        final Query query = entityManager.createQuery("SELECT a FROM InternalKeyBindingData a WHERE a.name=:name");
-        query.setParameter("name", name);
+        final Query query = entityManager.createQuery("SELECT a FROM InternalKeyBindingData a WHERE TRIM(LOWER(a.name)) = LOWER(:name)");
+        query.setParameter("name", StringUtils.trim(name));
         @SuppressWarnings("unchecked")
         final List<InternalKeyBindingData> internalKeyBindingDatas = query.getResultList();
         for (final InternalKeyBindingData internalKeyBindingData: internalKeyBindingDatas) {
@@ -266,6 +269,22 @@ public class InternalKeyBindingDataSessionBean implements InternalKeyBindingData
             query.setParameter("keyBindingType", keyBindingType);
             return query.getResultList();
         }
+    }
+
+    @Override
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
+    public Set<String> getAllCertificateIds() {
+        final TypedQuery<String> query = entityManager.createQuery(
+            "SELECT DISTINCT a.certificateId FROM InternalKeyBindingData a WHERE a.certificateId IS NOT NULL", 
+            String.class);
+        final Set<String> result = new HashSet<>(query.getResultList());
+        if (log.isDebugEnabled()) {
+            log.debug("getAllCertificateIds returning " + result.size() + " certificate IDs");
+            for (final String certId : result) {
+                log.debug("Key binding certificate ID: " + certId);
+            }
+        }
+        return result;
     }
 
 }

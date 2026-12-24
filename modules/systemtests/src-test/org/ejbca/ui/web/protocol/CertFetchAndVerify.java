@@ -26,9 +26,9 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Set;
 
-import javax.activation.DataSource;
-import javax.mail.Multipart;
-import javax.mail.internet.MimeMultipart;
+import jakarta.activation.DataSource;
+import jakarta.mail.Multipart;
+import jakarta.mail.internet.MimeMultipart;
 
 import org.apache.log4j.Logger;
 import org.cesecore.SystemTestsConfiguration;
@@ -43,8 +43,6 @@ import org.junit.Assert;
  * Found CA certificates issued by old CAs that has been renewed are checked. It is checked that the whole chin to the root are in the DB for this certificates.
  * Note that old CA certificates will only be found if there is now newer with same issuer and subject DN.
  * The test is started by calling {@link #doIt(X509Certificate, Set)}
- * 
- *
  */
 public class CertFetchAndVerify {
 	private static final Logger log = Logger.getLogger(CertFetchAndVerify.class);
@@ -53,7 +51,7 @@ public class CertFetchAndVerify {
 		this.cf = CertificateFactory.getInstance("X.509");
 	}
 	/**
-	 * One could think that the class javax.activation.URLDataSource should be usable when connection to a server to retrieve a multipart
+	 * One could think that the class jakarta.activation.URLDataSource should be usable when connection to a server to retrieve a multipart
 	 * message, but it is not. URLDataSource makes two connections when a message is received.
 	 *
 	 */
@@ -130,21 +128,21 @@ public class CertFetchAndVerify {
 		return (X509Certificate)this.cf.generateCertificate(connection.getInputStream());
 	}
 	private void checkIssuer( X509Certificate bottom ) throws IOException, CertificateException, URISyntaxException {
-		final String bottomName = bottom.getSubjectDN().getName();
+		final String bottomName = bottom.getSubjectX500Principal().getName();
 		final HashID keyID = HashID.getFromAuthorityKeyId(bottom);
 		if ( keyID==null ) {
 			log.info("No authority key ID in certificate: "+bottomName);
 			return; // can not be checked
 		}
 		final X509Certificate upper = getCert(RFC4387URL.sKIDHash, keyID);
-		final String upperName = upper.getSubjectDN().getName();
+		final String upperName = upper.getSubjectX500Principal().getName();
 		try {
 			bottom.verify(upper.getPublicKey());
 		} catch (GeneralSecurityException e) {
 			log.info("The certificate '"+bottomName+"' is not signed by '"+upperName+"'.");
 			return;
 		}
-		if ( upper.getSubjectDN().equals(upper.getIssuerDN()) ) {
+		if ( upper.getSubjectX500Principal().equals(upper.getIssuerX500Principal()) ) {
 			log.info("The old CA '"+bottomName+"' is signed by the old CA '"+upperName+"' which is a root CA.");
 			return;
 		}
@@ -167,7 +165,7 @@ public class CertFetchAndVerify {
 		log.debug("reloadcache returned code: "+connection.getResponseCode());
 		
 		// Now on to the actual tests, with fresh caches
-		log.info("Testing certificate: "+theCert.getSubjectDN().getName());
+		log.info("Testing certificate: "+theCert.getSubjectX500Principal().getName());
 
 		final HashID subjectID = HashID.getFromSubjectDN(theCert);
 		Assert.assertEquals("Certificate fetched by subject DN was wrong.", theCert, getCert(RFC4387URL.sHash, subjectID));
@@ -191,7 +189,7 @@ public class CertFetchAndVerify {
 			try {
 				cert.verify(theCert.getPublicKey());
 			} catch (GeneralSecurityException e) {
-				log.debug("CA '" + cert.getSubjectDN().getName() +"' probably signed by an old not any longer existing CA. But this old CA certificate should still be in the DB. Let's check the chain.");
+				log.debug("CA '" + cert.getSubjectX500Principal().getName() +"' probably signed by an old not any longer existing CA. But this old CA certificate should still be in the DB. Let's check the chain.");
 				checkIssuer(cert);
 				continue;
 			}

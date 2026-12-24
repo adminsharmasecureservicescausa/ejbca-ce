@@ -13,8 +13,26 @@
 
 package org.ejbca.core.protocol.cmp.authentication;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
+import java.lang.reflect.InvocationTargetException;
+import java.security.InvalidAlgorithmParameterException;
+import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
+import java.security.SignatureException;
+import java.security.cert.CertPathBuilderException;
+import java.security.cert.CertPathValidatorException;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateNotYetValidException;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.DEROctetString;
@@ -28,16 +46,15 @@ import org.bouncycastle.asn1.crmf.CertTemplate;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.cesecore.authentication.tokens.AuthenticationSubject;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSession;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificates.ca.CADoesntExistsException;
-import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSession;
 import org.cesecore.certificates.ca.IllegalNameException;
+import org.cesecore.certificates.ca.X509CAInfo;
 import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.certificate.CertificateInfo;
 import org.cesecore.certificates.certificate.CertificateStoreSession;
@@ -46,7 +63,7 @@ import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSession;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.ValidityDate;
 import org.ejbca.config.CmpConfiguration;
 import org.ejbca.config.WebConfiguration;
@@ -67,23 +84,8 @@ import org.ejbca.core.protocol.cmp.CmpPKIBodyConstants;
 import org.ejbca.util.passgen.IPasswordGenerator;
 import org.ejbca.util.passgen.PasswordGeneratorFactory;
 
-import java.security.InvalidAlgorithmParameterException;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
-import java.security.NoSuchProviderException;
-import java.security.Signature;
-import java.security.SignatureException;
-import java.security.cert.CertPathBuilderException;
-import java.security.cert.CertPathValidatorException;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateException;
-import java.security.cert.CertificateExpiredException;
-import java.security.cert.CertificateNotYetValidException;
-import java.security.cert.X509Certificate;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Check the authentication of the PKIMessage by verifying the signature of the administrator who sent the message
@@ -160,19 +162,18 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
                     implClass = Class.forName(implClassName);
                     log.debug("CmpVendorModeImpl is available, and used, in this version of EJBCA.");
                 }
-                impl = (CmpVendorMode)implClass.newInstance();
+                impl = (CmpVendorMode) implClass.getDeclaredConstructor().newInstance();
                 impl.setCaSession(caSession);
+                impl.setCertificateDataSession(certSession);
                 impl.setCmpConfiguration(cmpConfiguration);
             } catch (ClassNotFoundException e) {
                 // We only end up here once, if the class does not exist, we will never end up here again
                 implExists = false;
                 log.info("CMP Vendor mode is not available in the version of EJBCA.");
                 impl = new CmpVendorModeNoopImpl();
-            } catch (InstantiationException e) {
+            } catch (InstantiationException | IllegalAccessException | IllegalArgumentException | InvocationTargetException | NoSuchMethodException | SecurityException e) {
                 log.error("Error intitilizing CmpVendorMode: ", e);
-            } catch (IllegalAccessException e) {
-                log.error("Error intitilizing CmpVendorMode: ", e);
-            }
+            } 
         } else {
             impl = new CmpVendorModeNoopImpl();
         }
@@ -195,9 +196,9 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
     }
 
     /**
-     * Get the certificate that was attached to the CMP request in it's extraCert filed.
+     * Get the certificate that was attached to the CMP request in it's extraCert field.
      *
-     * @return The certificate that was attached to the CMP request in it's extraCert filed
+     * @return The certificate that was attached to the CMP request in it's extraCert field
      */
     public Certificate getExtraCert() {
         return extraCert;
@@ -264,7 +265,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
         List<X509Certificate> extraCertPath = getExtraCerts(msg);
         // The extraCert should itself be an end entity certificate, if there are more than one cert, find the end entity one
         if (extraCertPath != null && extraCertPath.size() > 1) {
-            // find the fist non CA certificate and assume this is the end entity extraCert
+            // find the first non CA certificate and assume this is the end entity extraCert
             for (X509Certificate cert : extraCertPath) {
                 if (!CertTools.isCA(cert)) {
                     extraCert = cert;
@@ -308,7 +309,8 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
             log.debug("CMP is operating in Vendor mode: " + vendormode);
             log.debug("CMP message already been authenticated: " + authenticated);
             log.debug("Omitting some verifications: " + omitVerifications);
-            log.debug("CMP message (claimed to be) signed by (cert from extraCerts): SubjectDN '" + CertTools.getSubjectDN(extraCert)+"' IssuerDN '"+CertTools.getIssuerDN(extraCert) +"'");
+            log.debug("CMP message (claimed to be) signed by (cert from extraCerts): SubjectDN '" + 
+                   LogRedactionUtils.getSubjectDnLogSafe(CertTools.getSubjectDN(extraCert))+"' IssuerDN '"+CertTools.getIssuerDN(extraCert) +"'");
         }
 
         //----------------------------------------------------------------------------------------
@@ -334,7 +336,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
             }
         } else if(ramode) {
             // Get the CA to use for the authentication
-            CAInfo cainfo = getCAInfoByName(authenticationparameter);
+            X509CAInfo cainfo = getCAInfoByName(authenticationparameter);
             if(cainfo == null) {
                 return false;
             }
@@ -375,15 +377,16 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
             if(vendormode) {
 
                 // Check that extraCert is issued  by a configured VendorCA
-                CAInfo cainfo = null;
+                X509CAInfo cainfo = null;
                 try {
                     cainfo = impl.isExtraCertIssuedByVendorCA(admin, this.confAlias, extraCertPath);
                     if (cainfo == null) {
-                        this.errorMessage = "The certificate in extraCert field is not issued by any of the configured Vendor CAs: " + cmpConfiguration.getVendorCA(confAlias);
+                        this.errorMessage = "The certificate in extraCert field is not issued by any of the configured Vendor CAs.";
                         return false;
                     }
                 } catch (CertificateExpiredException | CertificateNotYetValidException e) {
-                    this.errorMessage = "The certificate attached to the PKIMessage in the extraCert field is not valid when looking for Vendor CA - " + e.getMessage();
+                    this.errorMessage = "The certificate attached to the PKIMessage in the extraCert field is not valid when looking for Vendor CA - "
+                            + LogRedactionUtils.getRedactedMessage(e.getMessage());
                     if(log.isDebugEnabled()) {
                         log.debug(this.errorMessage);
                     }
@@ -391,7 +394,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
                 }
                 // Extract the username from extraCert to use for  further authentication
                 String subjectDN = CertTools.getSubjectDN(extraCert);
-                extraCertUsername = CertTools.getPartFromDN(subjectDN, this.cmpConfiguration.getExtractUsernameComponent(this.confAlias));
+                extraCertUsername = DnComponents.getPartFromDN(subjectDN, this.cmpConfiguration.getExtractUsernameComponent(this.confAlias));
                 if (log.isDebugEnabled()) {
                     log.debug("Username ("+extraCertUsername+") was extracted from the '" + this.cmpConfiguration.getExtractUsernameComponent(this.confAlias) + "' part of the subjectDN of the certificate in the 'extraCerts' field.");
                 }
@@ -403,7 +406,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
             } else {
 
                 // Get the CA to use for the authentication
-                CAInfo cainfo = getCAInfoByIssuer(CertTools.getIssuerDN(extraCert));
+                X509CAInfo cainfo = getCAInfoByIssuer(CertTools.getIssuerDN(extraCert));
                 // Check that extraCert is in the Database
                 CertificateInfo certinfo = certSession.getCertificateInfo(CertTools.getFingerprintAsString(extraCert));
                 if(certinfo == null) {
@@ -434,7 +437,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
                         extraCertUsername += fix;
                     }
                 }
-                if (!StringUtils.equals(username, extraCertUsername)) {
+                if (!Strings.CS.equals(username, extraCertUsername)) {
                     this.errorMessage = "The End Entity certificate attached to the PKIMessage in the extraCert field does not belong to user '"+username+"'";
                     if(log.isDebugEnabled()) {
                         // Use a different debug message, as not to reveal too much information
@@ -459,7 +462,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
                 } catch (AuthorizationDeniedException | IllegalNameException | CADoesntExistsException | EndEntityProfileValidationException
                         | WaitingForApprovalException | CertificateSerialNumberException | ApprovalException | NoSuchEndEntityException | CustomFieldException e) {
                     if (log.isDebugEnabled()) {
-                        log.debug(e.getLocalizedMessage());
+                        log.debug(LogRedactionUtils.getRedactedMessage(e.getLocalizedMessage()));
                     }
                     this.errorMessage = e.getLocalizedMessage();
                     return false;
@@ -473,14 +476,11 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
         }
 
         //-------------------------------------------------------------
-        //Begin the signature verification process.
-        //Verify the signature of msg using the public key of extraCert
+        // Begin the signature verification process.
+        // Verify the signature of msg using the public key of extraCert
         //-------------------------------------------------------------
         try {
-            final Signature sig = Signature.getInstance(msg.getHeader().getProtectionAlg().getAlgorithm().getId(), BouncyCastleProvider.PROVIDER_NAME);
-            sig.initVerify(extraCert.getPublicKey());
-            sig.update(CmpMessageHelper.getProtectedBytes(msg));
-            if (sig.verify(msg.getProtection().getBytes())) {
+            if (CmpMessageHelper.verifySignature(msg, extraCert.getPublicKey())) {
                 if (password == null) {
                     // If not set earlier
                     password = genRandomPwd();
@@ -489,25 +489,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
                 this.errorMessage = "Failed to verify the signature in the PKIMessage";
                 return false;
             }
-        } catch (InvalidKeyException e) {
-            if(log.isDebugEnabled()) {
-                log.debug(e.getLocalizedMessage());
-            }
-            this.errorMessage = e.getLocalizedMessage();
-            return false;
-        } catch (NoSuchAlgorithmException e) {
-            if(log.isDebugEnabled()) {
-                log.debug(e.getLocalizedMessage());
-            }
-            this.errorMessage = e.getLocalizedMessage();
-            return false;
-        } catch (NoSuchProviderException e) {
-            if(log.isDebugEnabled()) {
-                log.debug(e.getLocalizedMessage());
-            }
-            this.errorMessage = e.getLocalizedMessage();
-            return false;
-        } catch (SignatureException e) {
+        } catch ( SignatureException e) {
             if(log.isDebugEnabled()) {
                 log.debug(e.getLocalizedMessage());
             }
@@ -529,7 +511,8 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
     }
 
     private EndEntityInformation getEndEntityFromKeyUpdateRequest(final PKIMessage pkimessage) throws AuthorizationDeniedException {
-        String subjectDN="", issuerDN="";
+        String subjectDN="";
+        String issuerDN="";
 
         if(cmpConfiguration.getRAMode(confAlias)) {
             CertReqMessages kur = (CertReqMessages) pkimessage.getBody().getContent();
@@ -542,7 +525,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
                 if(certmsg == null) {
                     log.info("Error. Failed to parse CMP message novosec generated message. " + e.getLocalizedMessage());
                     if(log.isDebugEnabled()) {
-                        log.debug(e);
+                        log.debug(LogRedactionUtils.getRedactedException(e));
                     }
                     return null;
                 } else {
@@ -564,33 +547,41 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
             subjectDN = CertTools.getSubjectDN(extraCert);
             issuerDN = CertTools.getIssuerDN(extraCert);
         }
-        if(log.isDebugEnabled()) {
-            log.debug("Received a CMP KeyUpdateRequest for an endentity with SubjectDN '" + subjectDN + "' and issuerDN '" + issuerDN + "'");
-        }
+
 
         EndEntityInformation userdata = null;
-        if(StringUtils.isEmpty(issuerDN)) {
-            if(log.isDebugEnabled()) {
+        if (StringUtils.isEmpty(issuerDN)) {
+            if (log.isDebugEnabled()) {
                 log.debug("The CMP KeyUpdateRequest did not specify an issuer");
             }
             List<EndEntityInformation> userdataList = eeAccessSession.findUserBySubjectDN(admin, subjectDN);
-            if (userdataList.size() > 0) {
+            if (!userdataList.isEmpty() && userdataList.size() == 1) {
                 userdata = userdataList.get(0);
+                if (log.isDebugEnabled()) {
+                    log.debug("Received a CMP KeyUpdateRequest for an endentity with SubjectDN '"
+                            + LogRedactionUtils.getSubjectDnLogSafe(subjectDN, userdata.getEndEntityProfileId()) + "' and issuerDN '"
+                            + issuerDN
+                            + "'");
+                }
+            } else if (userdataList.size() > 1) {
+                log.warn("Multiple end entities with subject DN were found. This may lead to unexpected behavior.");
             }
-            if (userdataList.size() > 1) {
-                log.warn("Multiple end entities with subject DN " + subjectDN + " were found. This may lead to unexpected behavior.");
-            }
+
         } else {
             List<EndEntityInformation> userdataList = eeAccessSession.findUserBySubjectAndIssuerDN(admin, subjectDN, issuerDN);
-            if (userdataList.size() > 0) {
+            if (!userdataList.isEmpty() && userdataList.size() == 1) {
                 userdata = userdataList.get(0);
-            }
-            if (userdataList.size() > 1) {
-                log.warn("Multiple end entities with subject DN " + subjectDN + " and issuer DN" + issuerDN
+                if (log.isDebugEnabled()) {
+                    log.debug("Received a CMP KeyUpdateRequest for an endentity with SubjectDN '"
+                            + LogRedactionUtils.getSubjectDnLogSafe(subjectDN, userdata.getEndEntityProfileId()) + "' and issuerDN '"
+                            + issuerDN
+                            + "'");
+                }
+            } else if (userdataList.size() > 1) {
+                log.warn("Multiple end entities with subject DN and issuer DN" + issuerDN
                         + " were found. This may lead to unexpected behavior.");
             }
         }
-
         return userdata;
     }
 
@@ -614,7 +605,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
     private boolean isAuthorizedAdmin(final PKIMessage msg, final EndEntityInformation endentity) {
 
         X509Certificate x509cert = (X509Certificate) extraCert;
-        Set<X509Certificate> credentials = new HashSet<X509Certificate>();
+        Set<X509Certificate> credentials = new HashSet<>();
         credentials.add(x509cert);
 
         AuthenticationSubject subject = new AuthenticationSubject(null, credentials);
@@ -627,7 +618,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
             final String eepname;
             try {
                 final String configuredId = this.cmpConfiguration.getRAEEProfile(this.confAlias);
-                if (StringUtils.equals(CmpConfiguration.PROFILE_USE_KEYID, configuredId)) {
+                if (Strings.CS.equals(CmpConfiguration.PROFILE_USE_KEYID, configuredId)) {
                     eepname = CmpMessageHelper.getStringFromOctets(msg.getHeader().getSenderKID());
                     eeprofid = eeProfileSession.getEndEntityProfileId(eepname);
                 } else {
@@ -744,7 +735,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
 
         } else if(tagnr == CmpPKIBodyConstants.REVOCATIONREQUEST) {
             final String issuerdn = getIssuerDNFromRevRequest((RevReqContent) msg.getBody().getContent());
-            final int caid = CertTools.stringToBCDNString(issuerdn).hashCode();
+            final int caid = DnComponents.stringToBCDNString(issuerdn).hashCode();
             if(!authSession.isAuthorizedNoLogging(reqAuthToken, StandardRules.CAACCESS.resource() + caid)) {
                 if(log.isDebugEnabled()) {
                     log.debug("Administrator " + reqAuthToken.toString() + " NOT authorized to revoke certificates issues by " + issuerdn);
@@ -820,7 +811,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
     private int getRaCaId(final DEROctetString keyId, final EndEntityProfile eep) {
 
         String caname = this.cmpConfiguration.getRACAName(this.confAlias);
-        if (StringUtils.equals(caname, CmpConfiguration.PROFILE_DEFAULT)) {
+        if (Strings.CS.equals(caname, CmpConfiguration.PROFILE_DEFAULT)) {
             final int caid = eep.getDefaultCA();
             if (log.isDebugEnabled()) {
                 log.debug("Using EndEntity profile's default CA with ID: "+caid);
@@ -828,7 +819,7 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
             return caid;
         }
 
-        if (StringUtils.equals(caname, CmpConfiguration.PROFILE_USE_KEYID) && (keyId != null)) {
+        if (Strings.CS.equals(caname, CmpConfiguration.PROFILE_USE_KEYID) && (keyId != null)) {
             caname = CmpMessageHelper.getStringFromOctets(keyId);
             if (log.isDebugEnabled()) {
                 log.debug("Using CA with same name as KeyId in request: "+caname);
@@ -841,13 +832,13 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
     private CertificateProfile getCertificateProfileFromCrmf(final EndEntityProfile eep, final ASN1OctetString keyId) {
         CertificateProfile profile = null;
         String cpname = this.cmpConfiguration.getRACertProfile(this.confAlias);
-        if (StringUtils.equals(cpname, CmpConfiguration.PROFILE_DEFAULT)) {
+        if (Strings.CS.equals(cpname, CmpConfiguration.PROFILE_DEFAULT)) {
             final int cpid = eep.getDefaultCertificateProfile();
             profile = certProfileSession.getCertificateProfile(cpid);
             if(log.isDebugEnabled()) {
                 log.debug("Using EndEntityProfile's default CertificateProfile: " + cpid);
             }
-        } else if (StringUtils.equals(cpname, CmpConfiguration.PROFILE_USE_KEYID) && (keyId != null)) {
+        } else if (Strings.CS.equals(cpname, CmpConfiguration.PROFILE_USE_KEYID) && (keyId != null)) {
             cpname = CmpMessageHelper.getStringFromOctets(keyId);
             profile = certProfileSession.getCertificateProfile(cpname);
             if(log.isDebugEnabled()) {
@@ -885,23 +876,23 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
      * @param cainfo The CA we want to verify extraCerts with, can be a root CA or a sub CA, in which case the sub CA's root CA is used as trust anchor
      * @return true if certs verifies up to the trust anchor, false otherwise
      */
-    private boolean isCertListValidAndIssuedByCA(List<X509Certificate> certs, CAInfo cainfo) {
+    private boolean isCertListValidAndIssuedByCA(List<X509Certificate> certs, X509CAInfo cainfo) {
         if (certs == null || certs.isEmpty()) {
             throw new IllegalArgumentException("extraCerts must contain at least one certificate.");
         }
         // We "hope" that the first certificate is the end entity certificate
         Certificate endentitycert = certs.get(0);
         try {
-            return CertTools.isCertListValidAndIssuedByCA(certs, cainfo);
+            return isListValidAndIssuedByCA(certs, cainfo);
         } catch (CertPathValidatorException e) {
             this.errorMessage = "The certificate attached to the PKIMessage in the extraCert field is not valid - " + getCertPathValidatorExceptionMessage(e);
             if(log.isDebugEnabled()) {
-                log.debug(this.errorMessage + ": SubjectDN=" + CertTools.getSubjectDN(endentitycert));
+                log.debug(this.errorMessage + ": SubjectDN=" + LogRedactionUtils.getSubjectDnLogSafe(endentitycert));
             }
         } catch (CertPathBuilderException e) {
             this.errorMessage = "The certificate chain attached to the PKIMessage in the extraCert field is not valid - " + e.getMessage();
             if(log.isDebugEnabled()) {
-                log.debug(this.errorMessage + ": SubjectDN=" + CertTools.getSubjectDN(endentitycert));
+                log.debug(this.errorMessage + ": SubjectDN=" + LogRedactionUtils.getSubjectDnLogSafe(endentitycert));
             }
             log.warn("CertPathBuilderException", e);
         } catch (NoSuchProviderException e) {
@@ -915,7 +906,28 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
         }
         return false;
     }
-    
+
+    private boolean isListValidAndIssuedByCA(List<X509Certificate> certs, X509CAInfo cainfo) throws InvalidAlgorithmParameterException, NoSuchAlgorithmException, NoSuchProviderException, CertPathBuilderException, CertPathValidatorException {
+        try {
+            return X509CAInfo.isCertListValidAndIssuedByCA(certs, cainfo.getCertificateChain());
+        } catch (InvalidAlgorithmParameterException | NoSuchAlgorithmException | NoSuchProviderException | CertPathBuilderException | CertPathValidatorException e) {
+            List<Certificate> certificateList = certSession.findCertificatesBySubject(cainfo.getSubjectDN());
+            if (certificateList.size() > 1) {
+                for (final Certificate certificate : certificateList) {
+                    List<Certificate> certificateChain = new ArrayList<>();
+                    certificateChain.add(certificate);
+                    try {
+                        if (X509CAInfo.isCertListValidAndIssuedByCA(certs, certificateChain)) {
+                            return true;
+                        }
+                    } catch (InvalidAlgorithmParameterException | NoSuchAlgorithmException | NoSuchProviderException | CertPathBuilderException | CertPathValidatorException ex) {
+                    }
+                }
+            }
+            throw e;
+        }
+    }
+
     /**
      * Returns the message from a CertPathValidatorException. For the common cases, this method is locale independent.
      */
@@ -950,9 +962,9 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
         return true;
     }
 
-    private CAInfo getCAInfoByName(String caname) {
+    private X509CAInfo getCAInfoByName(String caname) {
         try {
-            return caSession.getCAInfo(admin, caname);
+            return (X509CAInfo) caSession.getCAInfo(admin, caname);
         } catch (AuthorizationDeniedException e) {
             this.errorMessage = "Authorization denied for CA: " + caname;
             if(log.isDebugEnabled()) {
@@ -962,9 +974,9 @@ public class EndEntityCertificateAuthenticationModule implements ICMPAuthenticat
         return null;
     }
 
-    private CAInfo getCAInfoByIssuer(String issuerDN) {
+    private X509CAInfo getCAInfoByIssuer(String issuerDN) {
         try {
-            return caSession.getCAInfo(admin, issuerDN.hashCode());
+            return (X509CAInfo) caSession.getCAInfo(admin, issuerDN.hashCode());
         } catch (AuthorizationDeniedException e) {
             this.errorMessage = "Authorization denied for CA: " + issuerDN;
             if(log.isDebugEnabled()) {

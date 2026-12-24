@@ -13,6 +13,7 @@
 package org.ejbca.core.model.approval.profile;
 
 import java.io.Serializable;
+import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -24,12 +25,11 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.AuthenticationFailedException;
-import org.cesecore.authorization.user.AccessUserAspectData;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.profiles.ProfileBase;
-import org.cesecore.roles.RoleInformation;
 import org.cesecore.util.ProfileID;
 import org.cesecore.util.ui.DynamicUiProperty;
 import org.cesecore.util.ui.MultiLineString;
@@ -136,15 +136,15 @@ public abstract class ApprovalProfileBase extends ProfileBase implements Approva
         getType();
         ApprovalProfile clone;
         try {
-            clone = (ApprovalProfile) getType().newInstance();
-        } catch (InstantiationException | IllegalAccessException e) {
+            clone = (ApprovalProfile) getType().getDeclaredConstructor().newInstance();
+        } catch (InstantiationException | IllegalAccessException | IllegalArgumentException | InvocationTargetException | NoSuchMethodException | SecurityException e) {
             throw new IllegalStateException("Could not instansiate class of type " + getType().getCanonicalName());
         }
         clone.setProfileName(getProfileName());
         clone.setProfileId(getProfileId());
 
         // We need to make a deep copy of the hashmap here
-        LinkedHashMap<Object, Object> dataMap = new LinkedHashMap<>(data.size());
+        LinkedHashMap<Object, Object> dataMap = new LinkedHashMap<>((int)Math.ceil(data.size()/MAP_LOAD_FACTOR));
         for (final Entry<Object, Object> entry : data.entrySet()) {
             Object value = entry.getValue();
             if (value instanceof ArrayList<?>) {
@@ -467,7 +467,8 @@ public abstract class ApprovalProfileBase extends ProfileBase implements Approva
     }
 
     @Override
-    public boolean isApprovalAuthorized(Collection<Approval> approvalsPerformed, Approval approval) throws AuthenticationFailedException {
+    public boolean isApprovalAuthorized(Collection<Approval> approvalsPerformed, Approval approval, 
+            List<RoleDataDto> rolesTokenIsMemberOf) throws AuthenticationFailedException {
         ApprovalStep previousStep = getFirstStep();
         ApprovalStep relevantStep = getStep(approval.getStepId());
         while(previousStep != null) {
@@ -483,7 +484,7 @@ public abstract class ApprovalProfileBase extends ProfileBase implements Approva
                 if(approvalPartition == null) {
                     return false;
                 }
-                return canApprovePartition(approval.getAdmin(), approvalPartition);
+                return canApprove(rolesTokenIsMemberOf, approvalPartition);
 
             }
         }
@@ -499,10 +500,7 @@ public abstract class ApprovalProfileBase extends ProfileBase implements Approva
         PARTITION_LOOP: for (ApprovalPartition partition : approvalStep.getPartitions().values()) {
             for (Approval approval : approvalsPerformed) {
                 if (approval.getStepId() == approvalStep.getStepIdentifier() && partition.getPartitionIdentifier() == approval.getPartitionId()) {
-                    //While we already have checked the credentials of all partitions, doing so is cheap and a good double check.
-                    if (canApprovePartition(approval.getAdmin(), partition)) {
-                        continue PARTITION_LOOP;
-                    }
+                    continue PARTITION_LOOP;
                 }
             }
             //If we've gotten to the bottom of a partition without satisfying it's conditions, we're done
@@ -587,39 +585,6 @@ public abstract class ApprovalProfileBase extends ProfileBase implements Approva
             setFirstStep(secondStepIdentifier);
         }
         saveTransientObjects();
-    }
-
-    @Override
-    public boolean updateCAIds(final int fromId, final int toId, final String toSubjectDN) {
-        boolean changed = false;
-        final Map<Integer,ApprovalStep> steps = getSteps();
-        for (final ApprovalStep step : new ArrayList<>(steps.values())) {
-            final Map<Integer,ApprovalPartition> partitions = step.getPartitions();
-            for (final ApprovalPartition partition : new ArrayList<>(partitions.values())) {
-                // Check if the role user aspect datas need updating
-                final DynamicUiProperty<? extends Serializable> prop = partition.getProperty(PartitionedApprovalProfile.PROPERTY_ROLES_WITH_APPROVAL_RIGHTS);
-                if (prop != null) {
-                    @SuppressWarnings("unchecked")
-                    final List<RoleInformation> values = (List<RoleInformation>)prop.getValues();
-                    boolean propertyChanged = false;
-                    for (final RoleInformation role : values) {
-                        final List<AccessUserAspectData> userAspects = role.getAccessUserAspects();
-                        for (final AccessUserAspectData userAspect : userAspects) {
-                            if (userAspect.getCaId() == fromId) {
-                                userAspect.setCaId(toId);
-                                propertyChanged = true;
-                            }
-                        }
-                    }
-                    if (propertyChanged) {
-                        // Update the property
-                        addPropertyToPartition(step.getStepIdentifier(), partition.getPartitionIdentifier(), prop);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        return changed;
     }
 
     @Override

@@ -23,7 +23,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.stream.Collectors;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ocsp.OCSPObjectIdentifiers;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -36,7 +36,6 @@ import org.cesecore.keybind.impl.OcspKeyBinding;
 import org.cesecore.keys.token.CryptoTokenManagementSessionRemote;
 import org.cesecore.util.EjbRemoteHelper;
 import org.cesecore.util.SimpleTime;
-import org.cesecore.util.StringTools;
 import org.cesecore.util.ui.DynamicUiProperty;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
@@ -45,6 +44,8 @@ import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 import org.ejbca.util.cert.OID;
+
+import com.keyfactor.util.StringTools;
 
 /**
  * See getDescription().
@@ -161,7 +162,18 @@ public class InternalKeyBindingModifyCommand extends RudInternalKeyBindingComman
                 InternalKeyBindingMgmtSessionRemote.class).getAvailableTypesAndProperties();
         for (String propertyName : typesAndProperties.get(internalKeyBinding.getImplementationAlias()).keySet()) {
             if (parameters.containsKey("-"+propertyName)) {
-                propertyMap.put(propertyName, parameters.get("-"+propertyName));
+                // Special treatment for case sensitive ResponderID
+                if (propertyName.equals("responderidtype")) {
+                    final String responderIdType = parameters.get("-"+propertyName).toUpperCase();
+                    if (!responderIdType.equals("NAME") && !responderIdType.equals("KEYHASH")) {
+                        getLogger().info("Invalid responder id type. Must be either KEYHASH or NAME");
+                        return CommandResult.FUNCTIONAL_FAILURE;
+                    }
+                    propertyMap.put(propertyName, responderIdType);
+                } else {
+                    propertyMap.put(propertyName, parameters.get("-"+propertyName));
+                }
+
             }
         }
         List<InternalKeyBindingTrustEntry> removeSignOnBehalfList = new ArrayList<InternalKeyBindingTrustEntry>();

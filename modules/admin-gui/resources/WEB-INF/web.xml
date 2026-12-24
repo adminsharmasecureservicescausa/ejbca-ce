@@ -15,14 +15,16 @@
 
 
  -->
-<web-app version="3.1" id="admingui"
+<web-app version="6.0" id="admingui"
     metadata-complete="false"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-    xmlns="http://xmlns.jcp.org/xml/ns/javaee"
-    xsi:schemaLocation="http://xmlns.jcp.org/xml/ns/javaee
-                        http://xmlns.jcp.org/xml/ns/javaee/web-app_3_1.xsd">
+    xmlns="https://jakarta.ee/xml/ns/jakartaee"
+    xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee
+        https://jakarta.ee/xml/ns/jakartaee/web-app_6_0.xsd">
 
     <description><![CDATA[EJBCA Administration web]]></description>
+    
+    <distributable />
 
     <listener>
          <listener-class>org.owasp.csrfguard.CsrfGuardServletContextListener</listener-class>
@@ -39,14 +41,28 @@
           <param-value>false</param-value>
     </context-param>
 
+	<context-param>
+		<param-name>primefaces.CSP</param-name>
+		<param-value>policyProvided</param-value>
+	</context-param>
+
     <!-- Set to "Development" for debugging.
-        "Production" also implies javax.faces.FACELETS_REFRESH_PERIOD=-1 which means pages are never recompiled.
+        "Production" also implies jakarta.faces.FACELETS_REFRESH_PERIOD=-1 which means pages are never recompiled.
         TODO: Set automatically when ejbca.productionmode=false
     -->
     <context-param>
-        <param-name>javax.faces.PROJECT_STAGE</param-name>
+        <param-name>jakarta.faces.PROJECT_STAGE</param-name>
         <param-value>Production</param-value>
     </context-param>
+
+    <filter>
+        <filter-name>RequestIdFilter</filter-name>
+        <filter-class>org.ejbca.util.RequestIdFilter</filter-class>
+    </filter>
+    <filter-mapping>
+        <filter-name>RequestIdFilter</filter-name>
+        <url-pattern>/*</url-pattern>
+    </filter-mapping>
 
     <!-- When using the CSRFGuard filter below we need to hack in before it to set the correct character
     encoding (i.e. UTF-8) to support intl characters. We do that using a filter that sits before
@@ -76,39 +92,6 @@
     <filter-mapping>
         <filter-name>ProxiedAuthenticationFilter</filter-name>
         <url-pattern>/*</url-pattern>
-    </filter-mapping>
-    <!-- Tomahawk filter for file uploads. Should be replaced by h:inputFile pattern when we can use JSF2.2. -->
-    <filter>
-        <filter-name>extensionsFilter</filter-name>
-        <filter-class>org.apache.myfaces.webapp.filter.ExtensionsFilter</filter-class>
-        <init-param>
-            <description>Maximum size of uploads</description>
-            <param-name>uploadMaxFileSize</param-name>
-            <param-value>50m</param-value>
-        </init-param>
-        <init-param>
-            <description>Maximum size of uploads before using disk</description>
-            <param-name>uploadThresholdSize</param-name>
-            <param-value>1m</param-value>
-        </init-param>
-    </filter>
-    <filter-mapping>
-        <filter-name>extensionsFilter</filter-name>
-        <url-pattern>*.jsf</url-pattern>
-        <!-- The following JSF pages in the AdminGUI are still using <t:inputFileUpload>. They should be converted to use <h:inputFile> instead (ECA-3658) -->
-        <url-pattern>/sysconfig/acmealiasconfiguration.xhtml</url-pattern>
-        <url-pattern>/sysconfig/editctlog.xhtml</url-pattern>
-        <url-pattern>/sysconfig/editoauthkey.xhtml</url-pattern>
-        <url-pattern>/sysconfig/systemconfiguration.xhtml</url-pattern>
-        <url-pattern>/sysconfig/editautoenrollmentconfiguration.xhtml</url-pattern>
-        <url-pattern>/keybind/keybindings.xhtml</url-pattern>
-        <url-pattern>/ca/editcas/importca.xhtml</url-pattern>
-        <url-pattern>/ca/editcas/editcapage.xhtml</url-pattern>
-        <url-pattern>/ca/editcas/recievefile.xhtml</url-pattern>
-        <url-pattern>/ca/editcas/importcacert.xhtml</url-pattern>
-        <url-pattern>/ca/editvalidators/editvalidator.xhtml</url-pattern>
-        <url-pattern>/ca/cafunctions.xhtml</url-pattern>
-        <url-pattern>/ca/editcertificateprofiles/editcertificateprofiles.xhtml</url-pattern>
     </filter-mapping>
 
 	<filter>
@@ -212,7 +195,7 @@
 
     <servlet>
         <servlet-name>Faces Servlet</servlet-name>
-        <servlet-class>javax.faces.webapp.FacesServlet</servlet-class>
+        <servlet-class>jakarta.faces.webapp.FacesServlet</servlet-class>
         <load-on-startup>1</load-on-startup>
         <multipart-config>
             <!-- Upload file size limit. 52428800 = 50 MB -->
@@ -223,7 +206,6 @@
     </servlet>
     <servlet-mapping>
         <servlet-name>Faces Servlet</servlet-name>
-        <url-pattern>*.jsf</url-pattern>
         <url-pattern>*.xhtml</url-pattern>
     </servlet-mapping>
 
@@ -297,7 +279,7 @@
 
 	<!-- Prevents comments (like this one) from being interpreted and mistakenly rendered in .xhtml files -->
 	<context-param>
-	    <param-name>javax.faces.FACELETS_SKIP_COMMENTS</param-name>
+	    <param-name>jakarta.faces.FACELETS_SKIP_COMMENTS</param-name>
 	    <param-value>true</param-value>
 	</context-param>
 

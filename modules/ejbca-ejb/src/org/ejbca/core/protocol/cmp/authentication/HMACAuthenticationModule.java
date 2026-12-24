@@ -17,13 +17,16 @@ import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.cmp.PKIMessage;
 import org.bouncycastle.asn1.cmp.RevReqContent;
 import org.bouncycastle.asn1.crmf.CertReqMessages;
 import org.bouncycastle.asn1.crmf.CertTemplate;
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.cert.cmp.CMPException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CAInfo;
@@ -31,14 +34,18 @@ import org.cesecore.certificates.ca.X509CAInfo;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.config.CmpConfiguration;
 import org.ejbca.core.ejb.ra.EndEntityAccessSession;
 import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.protocol.cmp.CmpMessageHelper;
+import org.ejbca.core.protocol.cmp.CmpMessageProtectionVerifyer;
 import org.ejbca.core.protocol.cmp.CmpPKIBodyConstants;
 import org.ejbca.core.protocol.cmp.CmpPbeVerifyer;
+import org.ejbca.core.protocol.cmp.CmpPbmac1Verifyer;
 import org.ejbca.core.protocol.cmp.InvalidCmpProtectionException;
+
+import com.keyfactor.util.certificate.DnComponents;
 
 /**
  * Checks the authentication of the PKIMessage.
@@ -64,7 +71,7 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
     
     private String password = null;
     private String errorMessage = null;
-    private CmpPbeVerifyer verifyer = null;
+    private CmpMessageProtectionVerifyer verifyer = null;
         
     public HMACAuthenticationModule(AuthenticationToken authenticationToken, String globalSharedSecret, String confAlias, CmpConfiguration cmpConfiguration, 
             CAInfo caInfo, EndEntityAccessSession endEntityAccessSession) {
@@ -91,7 +98,7 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
         return this.errorMessage;
     }
     
-    public CmpPbeVerifyer getCmpPbeVerifyer() {
+    public CmpMessageProtectionVerifyer getPasswordBasedProtectionVerifyer() {
         return this.verifyer;
     }
     
@@ -117,7 +124,11 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
             return false;
         }
         try {
-            verifyer = new CmpPbeVerifyer(pkiMessage);
+            if (pkiMessage.getHeader().getProtectionAlg().getAlgorithm().equals(PKCSObjectIdentifiers.id_PBMAC1)) {
+                verifyer = new CmpPbmac1Verifyer(pkiMessage);
+            } else {
+                verifyer = new CmpPbeVerifyer(pkiMessage);
+            }
         } catch (InvalidCmpProtectionException e) {
             this.errorMessage = e.getMessage();
             return false;
@@ -130,12 +141,12 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
                 // Check that the value of KeyId from the request is allowed 
                 // Note that this restriction only applies to HMAC and not EndEntityCertificate because in the latter, the use of profiles can be restricted through 
                 // Administrator privileges. Other authentication modules are not used in RA mode
-                final boolean useKeyIdForEndEntityProfile = StringUtils.equals(cmpConfiguration.getRAEEProfile(confAlias), CmpConfiguration.PROFILE_USE_KEYID);
-                final boolean useKeyIdForCertificateProfile = StringUtils.equals(cmpConfiguration.getRACertProfile(confAlias), CmpConfiguration.PROFILE_USE_KEYID);
+                final boolean useKeyIdForEndEntityProfile = Strings.CS.equals(cmpConfiguration.getRAEEProfile(confAlias), CmpConfiguration.PROFILE_USE_KEYID);
+                final boolean useKeyIdForCertificateProfile = Strings.CS.equals(cmpConfiguration.getRACertProfile(confAlias), CmpConfiguration.PROFILE_USE_KEYID);
                 if (useKeyIdForEndEntityProfile || useKeyIdForCertificateProfile) {
                     final String keyId = CmpMessageHelper.getStringFromOctets(pkiMessage.getHeader().getSenderKID());
-                    if ((useKeyIdForEndEntityProfile && StringUtils.equals(keyId, EndEntityConstants.EMPTY_ENDENTITYPROFILENAME)) ||
-                            (useKeyIdForCertificateProfile && StringUtils.equals(keyId, CertificateProfile.ENDUSERPROFILENAME))) {
+                    if ((useKeyIdForEndEntityProfile && Strings.CS.equals(keyId, EndEntityConstants.EMPTY_ENDENTITYPROFILENAME)) ||
+                            (useKeyIdForCertificateProfile && Strings.CS.equals(keyId, CertificateProfile.ENDUSERPROFILENAME))) {
                         errorMessage = "Unaccepted KeyId '" + keyId + "' in CMP request";
                         LOG.info(errorMessage);
                         return false;
@@ -146,7 +157,7 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
                     if (LOG.isDebugEnabled()) {
                         LOG.debug("Verifying message using Global Shared secret");
                     }
-                    if (performPbeVerification(globalSharedSecret, "cmp.errorauthmessage", "Global auth secret")) {
+                    if (performPasswordBasedProtectionVerification(globalSharedSecret, "cmp.errorauthmessage", "Global auth secret")) {
                         return true;
                     }
                 }
@@ -157,7 +168,7 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
                         if (LOG.isDebugEnabled()) {
                             LOG.debug("Verify message using 'CMP RA Authentication Secret' from CA '" + caInfo.getName() + "'.");
                         }
-                        if (performPbeVerification(authSecret, "cmp.errorauthmessage", "Auth secret for CA=" + caInfo.getName())) {
+                        if (performPasswordBasedProtectionVerification(authSecret, "cmp.errorauthmessage", "Auth secret for CA=" + caInfo.getName())) {
                             return true;
                         }
                     } else {
@@ -191,27 +202,31 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
                             final List<EndEntityInformation> endEntityInformations;
                             final String extractedUsername = getUsernameByDnComponent(subjectDN);
                             if (StringUtils.isNotBlank(extractedUsername)) {
-                                endEntityInformation = this.endEntityAccessSession.findUser(authenticationToken, username);
+                                endEntityInformation = this.endEntityAccessSession.findUser(authenticationToken, extractedUsername);
                             }
                             if (endEntityInformation == null) {
                                 final X500Name issuer = certTemplate.getIssuer();
                                 if (issuer == null) {
                                     if (LOG.isDebugEnabled()) {
-                                        LOG.debug("Searching for an end entity with SubjectDN='" + subjectDN + "'.");
+                                        LOG.debug("Searching for an end entity with SubjectDN='" +
+                                                LogRedactionUtils.getSubjectDnLogSafe(subjectDN) + "'.");
                                     }
                                     endEntityInformations = this.endEntityAccessSession.findUserBySubjectDN(authenticationToken, subjectDN);
                                     if (endEntityInformations.size() > 1) {
-                                        LOG.warn("Multiple end entities with subject DN " + subjectDN + " were found. This may lead to unexpected behavior.");
+                                        LOG.warn("Multiple end entities with subject DN " +
+                                                LogRedactionUtils.getSubjectDnLogSafe(subjectDN) +
+                                                " were found. This may lead to unexpected behavior.");
                                     }
                                 } else {
                                     final String issuerDN = issuer.toString();
                                     if (LOG.isDebugEnabled()) {
-                                        LOG.debug("Searching for an end entity with SubjectDN='" + subjectDN + "' and isserDN='" + issuerDN + "'");
+                                        LOG.debug("Searching for an end entity with SubjectDN='" + LogRedactionUtils.getSubjectDnLogSafe(subjectDN) +
+                                                "' and isserDN='" + issuerDN + "'");
                                     }
                                     endEntityInformations = endEntityAccessSession.findUserBySubjectAndIssuerDN(this.authenticationToken, subjectDN, issuerDN);
                                     if (endEntityInformations.size() > 1) {
-                                        LOG.warn("Multiple end entities with subject DN " + subjectDN + " and issuer DN" + issuerDN
-                                                + " were found. This may lead to unexpected behavior.");
+                                        LOG.warn("Multiple end entities with subject DN " + LogRedactionUtils.getSubjectDnLogSafe(subjectDN) +
+                                                " and issuer DN" + issuerDN + " were found. This may lead to unexpected behavior.");
                                     }
                                 }                    
                                 if (!endEntityInformations.isEmpty()) {
@@ -224,7 +239,8 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
                     LOG.info("Not authorized to search for end entity: " + e.getMessage());
                 }
                 if (endEntityInformation == null) {
-                    LOG.info(INTRES.getLocalizedMessage("ra.errorentitynotexist", StringUtils.isNotEmpty(username) ? username : subjectDN));
+                    LOG.info(INTRES.getLocalizedMessage("ra.errorentitynotexist",
+                            StringUtils.isNotEmpty(username) ? username : LogRedactionUtils.getSubjectDnLogSafe(subjectDN)));
                     this.errorMessage = INTRES.getLocalizedMessage("ra.wrongusernameorpassword");
                     return false;
                 }
@@ -239,11 +255,11 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
                     }
                     return false;
                 }
-                if (performPbeVerification(eepassword, "cmp.errorauthmessage", endEntityInformation.getUsername())) {
+                if (performPasswordBasedProtectionVerification(eepassword, "cmp.errorauthmessage", endEntityInformation.getUsername())) {
                     return true;
                 }
             }
-        } catch (InvalidKeyException | NoSuchAlgorithmException e) {
+        } catch (InvalidKeyException | NoSuchAlgorithmException | CMPException e) {
             // We don't want to explain in detail to the client why the configured key on the CA was invalid
             this.errorMessage = INTRES.getLocalizedMessage("cmp.errorgeneral");
             LOG.info(this.errorMessage, e);
@@ -257,9 +273,10 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
      * Saves last error message on failure to validate.
      * Saves raAuthenticationSecret on successful validation (to be used later when creating response protection)
      * @return true if the validation was successful.
+     * @throws CMPException
      */
-    private boolean performPbeVerification(final String raAuthenticationSecret, final String errorMessageKey, final String errorMessageParameter)
-            throws InvalidKeyException, NoSuchAlgorithmException {
+    private boolean performPasswordBasedProtectionVerification(final String raAuthenticationSecret, final String errorMessageKey,
+            final String errorMessageParameter) throws InvalidKeyException, NoSuchAlgorithmException, CMPException {
         if (verifyer.verify(raAuthenticationSecret)) {
             this.password = raAuthenticationSecret;
             return true;
@@ -309,7 +326,7 @@ public class HMACAuthenticationModule implements ICMPAuthenticationModule {
             LOG.debug("extractUsernameComponent: "+usernameComp);
         }
         if(StringUtils.isNotEmpty(usernameComp)) {
-            String username = CertTools.getPartFromDN(dn,usernameComp);
+            String username = DnComponents.getPartFromDN(dn,usernameComp);
             String fix = cmpConfiguration.getRANameGenPrefix(this.confAlias);
             if (StringUtils.isNotBlank(fix)) {
                 LOG.info("Preceded RA name prefix '" + fix + "' to username '" + username + "' in CMP vendor mode.");

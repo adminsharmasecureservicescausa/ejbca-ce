@@ -12,6 +12,9 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.io.response;
 
+
+import io.swagger.v3.oas.annotations.media.Schema;
+
 /**
  * A class representing the status information of a REST resource.
  *
@@ -19,10 +22,12 @@ package org.ejbca.ui.web.rest.api.io.response;
  */
 public class RestResourceStatusRestResponse {
 
+    @Schema(description = "Status", example = "OK")
     private String status;
+    @Schema(description = "Resource version", example = "1.0")
     private String version;
+    @Schema(description = "Application revision", example = "EJBCA 1.0.0 Enterprise")
     private String revision;
-    // TODO Possible extra info: Authentication info, token information, token validity and etc.
 
     public RestResourceStatusRestResponse() {
     }

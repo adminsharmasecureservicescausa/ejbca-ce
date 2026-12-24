@@ -12,7 +12,7 @@
  *************************************************************************/
 package org.ejbca.core.ejb.upgrade;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 /**
  * Local interface for UpgradeSession.
@@ -40,32 +40,7 @@ public interface UpgradeSessionLocal  extends UpgradeSession{
 
     /** @return true if the endEntityProfileId column in CertificateData has been populated. */
     boolean isEndEntityProfileInCertificateData();
-
-    /** @return true if the AdminGroupData.cAId column still exists which indicates that this is EJBCA 4.0 or earlier. */
-    boolean checkColumnExists500();
-
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase624() throws UpgradeFailedException;
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase640() throws UpgradeFailedException;	
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase642() throws UpgradeFailedException;
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase651() throws UpgradeFailedException;
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase660() throws UpgradeFailedException;
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase680() throws UpgradeFailedException;
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase6101() throws UpgradeFailedException;
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase6110() throws UpgradeFailedException;
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase6120() throws UpgradeFailedException;
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase6140() throws UpgradeFailedException;
-    /** For internal user from UpgradeSessionBean only! */
-    void migrateDatabase6150() throws UpgradeFailedException;
+    
     /** For internal user from UpgradeSessionBean only! */
     void upgradeCrlStoreAndCertStoreConfiguration720();
     /** For internal user from UpgradeSessionBean only */
@@ -74,6 +49,24 @@ public interface UpgradeSessionLocal  extends UpgradeSession{
     void migrateDatabase780() throws UpgradeFailedException;
     /** For internal user from UpgradeSessionBean only */
     void migrateDatabase781() throws UpgradeFailedException;
+    /** For internal user from UpgradeSessionBean only */
+    void migrateDatabase7100() throws UpgradeFailedException;
+    /** For internal user from UpgradeSessionBean only */
+    void migrateDatabase7110() throws UpgradeFailedException;
+    /** For internal user from UpgradeSessionBean only */
+    void migrateDatabase800() throws UpgradeFailedException;
+    /** For internal user from UpgradeSessionBean only */
+    void migrateDatabase830() throws UpgradeFailedException;
+    /** For internal user from UpgradeSessionBean only */
+    void migrateDatabase920() throws UpgradeFailedException;
+    /** For internal user from Upgrade SessionBean only */
+    void migrateDatabase933() throws UpgradeFailedException;
+    /** For internal user from UpgradeSessionBean only */
+    void migrateDatabase940() throws UpgradeFailedException;
+    /** For internal user from UpgradeSessionBean only */
+    void migrateDatabase9_5_0()  throws UpgradeFailedException;
+    /** For internal user from UpgradeSessionBean only */
+    void migrateDatabase9_6_0()  throws UpgradeFailedException;
     /** For internal user from UpgradeSessionBean only */
     void fixPartitionedCrls() throws UpgradeFailedException;
     /** For internal user from UpgradeSessionBean only */
@@ -91,5 +84,9 @@ public interface UpgradeSessionLocal  extends UpgradeSession{
      * @return true of the first version is lower (1.0 < 2.0) than the second, false otherwise. 
      */
     boolean isLesserThan(String first, String second);
+
+
+
+
 
 }

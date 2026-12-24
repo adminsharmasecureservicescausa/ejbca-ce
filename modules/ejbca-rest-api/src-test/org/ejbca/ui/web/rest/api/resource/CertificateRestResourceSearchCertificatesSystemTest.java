@@ -12,12 +12,16 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.resource;
 
+import static org.ejbca.ui.web.rest.api.Assert.EjbcaAssert.assertEqualJsonPropertyAsLong;
+import static org.ejbca.ui.web.rest.api.Assert.EjbcaAssert.assertJsonContentType;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyPair;
 import java.security.PublicKey;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.text.DateFormat;
@@ -28,11 +32,11 @@ import java.util.Date;
 import java.util.List;
 import java.util.TimeZone;
 
-import javax.ws.rs.client.Entity;
-import javax.ws.rs.core.MediaType;
-import javax.ws.rs.core.Response;
+import jakarta.ws.rs.client.Entity;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
 
-import org.apache.log4j.Logger;
+import org.bouncycastle.asn1.x500.X500Name;
 import org.cesecore.CaTestUtils;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
@@ -55,24 +59,22 @@ import org.cesecore.certificates.certificate.request.X509ResponseMessage;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionRemote;
+import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.CryptoTokenTestUtils;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.ui.web.rest.api.config.ObjectMapperContextResolver;
+import org.ejbca.ui.web.rest.api.io.request.Pagination;
+import org.ejbca.ui.web.rest.api.io.request.SearchCertificateCriteriaRequest;
 import org.ejbca.ui.web.rest.api.io.request.SearchCertificateCriteriaRestRequest;
 import org.ejbca.ui.web.rest.api.io.request.SearchCertificateCriteriaRestRequest.CertificateStatus;
 import org.ejbca.ui.web.rest.api.io.request.SearchCertificatesRestRequest;
+import org.ejbca.ui.web.rest.api.io.request.SearchCertificatesRestRequestV2;
 import org.json.simple.JSONArray;
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
@@ -84,13 +86,20 @@ import org.junit.Test;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CeSecoreNameStyle;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * A test class for CertificateRestResource to test its content.
  */
 public class CertificateRestResourceSearchCertificatesSystemTest extends RestResourceSystemTestBase {
 
-    private static final Logger log = Logger.getLogger(CertificateRestResourceSearchCertificatesSystemTest.class);
     private static final String TEST_CA_NAME = "RestCertificateResourceTestSearchCa";
     private static final String TEST_EEP_NAME = "RestCertificateResourceTestSearchEep";
     private static final String TEST_CERTP_NAME = "RestCertificateResourceTestSearchCertP";
@@ -128,7 +137,7 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         eep.setValue(EndEntityProfile.AVAILCAS, 0, ""+x509TestCa.getCAId());
         eep.setValue(EndEntityProfile.DEFAULTCA, 0, ""+x509TestCa.getCAId());
         endEntityProfileId = endEntityProfileSessionRemote.addEndEntityProfile(INTERNAL_ADMIN_TOKEN, TEST_EEP_NAME, eep);
-        keys = KeyTools.genKeys("512", AlgorithmConstants.KEYALGORITHM_RSA);
+        keys = generateNewKeyPair();
         DATE_FORMAT_ISO8601.setTimeZone(TIME_ZONE_UTC);
     }
 
@@ -151,8 +160,95 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
     }
 
     @Test
+    public void shouldFindByUsernameOnly() throws Exception {
+            // given
+        String uniqueUsername = new Object() {}.getClass().getEnclosingMethod().getName();
+        String expectedCommonName = uniqueUsername;
+        String expectedSubjectDn = "C=SE,O=KeyFactor,CN=" + expectedCommonName;
+        X509Certificate certificate = createCertificate(uniqueUsername, expectedSubjectDn, keys.getPublic());
+        String expectedSerialNumber = CertTools.getSerialNumberAsString(certificate);
+        certificates.add(certificate);
+
+        final SearchCertificateCriteriaRestRequest searchCertificateCriteriaRestRequest = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.USERNAME.name())
+                .value(uniqueUsername)
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.EQUAL.name())
+                .build();
+        final SearchCertificatesRestRequest searchCertificatesRestRequest = SearchCertificatesRestRequest.builder()
+                .maxNumberOfResults(10)
+                .criteria(Collections.singletonList(searchCertificateCriteriaRestRequest))
+                .build();
+       
+        // when
+        final Entity<String> requestEntity = Entity.entity(objectMapper.writeValueAsString(searchCertificatesRestRequest), MediaType.APPLICATION_JSON);
+        final Response actualResponse = newRequest("/v1/certificate/search").request().post(requestEntity);
+        final String actualJsonString = actualResponse.readEntity(String.class);
+        final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(actualJsonString);
+        final JSONArray actualCertificates = (JSONArray)actualJsonObject.get("certificates");
+        final JSONObject actualCertificate0JsonObject = (JSONObject) actualCertificates.get(0);
+        final String actualCertificateString = (String)actualCertificate0JsonObject.get("certificate");
+        final Object actualSerialNumber = actualCertificate0JsonObject.get("serial_number");
+
+        byte[] certificateBytes = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
+        X509Certificate actualCertificate = CertTools.getCertfromByteArray(certificateBytes, X509Certificate.class);
+        String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
+        String actualCommonName = DnComponents.getPartFromDN(actualSubjectDN, "CN");
+
+        // then
+        assertEquals(Response.Status.OK.getStatusCode(), actualResponse.getStatus());
+        assertNotNull(actualCertificateString);
+        assertEquals("More results returned than expected", 1, actualCertificates.size());
+        assertEquals("Serial number of the returned certificate doesn't match the certificate we searched for", expectedSerialNumber, actualSerialNumber);
+        assertEquals("CommonName doesn't match the expected search result", expectedCommonName, actualCommonName);
+    }
+
+    @Test
+    public void shouldFindBySubjectOnly() throws Exception {
+        // given
+        String username = "someUsername";
+        String uniqueName = new Object() {}.getClass().getEnclosingMethod().getName();
+        String expectedSubjectDn = "C=SE,O=KeyFactor,CN=" + uniqueName;
+        String expectedSubjectDnldapOrder="CN=" + uniqueName + ",O=KeyFactor,C=SE";
+        X509Certificate certificate = createCertificate(username, expectedSubjectDn, keys.getPublic());
+        String expectedSerialNumber = CertTools.getSerialNumberAsString(certificate);
+        certificates.add(certificate);
+        assertEquals("Order problem", expectedSubjectDn, X500Name.getInstance(CeSecoreNameStyle.INSTANCE, certificate.getSubjectX500Principal().getEncoded()).toString());
+
+        final SearchCertificateCriteriaRestRequest searchCertificateCriteriaRestRequest = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.SUBJECT_DN.name())
+                .value(expectedSubjectDnldapOrder)
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.EQUAL.name())
+                .build();
+        final SearchCertificatesRestRequest searchCertificatesRestRequest = SearchCertificatesRestRequest.builder()
+                .maxNumberOfResults(10)
+                .criteria(Collections.singletonList(searchCertificateCriteriaRestRequest))
+                .build();
+        
+        // when
+        final Entity<String> requestEntity = Entity.entity(objectMapper.writeValueAsString(searchCertificatesRestRequest), MediaType.APPLICATION_JSON);
+        final Response actualResponse = newRequest("/v1/certificate/search").request().post(requestEntity);
+        final String actualJsonString = actualResponse.readEntity(String.class);
+        final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(actualJsonString);
+        final JSONArray actualCertificates = (JSONArray)actualJsonObject.get("certificates");
+        final JSONObject actualCertificate0JsonObject = (JSONObject) actualCertificates.get(0);
+        final String actualCertificateString = (String)actualCertificate0JsonObject.get("certificate");
+        final Object actualSerialNumber = actualCertificate0JsonObject.get("serial_number");
+
+        byte[] certificateBytes = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
+        X509Certificate actualCertificate = CertTools.getCertfromByteArray(certificateBytes, X509Certificate.class);
+        String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
+
+        // then
+        assertEquals(Response.Status.OK.getStatusCode(), actualResponse.getStatus());
+        assertNotNull(actualCertificateString);
+        assertEquals("More results returned than expected", 1, actualCertificates.size());
+        assertEquals("Serial number of the returned certificate doesn't match the certificate we searched for", expectedSerialNumber, actualSerialNumber);
+        assertEquals("SubjectDN doesn't match the expected search result", expectedSubjectDnldapOrder, actualSubjectDN);
+    }
+
+    @Test
     public void shouldFindByUserNameEqual() throws Exception {
-        ///given
+        //given
         String expectedCn = "searchCertCn";
         String username = "searchCerUsername";
         X509Certificate certificate = createCertificate(username, "C=SE,O=AnaTom,CN=" + expectedCn, keys.getPublic());
@@ -189,9 +285,9 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         byte [] certBytes2 = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
         X509Certificate actualCertificate = CertTools.getCertfromByteArray(certBytes2, X509Certificate.class);
         String issuerDN = CertTools.getIssuerDN(actualCertificate);
-        String actualCaName = CertTools.getPartFromDN(issuerDN, "CN");
+        String actualCaName = DnComponents.getPartFromDN(issuerDN, "CN");
         String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
-        String actualCName = CertTools.getPartFromDN(actualSubjectDN, "CN");
+        String actualCName = DnComponents.getPartFromDN(actualSubjectDN, "CN");
 
         assertNotNull("Serial number not null.", actualSerialNumber);
         assertEquals("Serial number should be as expected.", expectedSerialNumber, actualSerialNumber);
@@ -208,7 +304,7 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
 
     @Test
     public void shouldFindByCnLike() throws Exception {
-        ///given
+        //given
         String expectedCn = "searchCertCn";
         X509Certificate certificate = createCertificate("searchCerUsername", "C=SE,O=AnaTom,CN=" + expectedCn, keys.getPublic());
         String expectedSerialNumber = CertTools.getSerialNumberAsString(certificate);
@@ -245,9 +341,9 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         byte [] certBytes2 = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
         X509Certificate actualCertificate = CertTools.getCertfromByteArray(certBytes2, X509Certificate.class);
         String issuerDN = CertTools.getIssuerDN(actualCertificate);
-        String actualCaName = CertTools.getPartFromDN(issuerDN, "CN");
+        String actualCaName = DnComponents.getPartFromDN(issuerDN, "CN");
         String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
-        String actualCName = CertTools.getPartFromDN(actualSubjectDN, "CN");
+        String actualCName = DnComponents.getPartFromDN(actualSubjectDN, "CN");
 
         assertNotNull("Serial number not null.", actualSerialNumber);
         assertEquals("Serial number should be as expected.", expectedSerialNumber, actualSerialNumber);
@@ -263,7 +359,7 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
 
     @Test
     public void shouldFindByEndEntityProfile() throws Exception {
-        ///given
+        //given
         String expectedCn = "searchCertCn";
         X509Certificate certificate = createCertificate("searchCerUsername", "C=SE,O=AnaTom,CN=" + expectedCn, keys.getPublic());
         String expectedSerialNumber = CertTools.getSerialNumberAsString(certificate);
@@ -299,9 +395,9 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         byte [] actualCertBytes = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
         X509Certificate actualCertificate = CertTools.getCertfromByteArray(actualCertBytes, X509Certificate.class);
         String issuerDN = CertTools.getIssuerDN(actualCertificate);
-        String actualCaName = CertTools.getPartFromDN(issuerDN, "CN");
+        String actualCaName = DnComponents.getPartFromDN(issuerDN, "CN");
         String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
-        String actualCName = CertTools.getPartFromDN(actualSubjectDN, "CN");
+        String actualCName = DnComponents.getPartFromDN(actualSubjectDN, "CN");
 
         assertNotNull("Serial number not null.", actualSerialNumber);
         assertEquals("Serial number should be as expected.", expectedSerialNumber, actualSerialNumber);
@@ -317,7 +413,7 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
 
     @Test
     public void shouldFindByCertificateProfile() throws Exception {
-        ///given
+        //given
         String expectedCn = "searchCertCn";
         X509Certificate certificate = createCertificate("searchCerUsername", "C=SE,O=AnaTom,CN=" + expectedCn, keys.getPublic());
         String expectedSerialNumber = CertTools.getSerialNumberAsString(certificate);
@@ -360,9 +456,9 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         byte [] certBytes2 = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
         X509Certificate actualCertificate = CertTools.getCertfromByteArray(certBytes2, X509Certificate.class);
         String issuerDN = CertTools.getIssuerDN(actualCertificate);
-        String actualCaName = CertTools.getPartFromDN(issuerDN, "CN");
+        String actualCaName = DnComponents.getPartFromDN(issuerDN, "CN");
         String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
-        String actualCName = CertTools.getPartFromDN(actualSubjectDN, "CN");
+        String actualCName = DnComponents.getPartFromDN(actualSubjectDN, "CN");
 
         assertNotNull("Serial number not null.", actualSerialNumber);
         assertEquals("Serial number should be as expected.", expectedSerialNumber, actualSerialNumber);
@@ -379,7 +475,7 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
 
     @Test
     public void shouldFindByCA() throws Exception {
-        ///given
+        //given
         String expectedCn = "searchCertCn";
         X509Certificate certificate = createCertificate("searchCerUsername", "C=SE,O=AnaTom,CN=" + expectedCn, keys.getPublic());
         String expectedSerialNumber = CertTools.getSerialNumberAsString(certificate);
@@ -398,8 +494,6 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         final Entity<String> requestEntity = Entity.entity(objectMapper.writeValueAsString(searchCertificatesRestRequest), MediaType.APPLICATION_JSON);
         final Response actualResponse = newRequest("/v1/certificate/search").request().post(requestEntity);
         final String actualJsonString = actualResponse.readEntity(String.class);
-        // added tmp logging to see why test mis-behaves
-        log.error("actualJsonString:" + actualJsonString);
         final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(actualJsonString);
         final JSONArray actualCertificates = (JSONArray)actualJsonObject.get("certificates");
         final JSONObject actualCertificate0JsonObject = (JSONObject) actualCertificates.get(0);
@@ -416,9 +510,9 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         byte [] certBytes2 = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
         X509Certificate actualCertificate = CertTools.getCertfromByteArray(certBytes2, X509Certificate.class);
         String issuerDN = CertTools.getIssuerDN(actualCertificate);
-        String actualCaName = CertTools.getPartFromDN(issuerDN, "CN");
+        String actualCaName = DnComponents.getPartFromDN(issuerDN, "CN");
         String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
-        String actualCName = CertTools.getPartFromDN(actualSubjectDN, "CN");
+        String actualCName = DnComponents.getPartFromDN(actualSubjectDN, "CN");
 
         assertNotNull("Serial number not null.", actualSerialNumber);
         assertEquals("Serial number should be as expected.", expectedSerialNumber, actualSerialNumber);
@@ -434,7 +528,7 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
 
     @Test
     public void shouldFindByCertificateStatus() throws Exception {
-        ///given
+        //given
         String expectedCn = "searchCertCn";
         // Create a new certificate, will have status active (20)
         X509Certificate certificate = createCertificate("searchCerUsername", "C=SE,O=AnaTom,CN=" + expectedCn, keys.getPublic());
@@ -497,9 +591,9 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         byte [] certBytes2 = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
         X509Certificate actualCertificate = CertTools.getCertfromByteArray(certBytes2, X509Certificate.class);
         String issuerDN = CertTools.getIssuerDN(actualCertificate);
-        String actualCaName = CertTools.getPartFromDN(issuerDN, "CN");
+        String actualCaName = DnComponents.getPartFromDN(issuerDN, "CN");
         String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
-        String actualCName = CertTools.getPartFromDN(actualSubjectDN, "CN");
+        String actualCName = DnComponents.getPartFromDN(actualSubjectDN, "CN");
 
         assertNotNull("Serial number not null.", actualSerialNumber);
         assertEquals("Serial number should be as expected.", expectedSerialNumber, actualSerialNumber);
@@ -515,7 +609,7 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
 
     @Test
     public void shouldFindCertificateByIssueDate() throws Exception {
-        ///given
+        //given
         String expectedCn = "searchCertCn";
         X509Certificate certificate = createCertificate("searchCerUsername", "C=SE,O=AnaTom,CN=" + expectedCn, keys.getPublic());
         String expectedSerialNumber = CertTools.getSerialNumberAsString(certificate);
@@ -568,9 +662,9 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         byte [] certBytes2 = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
         X509Certificate actualCertificate = CertTools.getCertfromByteArray(certBytes2, X509Certificate.class);
         String issuerDN = CertTools.getIssuerDN(actualCertificate);
-        String actualCaName = CertTools.getPartFromDN(issuerDN, "CN");
+        String actualCaName = DnComponents.getPartFromDN(issuerDN, "CN");
         String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
-        String actualCName = CertTools.getPartFromDN(actualSubjectDN, "CN");
+        String actualCName = DnComponents.getPartFromDN(actualSubjectDN, "CN");
 
         assertNotNull("Serial number not null.", actualSerialNumber);
         assertEquals("Serial number should be as expected.", expectedSerialNumber, actualSerialNumber);
@@ -586,7 +680,7 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
 
     @Test
     public void shouldFindByCertificateByExpirationDate() throws Exception {
-        ///given
+        //given
         String expectedCn = "searchCertCn";
         Date date = new Date(System.currentTimeMillis() + 10 * 24 * 3600 * 1000);
         X509Certificate certificate = createCertificate("searchCerUsername", "C=SE,O=AnaTom,CN=" + expectedCn, date);
@@ -640,9 +734,9 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         byte [] certBytes2 = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
         X509Certificate actualCertificate = CertTools.getCertfromByteArray(certBytes2, X509Certificate.class);
         String issuerDN = CertTools.getIssuerDN(actualCertificate);
-        String actualCaName = CertTools.getPartFromDN(issuerDN, "CN");
+        String actualCaName = DnComponents.getPartFromDN(issuerDN, "CN");
         String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
-        String actualCName = CertTools.getPartFromDN(actualSubjectDN, "CN");
+        String actualCName = DnComponents.getPartFromDN(actualSubjectDN, "CN");
 
         assertNotNull("Serial number not null.", actualSerialNumber);
         assertEquals("Serial number should be as expected.", expectedSerialNumber, actualSerialNumber);
@@ -656,13 +750,106 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         assertEquals("End entity profile name should be as expected.", TEST_EEP_NAME, actualEndEntityProfileName);
     }
 
+    @Test
+    public void shouldFindCertificateByUpdateTime() throws Exception {
+        //given
+        String username = "searchByUpdateTimeUsername";
+        Date updateTimeAfter = new Date(System.currentTimeMillis() - 1000);
+        X509Certificate expectedCertificate = createCertificate(username, "C=SE,O=AnaTom,CN=searchCertCn", keys.getPublic());
+        Date updateTimeBefore = new Date(System.currentTimeMillis() + 1000);
+        String expectedSerialNumber = CertTools.getSerialNumberAsString(expectedCertificate);
+        certificates.add(expectedCertificate);
+        Thread.sleep(2000);
+        X509Certificate laterCertificate = createCertificate(username, "C=SE,O=AnaTom,CN=searchCertCn", keys.getPublic());
+        certificates.add(laterCertificate);
+        final SearchCertificateCriteriaRestRequest usernameCriteria = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.QUERY.name())
+                .value(username)
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.EQUAL.name())
+                .build();
+        final SearchCertificateCriteriaRestRequest updateTimeAfterCriteria = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.UPDATE_TIME.name())
+                .value(DATE_FORMAT_ISO8601.format(updateTimeAfter))
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.AFTER.name())
+                .build();
+        final SearchCertificateCriteriaRestRequest updateTimeBeforeCriteria = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.UPDATE_TIME.name())
+                .value(DATE_FORMAT_ISO8601.format(updateTimeBefore))
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.BEFORE.name())
+                .build();
+        List<SearchCertificateCriteriaRestRequest> criterias = new ArrayList<>();
+        criterias.add(usernameCriteria);
+        criterias.add(updateTimeAfterCriteria);
+        criterias.add(updateTimeBeforeCriteria);
+        Pagination pagination = new Pagination();
+        pagination.setPageSize(10);
+        pagination.setCurrentPage(1);
+        final SearchCertificateCriteriaRequest searchCertificatesRestRequest = SearchCertificatesRestRequestV2.builder()
+                .pagination(pagination)
+                .criteria(criterias)
+                .build();
+
+        //when
+        final Entity<String> requestEntity = Entity.entity(objectMapper.writeValueAsString(searchCertificatesRestRequest), MediaType.APPLICATION_JSON);
+        final Response actualResponse = newRequest("/v2/certificate/search").request().post(requestEntity);
+        final String actualJsonString = actualResponse.readEntity(String.class);
+        final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(actualJsonString);
+        final JSONArray actualCertificates = (JSONArray)actualJsonObject.get("certificates");
+        final JSONObject actualCertificate0JsonObject = (JSONObject) actualCertificates.get(0);
+        final String actualSerialNumber = (String) actualCertificate0JsonObject.get("serialNumber");
+
+        //then
+        assertEquals(Response.Status.OK.getStatusCode(), actualResponse.getStatus());
+        assertEquals("Only one certificate should be found", 1, actualCertificates.size());
+        assertEquals("Serial number should be as expected.", expectedSerialNumber, actualSerialNumber);
+    }
+
+    @Test
+    public void shouldFindCertificateByUpdateTime_Negative() throws Exception {
+        //given
+        Date updateTimeBefore = new Date(System.currentTimeMillis() - 1000);
+        String username = "searchByUpdateTimeUsername2";
+        X509Certificate certificate = createCertificate(username, "C=SE,O=AnaTom,CN=searchCertCn", keys.getPublic());
+        certificates.add(certificate);
+        final SearchCertificateCriteriaRestRequest usernameCriteria = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.QUERY.name())
+                .value(username)
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.EQUAL.name())
+                .build();
+        final SearchCertificateCriteriaRestRequest updateTimeBeforeCriteria = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.UPDATE_TIME.name())
+                .value(DATE_FORMAT_ISO8601.format(updateTimeBefore))
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.BEFORE.name())
+                .build();
+        List<SearchCertificateCriteriaRestRequest> criterias = new ArrayList<>();
+        criterias.add(usernameCriteria);
+        criterias.add(updateTimeBeforeCriteria);
+        Pagination pagination = new Pagination();
+        pagination.setPageSize(10);
+        pagination.setCurrentPage(1);
+        final SearchCertificateCriteriaRequest searchCertificatesRestRequest = SearchCertificatesRestRequestV2.builder()
+                .pagination(pagination)
+                .criteria(criterias)
+                .build();
+
+        //when
+        final Entity<String> requestEntity = Entity.entity(objectMapper.writeValueAsString(searchCertificatesRestRequest), MediaType.APPLICATION_JSON);
+        final Response actualResponse = newRequest("/v2/certificate/search").request().post(requestEntity);
+        final String actualJsonString = actualResponse.readEntity(String.class);
+        final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(actualJsonString);
+        final JSONArray actualCertificates = (JSONArray)actualJsonObject.get("certificates");
+
+        //then
+        assertEquals(Response.Status.OK.getStatusCode(), actualResponse.getStatus());
+        assertEquals("No certificates should be found", 0, actualCertificates.size());
+    }
 
     @Test
     public void shouldFillMoreResultsFlagProperly() throws Exception {
-        ///given
+        //given
         X509Certificate certificate = createCertificate("searchCerUsername", "C=SE,O=AnaTom,CN=searchCertCn", keys.getPublic());
         certificates.add(certificate);
-        KeyPair keys1 = KeyTools.genKeys("512", AlgorithmConstants.KEYALGORITHM_RSA);
+        KeyPair keys1 = generateNewKeyPair();
         certificate = createCertificate("searchCerUsername2", "C=SE,O=AnaTom,CN=searchCertCn2", keys1.getPublic());
         certificates.add(certificate);
         final SearchCertificateCriteriaRestRequest searchCertificateCriteriaRestRequest = SearchCertificateCriteriaRestRequest.builder()
@@ -685,13 +872,14 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         final JSONArray actualCertificates = (JSONArray)actualJsonObject.get("certificates");
 
         //then
-        assertEquals("Shpuld have one result certificate",1, actualCertificates.size());
+        assertEquals("Should have one result certificate",1, actualCertificates.size());
         assertEquals(Response.Status.OK.getStatusCode(), actualResponse.getStatus());
         assertTrue("Should have more result", moreResults);
     }
 
     @Test
     public void shouldReturnEmptyList() throws Exception {
+        //given
         final SearchCertificateCriteriaRestRequest searchCertificateCriteriaRestRequest = SearchCertificateCriteriaRestRequest.builder()
                 .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.END_ENTITY_PROFILE.name())
                 .value(TEST_EEP_NAME)
@@ -701,8 +889,8 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
                 .maxNumberOfResults(10)
                 .criteria(Collections.singletonList(searchCertificateCriteriaRestRequest))
                 .build();
+
         //when
-//                .post();
         final Entity<String> requestEntity = Entity.entity(objectMapper.writeValueAsString(searchCertificatesRestRequest), MediaType.APPLICATION_JSON);
         final Response actualResponse = newRequest("/v1/certificate/search").request().post(requestEntity);
         final String actualJsonString = actualResponse.readEntity(String.class);
@@ -715,10 +903,10 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
 
     @Test
     public void shouldReturnMoreThanOneResult() throws Exception {
-        ///given
+        //given
         X509Certificate certificate = createCertificate("searchCerUsername", "C=SE,O=AnaTom,CN=searchCertCn", keys.getPublic());
         certificates.add(certificate);
-        KeyPair keys1 = KeyTools.genKeys("512", AlgorithmConstants.KEYALGORITHM_RSA);
+        KeyPair keys1 = generateNewKeyPair();
         certificate = createCertificate("searchCerUsername2", "C=SE,O=AnaTom,CN=searchCertCn2", keys1.getPublic());
         certificates.add(certificate);
         final SearchCertificateCriteriaRestRequest searchCertificateCriteriaRestRequest = SearchCertificateCriteriaRestRequest.builder()
@@ -740,8 +928,44 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         final JSONArray actualCertificates = (JSONArray)actualJsonObject.get("certificates");
 
         //then
-        assertEquals("Shpuld have one result certificate",2, actualCertificates.size());
+        assertEquals("Should have one result certificate",2, actualCertificates.size());
         assertEquals(Response.Status.OK.getStatusCode(), actualResponse.getStatus());
+    }
+
+    @Test
+    public void shouldReturnDefaultInvalidityDate() throws Exception {
+        //given
+        final long expectedInvalidityDate = -1;
+        final String username = "invalidityDateTestUser";
+        final X509Certificate certificate = createCertificate(username, "CN=" + username);
+        certificates.add(certificate);
+
+        //when
+        final JSONArray responseCertificates = performRestV2SearchByUsername(username);
+
+        //then
+        assertEquals("Response should contain only one certificate", 1, responseCertificates.size());
+        final JSONObject responseCertificate = (JSONObject) responseCertificates.get(0);
+        assertEqualJsonPropertyAsLong(responseCertificate, "invalidity_date", expectedInvalidityDate);
+    }
+
+    @Test
+    public void shouldReturnStoredInvalidityDate() throws Exception {
+        //given
+        final long expectedInvalidityDateTimestamp = 1000000000;
+        final String username = "revokedInvalidityDateTestUser";
+        final X509Certificate certificate = createCertificate(username, "CN=" + username);
+        certificates.add(certificate);
+        CaTestUtils.setAllowInvalidityDate(INTERNAL_ADMIN_TOKEN, TEST_CA_NAME, true);
+        setCertificateRevokeStatus(certificate, new Date(), new Date(expectedInvalidityDateTimestamp), RevokedCertInfo.REVOCATION_REASON_UNSPECIFIED);
+
+        //when
+        final JSONArray responseCertificates = performRestV2SearchByUsername(username);
+
+        //then
+        assertEquals("Response should contain only one certificate", 1, responseCertificates.size());
+        final JSONObject responseCertificate = (JSONObject) responseCertificates.get(0);
+        assertEqualJsonPropertyAsLong(responseCertificate, "invalidity_date", expectedInvalidityDateTimestamp);
     }
 
     private X509Certificate createCertificate(String username, String subjectDn, PublicKey publicKey) throws CertificateExtensionException, CustomCertificateSerialNumberException, IllegalKeyException, CertificateSerialNumberException, CertificateRevokeException, AuthorizationDeniedException, CADoesntExistsException, IllegalValidityException, CertificateCreateException, CryptoTokenOfflineException, IllegalNameException, InvalidAlgorithmException, SignRequestSignatureException, CAOfflineException {
@@ -757,6 +981,83 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         return cert;
     }
 
+    @Test
+    public void shouldRejectCombinedStringValueCriteria() throws Exception {
+        //given
+        final SearchCertificateCriteriaRestRequest searchCertificateCriteriauUsername = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.USERNAME.name())
+                .value("some_username")
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.EQUAL.name())
+                .build();
+        final SearchCertificateCriteriaRestRequest searchCertificateCriteriaSubjectDn = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.SUBJECT_DN.name())
+                .value("CN=somecn")
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.EQUAL.name())
+                .build();
+        final List<SearchCertificateCriteriaRestRequest> criterias = new ArrayList<>();
+        criterias.add(searchCertificateCriteriaSubjectDn);
+        criterias.add(searchCertificateCriteriauUsername);
+        final SearchCertificatesRestRequest searchCertificatesRestRequest = SearchCertificatesRestRequest.builder()
+                .maxNumberOfResults(10)
+                .criteria(criterias)
+                .build();
+        //when
+        final Entity<String> requestEntity = Entity.entity(objectMapper.writeValueAsString(searchCertificatesRestRequest), MediaType.APPLICATION_JSON);
+        final Response actualResponse = newRequest("/v1/certificate/search").request().post(requestEntity);
+        final String actualJsonString = actualResponse.readEntity(String.class);
+        final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(actualJsonString);
+        final long actualErrorcode = (long) actualJsonObject.get("error_code");
+        final String actualErrorMessage = (String) actualJsonObject.get("error_message");
+
+        //then
+        assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), actualResponse.getStatus());
+        assertEquals("Unexpected response code when request contains multiple search string criteria", 400, actualErrorcode);
+        assertEquals("Unexpected response error message request contains multiple search string criteria", 
+                "Invalid criteria value, combining 'QUERY', 'SERIAL_NUMBER' 'USERNAME', SUBJECT_DN, SUBJECT_ALT_NAME, EXTERNAL_ACCOUNT_BINDING_ID properties is not allowed.", 
+                actualErrorMessage);
+        }
+
+        @Test
+        public void shouldFindCertificatesBeginsWith() throws Exception {
+            //given
+            final X509Certificate certificateNegative = createCertificate("a_thisUsernameBeginWithA", "C=SE,O=AnaTom,CN=negativeMatch");
+            final X509Certificate certificatePositive = createCertificate("thisUsernameDoesntBeginWithA", "C=SE,O=AnaTom,CN=positiveMatch");
+            certificates.add(certificateNegative);
+            certificates.add(certificatePositive);
+            final SearchCertificateCriteriaRestRequest searchCertificateCriteriaRestRequest = SearchCertificateCriteriaRestRequest.builder()
+                    .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.USERNAME.name())
+                    .value("thisUsername")
+                    .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.BEGINS_WITH.name())
+                    .build();
+            List<SearchCertificateCriteriaRestRequest> criterias = new ArrayList<>();
+            criterias.add(searchCertificateCriteriaRestRequest);
+            final SearchCertificatesRestRequest searchCertificatesRestRequest = SearchCertificatesRestRequest.builder()
+                    .maxNumberOfResults(10)
+                    .criteria(criterias)
+                    .build();
+
+            //when
+            final Entity<String> requestEntity = Entity.entity(objectMapper.writeValueAsString(searchCertificatesRestRequest), MediaType.APPLICATION_JSON);
+            final Response actualResponse = newRequest("/v1/certificate/search").request().post(requestEntity);
+            
+            final String actualJsonString = actualResponse.readEntity(String.class);
+            final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(actualJsonString);
+            final JSONArray actualCertificates = (JSONArray)actualJsonObject.get("certificates");
+            final JSONObject actualCertificate0JsonObject = (JSONObject) actualCertificates.get(0);
+            final String actualCertificateString = (String)actualCertificate0JsonObject.get("certificate");
+    
+            byte[] certificateBytes = Base64.decode(Base64.decode(actualCertificateString.getBytes()));
+            X509Certificate actualCertificate = CertTools.getCertfromByteArray(certificateBytes, X509Certificate.class);
+            String actualSubjectDN = CertTools.getSubjectDN(actualCertificate);
+    
+            //then
+            assertEquals("Should have one result only", 1, actualCertificates.size());
+            assertTrue("Should have one result only", actualSubjectDN.contains("positiveMatch"));
+            assertEquals(Response.Status.OK.getStatusCode(), actualResponse.getStatus());
+        }
+
+
+
     private X509Certificate createCertificate(String username, String subjectDn, Date notAfter) throws CertificateExtensionException, CustomCertificateSerialNumberException, IllegalKeyException, CertificateSerialNumberException, CertificateRevokeException, AuthorizationDeniedException, CADoesntExistsException, IllegalValidityException, CertificateCreateException, CryptoTokenOfflineException, IllegalNameException, InvalidAlgorithmException, SignRequestSignatureException, CAOfflineException {
         EndEntityInformation user = new EndEntityInformation(username, subjectDn, x509TestCa.getCAId(), null,
                 "foo@anatom.se", new EndEntityType(EndEntityTypes.ENDUSER), endEntityProfileId, certificateProfileId, EndEntityConstants.TOKEN_USERGEN, null);
@@ -770,12 +1071,66 @@ public class CertificateRestResourceSearchCertificatesSystemTest extends RestRes
         return cert;
     }
 
+    /**
+     * Creates a test certificate with the given username and subject DN.
+     */
+    private X509Certificate createCertificate(String username, String subjectDn) throws Exception {
+        final KeyPair keyPair = generateNewKeyPair();
+        return createCertificate(username, subjectDn, keyPair.getPublic());
+    }
+
+    /**
+     * Performs a v2 certificate search using username as criteria
+     */
+    private JSONArray performRestV2SearchByUsername(String username) throws Exception {
+        final Pagination pagination = new Pagination();
+        pagination.setPageSize(10);
+        pagination.setCurrentPage(1);
+
+        final SearchCertificateCriteriaRestRequest criteria = SearchCertificateCriteriaRestRequest.builder()
+                .property(SearchCertificateCriteriaRestRequest.CriteriaProperty.QUERY.name())
+                .value(username)
+                .operation(SearchCertificateCriteriaRestRequest.CriteriaOperation.EQUAL.name())
+                .build();
+
+        final SearchCertificateCriteriaRequest searchCertificatesRestRequest = SearchCertificatesRestRequestV2.builder()
+                .criteria(List.of(criteria))
+                .pagination(pagination)
+                .build();
+
+        final String requestJsonString = objectMapper.writeValueAsString(searchCertificatesRestRequest);
+        final Entity<String> requestEntity = Entity.entity(requestJsonString, MediaType.APPLICATION_JSON);
+        final Response response = newRequest("/v2/certificate/search").request().post(requestEntity);
+        assertJsonContentType(response);
+        final JSONObject responseJson = (JSONObject) jsonParser.parse(response.readEntity(String.class));
+        final JSONArray responseCertificates = (JSONArray) responseJson.get("certificates");
+        assertNotNull("Response should contain certificate entries", responseCertificates);
+        return responseCertificates;
+    }
+
     private void removeCertificate(String fingerprint) {
         internalCertStoreSession.removeCertificate(fingerprint);
     }
 
     private void setCertificateStatus(String fingerprint, int status) throws AuthorizationDeniedException {
         internalCertStoreSession.setStatus(INTERNAL_ADMIN_TOKEN, fingerprint, status);
+    }
+
+    /**
+     * Sets the revoke status for a certificate
+     *
+     * @param certificate the certificate to revoke
+     * @param revokedDate the date of revocation
+     * @param invalidityDate the date when certificate became invalid
+     * @param reasonCode the revocation reason code
+     */
+    private void setCertificateRevokeStatus(final Certificate certificate, final Date revokedDate, final Date invalidityDate, final int reasonCode)
+            throws AuthorizationDeniedException, CertificateRevokeException {
+        internalCertStoreSession.setRevokeStatus(INTERNAL_ADMIN_TOKEN, certificate, revokedDate, invalidityDate, reasonCode);
+    }
+
+    private static KeyPair generateNewKeyPair() throws InvalidAlgorithmParameterException {
+        return KeyTools.genKeys("512", AlgorithmConstants.KEYALGORITHM_RSA);
     }
 
 }

@@ -25,11 +25,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.SystemUtils;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.SystemUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.internal.InternalResources;
+
+import com.keyfactor.util.CertTools;
 
 /**
  * Tools to handle calls with <a href="https://docs.oracle.com/javase/8/docs/api/java/lang/Process.html">Java Process API</a>.
@@ -178,7 +180,7 @@ public final class ExternalProcessTools {
                 String pemString = new String(testPemBytes);
                 pemString = pemString.substring(pemString.indexOf(LINE_SEPARATOR) + 1, pemString.length());
                 pemString = pemString.substring(pemString.indexOf(LINE_SEPARATOR) + 1, pemString.length());
-                if (log.isDebugEnabled()) {
+                if (log.isDebugEnabled() && !LogRedactionUtils.redactPii()) {
                     log.debug("Using certificates:\n" + pemString);
                 }
                 arguments.remove(arguments.indexOf(PLACE_HOLDER_CERTIFICATE));
@@ -202,7 +204,7 @@ public final class ExternalProcessTools {
             if (!writeFileToDisk) {
                 cmdArray = buildShellCommand(StringUtils.join(cmdArray, " "));
             }
-            if (log.isDebugEnabled()) {
+            if (log.isDebugEnabled() && !LogRedactionUtils.redactPii()) {
                 log.debug("Process external command for " + getPlatformString() + ": " + cmdArray);
             }
             // Launch external process.

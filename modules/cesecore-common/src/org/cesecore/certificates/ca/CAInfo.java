@@ -22,16 +22,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.commons.lang.math.IntRange;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.CertificateWrapper;
+import com.keyfactor.util.certificate.DnComponents;
+
+import org.apache.commons.lang3.IntegerRange;
+import org.cesecore.certificates.KeyEncryptionPaddingAlgorithm;
 import org.cesecore.certificates.ca.catoken.CAToken;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
 import org.cesecore.certificates.ca.ssh.SshCa;
 import org.cesecore.certificates.certificate.CertificateConstants;
-import org.cesecore.certificates.certificate.CertificateWrapper;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.EJBTools;
 import org.cesecore.util.SimpleTime;
-import org.cesecore.util.StringTools;
 
 /**
  * Holds non sensitive information about a CA.
@@ -43,7 +46,8 @@ public abstract class CAInfo implements Serializable {
     public static final int CATYPE_CVC = 2;
     public static final int CATYPE_SSH = 3;
     public static final int CATYPE_CITS = 4;
-    
+    public static final int CATYPE_PROXY = 5;
+
     // Used to indicate CITS certificateId in database in subjectDN column
     public static final String CITS_SUBJECTDN_PREFIX = "cits:";
 
@@ -93,30 +97,14 @@ public abstract class CAInfo implements Serializable {
     /** Default value 0 = disabled */
     protected long deltacrlperiod = 0;
     protected boolean generateCrlUponRevocation = false;
+    protected boolean allowChangingRevocationReason = false;
+    protected boolean allowInvalidityDate = false;
     protected Collection<Integer> crlpublishers;
     protected Collection<Integer> validators;
-    protected boolean keepExpiredCertsOnCRL = false;
+    protected boolean keepExpiredCertsOnCrl = false;
     protected boolean finishuser;
     protected Collection<ExtendedCAServiceInfo> extendedcaserviceinfos;
     protected boolean useNoConflictCertificateData = false; // By Default we use normal certificate data table.
-
-    /**
-     * @deprecated since 6.8.0, where approval settings and profiles became interlinked.
-     */
-    @Deprecated
-    private Collection<Integer> approvalSettings;
-    /**
-     * @deprecated since 6.8.0, where approval settings and profiles became interlinked.
-     */
-    @Deprecated
-    private int approvalProfile;
-
-    /**
-     * @deprecated since 6.6.0, use the appropriate approval profile instead
-     * Needed for a while in order to be able to import old statedumps from 6.5 and earlier
-     */
-    @Deprecated
-    protected int numOfReqApprovals;
 
     private LinkedHashMap<ApprovalRequestType, Integer> approvals;
 
@@ -126,10 +114,13 @@ public abstract class CAInfo implements Serializable {
     protected boolean doEnforceKeyRenewal;
     protected boolean doEnforceUniqueDistinguishedName;
     protected boolean doEnforceUniqueSubjectDNSerialnumber;
+    protected boolean doEnforceNameConstraints;
     protected boolean useCertReqHistory;
     protected boolean useUserStorage;
     protected boolean useCertificateStorage;
     protected boolean acceptRevocationNonExistingEntry;
+    protected KeyEncryptionPaddingAlgorithm keyEncryptionPaddingAlgorithm;
+    protected boolean addCompromisedKeysToBlockList;
 
     /**
      * Returns true if the expiration time is inclusive. If true, certificates are still valid at
@@ -154,7 +145,7 @@ public abstract class CAInfo implements Serializable {
         if(subjectDn.startsWith(CITS_SUBJECTDN_PREFIX)) {
             this.subjectdn = subjectDn;
         } else {
-            this.subjectdn = CertTools.stringToBCDNString(subjectDn);
+            this.subjectdn = DnComponents.stringToBCDNString(subjectDn);
         }
     }
 
@@ -213,6 +204,9 @@ public abstract class CAInfo implements Serializable {
         }
         if (catype == CAInfo.CATYPE_CITS) {
             return "CITS";
+        }
+        if (catype == CAInfo.CATYPE_PROXY) {
+            return "KeyfactorEnrollmentProxyCA";
         }
         return String.valueOf(catype);
     }
@@ -357,13 +351,29 @@ public abstract class CAInfo implements Serializable {
     public void setDeltaCRLPeriod(long deltacrlperiod) {
         this.deltacrlperiod = deltacrlperiod;
     }
-    
+
     public boolean isGenerateCrlUponRevocation() {
         return generateCrlUponRevocation;
     }
 
     public void setGenerateCrlUponRevocation(boolean generate) {
         generateCrlUponRevocation = generate;
+    }
+
+    public boolean isAllowChangingRevocationReason() {
+        return allowChangingRevocationReason;
+    }
+
+    public void setAllowChangingRevocationReason(boolean allow) {
+        this.allowChangingRevocationReason = allow;
+    }
+
+    public boolean isAllowInvalidityDate() {
+        return allowInvalidityDate;
+    }
+
+    public void setAllowInvalidityDate(boolean allowInvalidityDate) {
+        this.allowInvalidityDate = allowInvalidityDate;
     }
 
     public long getCRLIssueInterval() {
@@ -402,11 +412,12 @@ public abstract class CAInfo implements Serializable {
         this.validators = validators;
     }
 
-    public boolean getKeepExpiredCertsOnCRL() {
-        return this.keepExpiredCertsOnCRL;
+    public boolean getKeepExpiredCertsOnCrl() {
+        return keepExpiredCertsOnCrl;
     }
-    public void setKeepExpiredCertsOnCRL(boolean keepExpiredCertsOnCRL) {
-        this.keepExpiredCertsOnCRL = keepExpiredCertsOnCRL;
+
+    public void setKeepExpiredCertsOnCrl(boolean keepExpiredCertsOnCrl) {
+        this.keepExpiredCertsOnCrl = keepExpiredCertsOnCrl;
     }
 
     public boolean getFinishUser() {
@@ -450,51 +461,6 @@ public abstract class CAInfo implements Serializable {
             approvals = new LinkedHashMap<>();
         }
         this.approvals = new LinkedHashMap<>(approvals);
-    }
-
-    /**
-     * Returns the ID of an approval profile
-     *
-     * @deprecated since 6.8.0. Use getApprovals() instead;
-     */
-    @Deprecated
-    public int getApprovalProfile() {
-        return approvalProfile;
-    }
-
-    /**
-     * Sets the ID of an approval profile.
-     *
-     * @deprecated since 6.8.0. Use setApprovals() instead;
-     */
-    @Deprecated
-    public void setApprovalProfile(final int approvalProfileID) {
-        this.approvalProfile = approvalProfileID;
-    }
-
-
-    /**
-     * Returns a collection of Integers (CAInfo.REQ_APPROVAL_ constants) of which
-     * action that requires approvals, default none
-     *
-     * Never null
-     *
-     * @deprecated since 6.8.0. Use getApprovals() instead;
-     */
-    @Deprecated
-    public Collection<Integer> getApprovalSettings() {
-        return approvalSettings;
-    }
-
-    /**
-     * Collection of Integers (CAInfo.REQ_APPROVAL_ constants) of which
-     * action that requires approvals
-     *
-     * @deprecated since 6.8.0. Use getApprovals() instead;
-     */
-    @Deprecated
-    public void setApprovalSettings(Collection<Integer> approvalSettings) {
-        this.approvalSettings = approvalSettings;
     }
 
     /**
@@ -543,6 +509,14 @@ public abstract class CAInfo implements Serializable {
     /** @param useCertificateStorage true means that the issued certificate should be kept in the database. */
     public void setUseCertificateStorage(boolean useCertificateStorage) {
         this.useCertificateStorage = useCertificateStorage;
+    }
+
+    public void setAddCompromisedKeysToBlockList(boolean addCompromisedKeysToBlockList) {
+        this.addCompromisedKeysToBlockList = addCompromisedKeysToBlockList;
+    }
+
+    public boolean isAddCompromisedKeysToBlockList() {
+        return addCompromisedKeysToBlockList;
     }
 
     /** @return true if revocation for non existing entries is accepted */
@@ -606,6 +580,21 @@ public abstract class CAInfo implements Serializable {
     }
 
     /**
+     * @param doEnforceNameConstraints enforce name constraints when issuing certificates.
+     */
+    public void setDoEnforceNameConstraints(boolean doEnforceNameConstraints) {
+        this.doEnforceNameConstraints = doEnforceNameConstraints;
+    }
+
+    /**
+     * @return answer this: should this CA verify name constraints, if they exists in this CA certificate, when issuing certificates
+     */
+    public boolean isDoEnforceNameConstraints() {
+        return this.doEnforceNameConstraints;
+    }
+
+
+    /**
      * Determines which CRL Partition Index a given certificate belongs to. This check is based on the URI in the CRL Distribution Point extension.
      * @param cert Certificate
      * @return Partition number, or {@link CertificateConstants#NO_CRL_PARTITION} if partitioning is not enabled / not applicable.
@@ -629,7 +618,15 @@ public abstract class CAInfo implements Serializable {
      * Returns the CRL partitions' indexes for a given CA, or null if the CRL is not partitioned or the CA type does not support CRLs (e.g. CVC CA).
      * This includes suspended partitions, suspended partitions will just not have new certificates assigned to them.
      */
-    public IntRange getAllCrlPartitionIndexes() {
+    public IntegerRange getAllCrlPartitionIndexes() {
         return null;
+    }
+
+    public KeyEncryptionPaddingAlgorithm getKeyEncryptionPaddingAlgorithm() {
+        return keyEncryptionPaddingAlgorithm;
+    }
+
+    public void setKeyEncryptionPaddingAlgorithm(KeyEncryptionPaddingAlgorithm keyEncryptionPaddingAlgorithm) {
+        this.keyEncryptionPaddingAlgorithm = keyEncryptionPaddingAlgorithm;
     }
 }

@@ -23,7 +23,8 @@ import java.text.SimpleDateFormat;
 import java.util.Collection;
 import java.util.Date;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
@@ -40,17 +41,12 @@ import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
-import org.cesecore.util.EJBTools;
 import org.cesecore.util.EjbRemoteHelper;
-import org.cesecore.util.FileTools;
 import org.ejbca.core.ejb.ra.EndEntityAccessSessionRemote;
 import org.ejbca.core.ejb.ra.EndEntityExistsException;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionRemote;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
@@ -66,10 +62,15 @@ import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.FileTools;
+import com.keyfactor.util.certificate.DnComponents;
+
 /**
  * Imports a certificate file to the database.
  *
- * @version $Id$
  */
 public class CaImportCertCommand extends BaseCaAdminCommand {
 
@@ -79,6 +80,7 @@ public class CaImportCertCommand extends BaseCaAdminCommand {
     private static final String ENDENTITY_PASSWORD_KEY = "--password";
     private static final String CA_NAME_KEY = "--caname";
     private static final String ACTIVE_KEY = "-a";
+    private static final String CA_VALIDATION_KEY = "--strict";
     private static final String E_MAIL_KEY = "--email";
     private static final String FILE_KEY = "-f";
     private static final String EE_PROFILE_KEY = "--eeprofile";
@@ -101,6 +103,8 @@ public class CaImportCertCommand extends BaseCaAdminCommand {
                 "Set the status of the imported end entity."));
         registerParameter(new Parameter(FILE_KEY, "Certificate File", MandatoryMode.MANDATORY, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
                 "Must be PEM encoded"));
+        registerParameter(new Parameter(CA_VALIDATION_KEY, "Validation Key", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.FLAG,
+                "Validate that the CA Name corresponds to the issuer DN of the imported certificate. Prevents importing a certificate into the wrong CA."));
         registerParameter(new Parameter(EE_PROFILE_KEY, "Profile Name", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
                 "End Entity Profile to create end entity with. If no profile specified then the EMPTY profile will be used."));
         registerParameter(new Parameter(CERT_PROFILE_KEY, "Profile Name", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
@@ -174,7 +178,8 @@ public class CaImportCertCommand extends BaseCaAdminCommand {
             }
         } else {
             errorString.append("Invalid certificate status, must be " + ACTIVE + " or " + REVOKED + "\n");
-            return CommandResult.FUNCTIONAL_FAILURE;
+            log.error("ERROR: " + errorString.toString());
+            return CommandResult.CLI_FAILURE;
         }
 
         Certificate certificate;
@@ -213,8 +218,8 @@ public class CaImportCertCommand extends BaseCaAdminCommand {
             }
         }
 
-        if (StringUtils.isEmpty(email) || StringUtils.equalsIgnoreCase(email, "null")) {
-            email = CertTools.getEMailAddress(certificate);
+        if (StringUtils.isEmpty(email) || Strings.CI.equals(email, "null")) {
+            email = DnComponents.getEMailAddress(certificate);
         }
 
         int endentityprofileid = EndEntityConstants.EMPTY_END_ENTITY_PROFILE;
@@ -244,11 +249,15 @@ public class CaImportCertCommand extends BaseCaAdminCommand {
             errorString.append("CA with name '" + caname + "' does not exist.\n");
         }
 
+        // Check the CA parameter (--caname) in CaImportCertCommand corresponds to the issuer DN of the imported certificate
+        if (parameters.containsKey(CA_VALIDATION_KEY) && !cainfo.getSubjectDN().equals(CertTools.getIssuerDN(certificate))) {
+            errorString.append("Certificate import failed for " + caname + ".The certificate issuer DN did not match CA subject DN.");
+        }
+        
         if (errorString.length() > 0) {
             log.error(errorString.toString());
             return CommandResult.FUNCTIONAL_FAILURE;
         }
-
         final int crlPartitionIndex = cainfo.determineCrlPartitionIndex(certificate);
 
         final Certificate cacert = cainfo.getCertificateChain().iterator().next();
@@ -266,7 +275,7 @@ public class CaImportCertCommand extends BaseCaAdminCommand {
             log.info("CRL Partition Index: " + crlPartitionIndex);
         }
 
-        String subjectAltName = CertTools.getSubjectAlternativeName(certificate);
+        String subjectAltName = DnComponents.getSubjectAlternativeName(certificate);
         if (subjectAltName != null) {
             log.info("SubjectAltName: " + subjectAltName);
         }
@@ -278,13 +287,15 @@ public class CaImportCertCommand extends BaseCaAdminCommand {
             if (userdata == null) {
 
                 try {
-                endEntityManagementSession.addUser(getAuthenticationToken(), username,
-                        password, CertTools.getSubjectDN(certificate), subjectAltName, email, false, endentityprofileid, certificateprofileid,
-                        endEntityType, SecConst.TOKEN_SOFT_BROWSERGEN, cainfo.getCAId());
+                    EndEntityInformation endEntityInformation = new EndEntityInformation(username, CertTools.getSubjectDN(certificate), cainfo.getCAId(), subjectAltName, email,
+                            EndEntityTypes.ENDUSER.toEndEntityType(),
+                            endentityprofileid, certificateprofileid, EndEntityConstants.TOKEN_USERGEN, null);
+                    endEntityInformation.setPassword(password);
+                    endEntityManagementSession.addUser(getAuthenticationToken(), endEntityInformation, false);                  
                 } catch (EndEntityExistsException e) {
                     log.error("End entity with username " + username + " already exists.");
                     return CommandResult.FUNCTIONAL_FAILURE;
-                } 
+                }
                 try {
                     if (status == CertificateConstants.CERT_ACTIVE) {
                         endEntityManagementSession.setUserStatus(getAuthenticationToken(),
@@ -302,7 +313,7 @@ public class CaImportCertCommand extends BaseCaAdminCommand {
                 EndEntityInformation endEntityInformation = new EndEntityInformation(username, CertTools.getSubjectDN(certificate), cainfo.getCAId(),
                         subjectAltName, email, (status == CertificateConstants.CERT_ACTIVE ? EndEntityConstants.STATUS_GENERATED
                                 : EndEntityConstants.STATUS_REVOKED), endEntityType, endentityprofileid, certificateprofileid, null, null,
-                        SecConst.TOKEN_SOFT_BROWSERGEN, null);
+                        EndEntityConstants.TOKEN_USERGEN, null);
                 endEntityInformation.setPassword(password);
                 try {
                     endEntityManagementSession.changeUser(getAuthenticationToken(), endEntityInformation, false);
@@ -346,7 +357,7 @@ public class CaImportCertCommand extends BaseCaAdminCommand {
                     crlPartitionIndex, null, new Date().getTime(), null);
             if (status == CertificateConstants.CERT_REVOKED) {
                 try {
-                    endEntityManagementSession.revokeCert(getAuthenticationToken(), CertTools.getSerialNumber(certificate), revocationTime, CertTools.getIssuerDN(certificate),
+                    endEntityManagementSession.revokeCert(getAuthenticationToken(), CertTools.getSerialNumber(certificate), revocationTime, /*invalidityDate*/null, CertTools.getIssuerDN(certificate),
                             revocationReason.getDatabaseValue(), false);
                 } catch (ApprovalException e) {
                     log.error(e.getMessage());

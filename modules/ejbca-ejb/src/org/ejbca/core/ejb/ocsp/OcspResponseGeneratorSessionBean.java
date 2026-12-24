@@ -12,17 +12,10 @@
  *************************************************************************/
 package org.ejbca.core.ejb.ocsp;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.Serializable;
-import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.security.InvalidKeyException;
 import java.security.InvalidParameterException;
-import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
@@ -30,7 +23,6 @@ import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SignatureException;
-import java.security.UnrecoverableEntryException;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
@@ -50,7 +42,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Properties;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
@@ -61,22 +53,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
-import javax.annotation.PostConstruct;
-import javax.annotation.Resource;
-import javax.ejb.EJB;
-import javax.ejb.EJBException;
-import javax.ejb.SessionContext;
-import javax.ejb.Stateless;
-import javax.ejb.Timeout;
-import javax.ejb.Timer;
-import javax.ejb.TimerConfig;
-import javax.ejb.TimerService;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1GeneralizedTime;
@@ -91,7 +71,6 @@ import org.bouncycastle.asn1.ocsp.RevokedInfo;
 import org.bouncycastle.asn1.oiw.OIWObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
-import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier;
 import org.bouncycastle.asn1.x509.CRLReason;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.Extensions;
@@ -130,23 +109,20 @@ import org.cesecore.certificates.ca.SignRequestSignatureException;
 import org.cesecore.certificates.ca.X509CAInfo;
 import org.cesecore.certificates.ca.catoken.CAToken;
 import org.cesecore.certificates.ca.catoken.CATokenConstants;
-import org.cesecore.certificates.ca.internal.CaCertificateCache;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.CertificateInfo;
 import org.cesecore.certificates.certificate.CertificateStatus;
 import org.cesecore.certificates.certificate.CertificateStatusHolder;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
 import org.cesecore.certificates.certificate.HashID;
-import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
+import org.cesecore.certificates.certificate.internal.CaCertificateCacheLocal;
 import org.cesecore.certificates.certificatetransparency.CertificateTransparency;
 import org.cesecore.certificates.certificatetransparency.CertificateTransparencyFactory;
 import org.cesecore.certificates.crl.RevokedCertInfo;
-import org.cesecore.certificates.ocsp.SHA1DigestCalculator;
-import org.cesecore.certificates.ocsp.cache.OcspConfigurationCache;
+import org.cesecore.certificates.ocsp.cache.OcspRequestSignerStatusCacheSingletonLocal;
 import org.cesecore.certificates.ocsp.cache.OcspDataConfigCache;
 import org.cesecore.certificates.ocsp.cache.OcspDataConfigCacheEntry;
 import org.cesecore.certificates.ocsp.cache.OcspExtensionsCache;
-import org.cesecore.certificates.ocsp.cache.OcspRequestSignerStatusCache;
 import org.cesecore.certificates.ocsp.cache.OcspSigningCache;
 import org.cesecore.certificates.ocsp.cache.OcspSigningCacheEntry;
 import org.cesecore.certificates.ocsp.exception.CryptoProviderException;
@@ -160,49 +136,57 @@ import org.cesecore.certificates.ocsp.logging.GuidHolder;
 import org.cesecore.certificates.ocsp.logging.PatternLogger;
 import org.cesecore.certificates.ocsp.logging.TransactionCounter;
 import org.cesecore.certificates.ocsp.logging.TransactionLogger;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.config.AvailableExtendedKeyUsagesConfiguration;
-import org.cesecore.config.ConfigurationHolder;
+import org.cesecore.certificates.util.cert.CertificateUtils;
 import org.cesecore.config.GlobalOcspConfiguration;
 import org.cesecore.config.OcspConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.internal.InternalResources;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.keybind.CertificateImportException;
+import org.cesecore.keybind.InternalKeyBindingBase;
 import org.cesecore.keybind.InternalKeyBindingDataSessionLocal;
 import org.cesecore.keybind.InternalKeyBindingInfo;
 import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
-import org.cesecore.keybind.InternalKeyBindingNameInUseException;
-import org.cesecore.keybind.InternalKeyBindingNonceConflictException;
 import org.cesecore.keybind.InternalKeyBindingStatus;
 import org.cesecore.keybind.InternalKeyBindingTrustEntry;
-import org.cesecore.keybind.impl.AuthenticationKeyBinding;
 import org.cesecore.keybind.impl.OcspKeyBinding;
 import org.cesecore.keybind.impl.OcspKeyBinding.ResponderIdType;
-import org.cesecore.keys.token.BaseCryptoToken;
-import org.cesecore.keys.token.CachingKeyStoreWrapper;
-import org.cesecore.keys.token.CryptoToken;
+import org.cesecore.keybind.impl.OcspNonExistingBehavior;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.CryptoTokenSessionLocal;
-import org.cesecore.keys.token.PKCS11CryptoToken;
-import org.cesecore.keys.token.SoftCryptoToken;
-import org.cesecore.keys.token.p11.Pkcs11SlotLabelType;
-import org.cesecore.keys.util.KeyTools;
 import org.cesecore.oscp.OcspResponseData;
-import org.cesecore.util.CeSecoreNameStyle;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.ValidityDate;
 import org.cesecore.util.log.ProbableErrorHandler;
 import org.cesecore.util.provider.EkuPKIXCertPathChecker;
 import org.ejbca.core.ejb.ca.publisher.PublisherSessionLocal;
 import org.ejbca.core.model.ca.publisher.PublisherException;
 
+import com.keyfactor.util.CeSecoreNameStyle;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.SHA1DigestCalculator;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import jakarta.ejb.EJB;
+import jakarta.ejb.EJBException;
+import jakarta.ejb.SessionContext;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.Timeout;
+import jakarta.ejb.Timer;
+import jakarta.ejb.TimerConfig;
+import jakarta.ejb.TimerService;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+
 /**
  * This SSB generates OCSP responses. 
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "OcspResponseGeneratorSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.SUPPORTS)
 public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSessionRemote, OcspResponseGeneratorSessionLocal {
 
@@ -214,7 +198,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
     private static final Logger log = Logger.getLogger(OcspResponseGeneratorSessionBean.class);
 
     private static final InternalResources intres = InternalResources.getInstance();
-    
+        
     private static volatile ExecutorService service = Executors.newCachedThreadPool();
     
     @Resource
@@ -224,6 +208,8 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
      */
     private TimerService timerService;
 
+    @EJB
+    private CaCertificateCacheLocal caCertificateCache;
     @EJB
     private CaSessionLocal caSession;
     @EJB
@@ -240,6 +226,8 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
     private GlobalConfigurationSessionLocal globalConfigurationSession;
     @EJB
     private OcspDataSessionLocal ocspDataSession;
+    @EJB
+    private OcspRequestSignerStatusCacheSingletonLocal ocspRequestSignerStatusCache;
     
     @EJB
     private PublisherSessionLocal publisherSession;
@@ -253,6 +241,9 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
     protected void setMockedInternalKeyBindingDataSession(final InternalKeyBindingDataSessionLocal internalKeyBindingDataSession) { this.internalKeyBindingDataSession = internalKeyBindingDataSession; }
     protected void setMockedGlobalConfigurationSession(final GlobalConfigurationSessionLocal globalConfigurationSession) { this.globalConfigurationSession = globalConfigurationSession; }
     protected void setMockedTimerService(final TimerService timerService) { this.timerService = timerService; }
+    protected void setOcspDataSessionLocal(final OcspDataSessionLocal ocspDataSession) { this.ocspDataSession = ocspDataSession; }
+    protected void setocspRequestSignerStatusCache(final OcspRequestSignerStatusCacheSingletonLocal ocspRequestSignerStatusCache) { this.ocspRequestSignerStatusCache = ocspRequestSignerStatusCache; }
+
 
     @PostConstruct
     public void init() {
@@ -288,7 +279,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
     @Override
     @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
     public void clearOcspRequestSignerRevocationStatusCache() {
-        OcspRequestSignerStatusCache.INSTANCE.flush();
+        ocspRequestSignerStatusCache.flush();
     }
 
     @Override
@@ -314,8 +305,8 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
 
                     final CAInfo caInfo = caSession.getCAInfoInternal(caId);
                     if (caInfo == null || caInfo.getCAType() == CAInfo.CATYPE_CVC
-                            || caInfo.getCAType() == CAInfo.CATYPE_CITS) {
-                        // Bravely ignore OCSP for CVC CAs
+                            || caInfo.getCAType() == CAInfo.CATYPE_CITS || caInfo.getCAType() == CAInfo.CATYPE_PROXY) {
+                        // Bravely ignore OCSP for CVC CAs and PROXY CAs
                         continue;
                     }
 
@@ -347,33 +338,38 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         
                         if (isMsCaCompatible) {
                             OcspDataConfigCache.INSTANCE.setCaModeCompatiblePresent(true);
-                            List<Certificate> activeCaCertificates = certificateStoreSession.findCertificatesBySubjectAndIssuer(caInfo.getSubjectDN(),
-                                    caInfo.getLatestSubjectDN(), true);
+                            List<Certificate> activeCaCertificates = certificateStoreSession.findCertificatesBySubjectAndIssuer(caInfo.getLatestSubjectDN(),
+                                    CertTools.getIssuerDN(caCertificateChain.get(0)), true);
 
                             for (Certificate cert : activeCaCertificates) {
-                                String signKeyAlias = getSignKeyAliasFromSubjectKeyId(cryptoToken, getAuthorityKeyIdentifier((X509Certificate) cert));
                                 final PrivateKey privateKey;
-
+                                String signKeyAlias=null;
                                 try {
+                                    signKeyAlias = getSignKeyAliasFromSubjectKeyId(cryptoToken, getSubjectKeyIdentifier((X509Certificate) cert));
                                     privateKey = cryptoToken.getPrivateKey(signKeyAlias);
                                     if (privateKey == null) {
                                         log.warn(
                                                 "Referenced private key with alias " + signKeyAlias + " does not exist. Ignoring CA with id " + caId);
                                         continue;
                                     }
-                                } catch (CryptoTokenOfflineException e) {
+                                } catch (CryptoTokenOfflineException | RuntimeException e) { // CKRException is a RuntimeException
                                     log.warn("Referenced private key with alias " + signKeyAlias
                                             + " could not be used. CryptoToken is off-line for CA with id " + caId + ": " + e.getMessage());
+                                    log.debug("Referenced private key could not be used", e); // include stack trace at debug level
                                     continue;
                                 }
 
                                 // Replace the current leaf certificate in the ca chain with the corresponding one from DB!
                                 caCertificateChain.remove(0);
-                                caCertificateChain.add((X509Certificate) cert);
+                                caCertificateChain.add(0, (X509Certificate) cert);
                                 
                                 final String signatureProviderName = cryptoToken.getSignProviderName();
                                 if (!caCertificateChain.isEmpty()) {
-                                    generateOcspSigningCacheEntries(caCertificateChain, signatureProviderName, privateKey, ocspConfiguration);
+                                    try {
+                                        generateOcspSigningCacheEntries(caCertificateChain, signatureProviderName, privateKey, ocspConfiguration, caToken);
+                                    } catch (RuntimeException e) {
+                                        log.warn("Failed to generate OCSP signing cache entries for CA with ID " + caId + ": " + e.getMessage(), e);
+                                    }
                                 } else {
                                     log.warn("CA with ID " + caId
                                             + " appears to lack a certificate in the database. This may be a serious error if not in a test environment.");
@@ -391,9 +387,10 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                             final PrivateKey privateKey;
                             try {
                                 privateKey = cryptoToken.getPrivateKey(keyPairAlias);
-                            } catch (CryptoTokenOfflineException e) {
+                            } catch (CryptoTokenOfflineException | RuntimeException e) { // CKRException is a RuntimeException
                                 log.warn("Referenced private key with alias " + keyPairAlias
                                         + " could not be used. CryptoToken is off-line for CA with id " + caId + ": " + e.getMessage());
+                                log.debug("Referenced private key could not be used", e); // include stack trace at debug level
                                 continue;
                             }
                             if (privateKey == null) {
@@ -402,13 +399,19 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                             }
                             final String signatureProviderName = cryptoToken.getSignProviderName();
                             if (!caCertificateChain.isEmpty()) {
-                                generateOcspSigningCacheEntries(caCertificateChain, signatureProviderName, privateKey, ocspConfiguration);
-                                generateOcspConfigCacheEntry(caCertificateChain.get(0), caId, preProduceOcspResponse, storeOcspResponseOnDemand, isMsCaCompatible);
+                                try {
+                                    generateOcspSigningCacheEntries(caCertificateChain, signatureProviderName, privateKey, ocspConfiguration, caToken);
+                                    generateOcspConfigCacheEntry(caCertificateChain.get(0), caId, preProduceOcspResponse, storeOcspResponseOnDemand, isMsCaCompatible);
+                                } catch (RuntimeException e) {
+                                    log.warn("Failed to generate OCSP signing cache entries for CA with ID " + caId + ": " + e.getMessage(), e);
+                                }
 
                             } else {
                                 log.warn("CA with ID " + caId
                                         + " appears to lack a certificate in the database. This may be a serious error if not in a test environment.");
                             }
+                            
+                            
                         }
                     } else if (caInfo.getStatus() == CAConstants.CA_EXTERNAL) {
                         // If set, all external CA's without a keybinding (set below) will be responded to by the default responder. 
@@ -425,14 +428,14 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                                     + caCertificateStatus.revocationReason + ".");
                         }
                         //Check if CA cert is expired
-                        if (!CertTools.isCertificateValid(caCertificateChain.get(0), false)) {
+                        if (!CertTools.isCertificateValid(caCertificateChain.get(0), false, 0)) {
                             log.info("External CA with subject DN '" + CertTools.getSubjectDN(caCertificateChain.get(0)) + "' and serial number "
                                     + CertTools.getSerialNumber(caCertificateChain.get(0)) + " has an expired certificate with expiration date "
                                     + CertTools.getNotAfter(caCertificateChain.get(0)) + ".");
-                        }
+                        }                        
                         //Add an entry with just a chain and nothing else
                         OcspSigningCache.INSTANCE.stagingAdd(new OcspSigningCacheEntry(caCertificateChain.get(0), caCertificateStatus, null, null,
-                                null, null, null, ocspConfiguration.getOcspResponderIdType()));
+                                null, null, null, ocspConfiguration.getOcspResponderIdType(), ocspConfiguration));
                         OcspDataConfigCache.INSTANCE.stagingAdd(new OcspDataConfigCacheEntry(caCertificateChain.get(0), caId, preProduceOcspResponse,
                                 storeOcspResponseOnDemand, isMsCaCompatible));
                     } else if (caInfo.getStatus() == CAConstants.CA_EXPIRED && preProduceOcspResponse) {
@@ -475,8 +478,10 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         log.warn("OCSP Responder certificate with subject DN '" + CertTools.getSubjectDN(ocspSigningCertificate)
                                 + "' and serial number " + CertTools.getSerialNumber(ocspSigningCertificate) + " is revoked.");
                     }
+                    GlobalOcspConfiguration globalOcspConfiguration = (GlobalOcspConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);
+                    final long warnBeforeExpirationTime = globalOcspConfiguration.getWarningBeforeExpiryTimeSeconds()*1000L;
                     //Check if signing cert is expired
-                    if (!CertTools.isCertificateValid(ocspSigningCertificate, true)) {
+                    if (!CertTools.isCertificateValid(ocspSigningCertificate, true, warnBeforeExpirationTime)) {
                         log.warn("OCSP Responder certificate with subject DN '" + CertTools.getSubjectDN(ocspSigningCertificate)
                                 + "' and serial number " + CertTools.getSerialNumber(ocspSigningCertificate) + " is expired.");
                     }
@@ -487,14 +492,15 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         OcspSigningCache.INSTANCE.stagingAdd(ocspSigningCacheEntry);
                     }
                 }
-                OcspSigningCache.INSTANCE.stagingCommit(ocspConfiguration.getOcspDefaultResponderReference());
+                OcspSigningCache.INSTANCE.stagingCommit(ocspConfiguration);
                 OcspDataConfigCache.INSTANCE.stagingCommit();
             } finally {
                 OcspSigningCache.INSTANCE.stagingRelease();
             }
         } finally {
             // Schedule a new timer of this type
-            addTimer(OcspConfiguration.getSigningCertsValidTimeInMilliseconds(), TIMERID_OCSPSIGNINGCACHE);
+            GlobalOcspConfiguration globalOcspConfiguration = (GlobalOcspConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);
+            addTimer(globalOcspConfiguration.getSigningCertificateValidityTimeMilliseconds(), TIMERID_OCSPSIGNINGCACHE);
         }
     }
     
@@ -530,7 +536,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
             }
             
             X509Certificate caCert = (X509Certificate) caData.getCA().getCACertificate();
-            willSignForCaId = OcspSigningCache.getCertificateIDFromCertificate(caCert);
+            willSignForCaId = CertificateUtils.getIdFromCertificate(caCert);
             signedBehalfOfCaIds.addAll(willSignForCaId);
             CertificateStatus certificateStatus = getRevocationStatusWhenCasPrivateKeyIsCompromised(caCert, true);
             
@@ -546,36 +552,38 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         }
     }
     
-    private byte[] getAuthorityKeyIdentifier(X509Certificate certificate) {
-        byte[] fullExtValue = certificate.getExtensionValue(Extension.authorityKeyIdentifier.getId());
-        byte[] extValue = ASN1OctetString.getInstance(fullExtValue).getOctets();
-        return AuthorityKeyIdentifier.getInstance(extValue).getKeyIdentifier();
+    // we take the SubjectKeyIdentifier of CA certificate i.e. AuthorityKeyIdentifier of end entity certificates
+    private byte[] getSubjectKeyIdentifier(X509Certificate certificate) {
+        return CertTools.getSubjectKeyId(certificate);
     }
     
-    private String getSignKeyAliasFromSubjectKeyId(CryptoToken cryptoToken, byte[] certificateSubjectKeyId) {
+    private String getSignKeyAliasFromSubjectKeyId(CryptoToken cryptoToken, byte[] certificateSubjectKeyId) throws CryptoTokenOfflineException {
         if (log.isDebugEnabled()) {
             log.debug("certSubjectKeyId: " + new String(Hex.encode(certificateSubjectKeyId)));
         }
         try {
             for (String keyAlias : cryptoToken.getAliases()) {
                 String subjectKeyId = new String(Hex.encode(KeyTools.createSubjectKeyId(cryptoToken.getPublicKey(keyAlias)).getKeyIdentifier()));
-                if (StringUtils.equals(subjectKeyId, new String(Hex.encode(certificateSubjectKeyId)))) {
+                if (Strings.CS.equals(subjectKeyId, new String(Hex.encode(certificateSubjectKeyId)))) {
                     return keyAlias;
                 }
             }
-        } catch (KeyStoreException | CryptoTokenOfflineException e) {
+        } catch (KeyStoreException e) {
             throw new IllegalStateException(e);
         }
         throw new IllegalStateException("No key matching Subject Key Id '" + new String(Hex.encode(certificateSubjectKeyId)) + "' found.");
     }
     
     private void generateOcspSigningCacheEntries(List<X509Certificate> caCertificateChain, String signatureProviderName, PrivateKey privateKey,
-            GlobalOcspConfiguration ocspConfiguration) {
+            GlobalOcspConfiguration ocspConfiguration, CAToken caToken) {
         X509Certificate caCertificate = caCertificateChain.get(0);
         final CertificateStatus caCertificateStatus = getRevocationStatusWhenCasPrivateKeyIsCompromised(caCertificate, false);
 
-        OcspSigningCache.INSTANCE.stagingAdd(new OcspSigningCacheEntry(caCertificate, caCertificateStatus, caCertificateChain, null, privateKey,
-                signatureProviderName, null, ocspConfiguration.getOcspResponderIdType()));
+        OcspSigningCacheEntry signingCacheEntry = new OcspSigningCacheEntry(caCertificate, caCertificateStatus, caCertificateChain, null, privateKey,
+                signatureProviderName, null, ocspConfiguration.getOcspResponderIdType(), ocspConfiguration);
+        signingCacheEntry.setCrlSigningAlgorithm(caToken.getSignatureAlgorithm());
+        
+        OcspSigningCache.INSTANCE.stagingAdd(signingCacheEntry);
         checkWarnings(caCertificateStatus, caCertificate);
     }
 
@@ -595,11 +603,18 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                     + ".");
         }
         //Check if CA cert is expired
-        if (!CertTools.isCertificateValid(caCertificate, true)) {
+        GlobalOcspConfiguration globalOcspConfiguration = (GlobalOcspConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);
+        final long warnBeforeExpirationTime = globalOcspConfiguration.getWarningBeforeExpiryTimeSeconds()*1000L;
+        if (!CertTools.isCertificateValid(caCertificate, true, warnBeforeExpirationTime)) {
             log.warn("Active CA with subject DN '" + CertTools.getSubjectDN(caCertificate) + "' and serial number "
                     + CertTools.getSerialNumber(caCertificate) + " has an expired certificate with expiration date "
                     + CertTools.getNotAfter(caCertificate) + ".");
         }
+    }
+    
+    private void logAndCacheKeyBindingIgnoreReason(String reason) {
+        OcspSigningCache.INSTANCE.stagingAddIgnoreReason(reason);
+        log.warn(reason);
     }
 
     /**
@@ -610,14 +625,14 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
      * @return an OcspSigningCacheEntry, or null if any error was encountered.
      */
     private OcspSigningCacheEntry makeOcspSigningCacheEntry(X509Certificate ocspSigningCertificate, OcspKeyBinding ocspKeyBinding) {
-        final List<X509Certificate> caCertificateChain = getCaCertificateChain(ocspSigningCertificate);
+        final List<X509Certificate> caCertificateChain = getCaCertificateChain(ocspSigningCertificate, ocspKeyBinding.getCaGeneration());
         if (caCertificateChain.isEmpty()) {
             log.warn("OcspKeyBinding " + ocspKeyBinding.getName() + " ( " + ocspKeyBinding.getId() + ") has a signing certificate, but no chain and will be ignored.");
             return null;
         }
         final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(ocspKeyBinding.getCryptoTokenId());
         if (cryptoToken == null) {
-            log.warn("Referenced CryptoToken with id " + ocspKeyBinding.getCryptoTokenId() + " does not exist. Ignoring OcspKeyBinding with id "
+            logAndCacheKeyBindingIgnoreReason("Referenced CryptoToken with id " + ocspKeyBinding.getCryptoTokenId() + " does not exist. Ignoring OcspKeyBinding with id "
                     + ocspKeyBinding.getId());
             return null;
         }
@@ -625,11 +640,11 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         try {
             privateKey = cryptoToken.getPrivateKey(ocspKeyBinding.getKeyPairAlias());
         } catch (CryptoTokenOfflineException e) {
-            log.warn("Referenced private key with alias " + ocspKeyBinding.getKeyPairAlias() + " could not be used. CryptoToken is off-line for OcspKeyBinding with id "+ocspKeyBinding.getId()+": " + e.getMessage());
+            logAndCacheKeyBindingIgnoreReason("Referenced private key with alias " + ocspKeyBinding.getKeyPairAlias() + " could not be used. CryptoToken is off-line for OcspKeyBinding with id "+ocspKeyBinding.getId()+": " + e.getMessage());
             return null;
         }
         if (privateKey == null) {
-            log.warn("Referenced private key with alias " + ocspKeyBinding.getKeyPairAlias() + " does not exist. Ignoring OcspKeyBinding with id "+ ocspKeyBinding.getId());
+            logAndCacheKeyBindingIgnoreReason("Referenced private key with alias " + ocspKeyBinding.getKeyPairAlias() + " does not exist. Ignoring OcspKeyBinding with id "+ ocspKeyBinding.getId());
             return null;
         }
         final String signatureProviderName = cryptoToken.getSignProviderName();
@@ -643,8 +658,12 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         } else {
             respIdType = OcspKeyBinding.ResponderIdType.KEYHASH;
         }
+        
+        GlobalOcspConfiguration ocspConfiguration = (GlobalOcspConfiguration) globalConfigurationSession
+                .getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);
+        
         return new OcspSigningCacheEntry(caCertificateChain.get(0), certificateStatus, caCertificateChain, ocspSigningCertificate, privateKey,
-                signatureProviderName, ocspKeyBinding, respIdType);
+                signatureProviderName, ocspKeyBinding, respIdType, ocspConfiguration);
     }
     
     /** 
@@ -700,8 +719,8 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         if (aki != null) {
             keyIdsAreEqual = Arrays.equals(aki, ski);
         }
-        final Principal sdn = cert.getSubjectDN();
-        final Principal idn = cert.getIssuerDN();
+        final Principal sdn = cert.getSubjectX500Principal();
+        final Principal idn = cert.getIssuerX500Principal();
         final boolean dNsAreEqual = sdn.equals(idn);
         //AKI can be omitted in self signed certificates, RFC 5280
         if ((aki == null && dNsAreEqual) || keyIdsAreEqual ){
@@ -710,7 +729,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         return false;
     }
     
-    private X509Certificate findIssuerCa(List<Certificate> certificateList, X509Certificate currentLevelCertificate) {
+    private X509Certificate findIssuerCa(final List<Certificate> certificateList, final X509Certificate currentLevelCertificate) {
         List<Certificate> verifiedIssuers = new ArrayList<>();
         Certificate issuer = null;
         final byte[] aki = CertTools.getAuthorityKeyId(currentLevelCertificate);
@@ -728,8 +747,35 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         }
         return (X509Certificate) issuer;
     }
+    
+    /**
+     * Finds the sought ca certificate from a given list that matches the given serial number
+     * 
+     * @param certificateList a list of certificates
+     * @param caCertificateSerialNumber a certificate serial number in string format
+     * @return the sought certificate, or null if none was found
+     */
+    private X509Certificate findIssuerCa(final List<Certificate> certificateList, final String caCertificateSerialNumber) {
+        X509Certificate issuer = null;
+        for (final Certificate certificate : certificateList) {
+            if(CertTools.getSerialNumberAsString(certificate).equals(caCertificateSerialNumber)) {
+                issuer = (X509Certificate) certificate;
+                break;
+            }
+        }
+        return issuer;
+    }
 
-    private List<X509Certificate> getCaCertificateChain(final X509Certificate leafCertificate) {
+    /**
+     * Derive the certificate chain. This method has two modes – if caCertificateSerialNumber is null then the chain is derived by directly
+     * following the leaf certificate. If it's set to a specific serial number, then someone for some ungodly reason wants to return an earlier 
+     * chain than the current one. For the latter functionality, the CA must not have been re-keyed. 
+     * 
+     * @param leafCertificate the OCSP signing certificate
+     * @param caCertificateSerialNumber the serial number of the first issuer cert to follow, or null to simply used the latest one. 
+     * @return the signing certificate's chain
+     */
+    private List<X509Certificate> getCaCertificateChain(final X509Certificate leafCertificate, String caCertificateSerialNumber) {
         final List<X509Certificate> caCertificateChain = new ArrayList<>();
         X509Certificate currentLevelCertificate = leafCertificate;
         final Set<String> includedFingerprint = new HashSet<>();
@@ -738,9 +784,15 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
             final String issuerFingerprint = CertTools.getFingerprintAsString(currentLevelCertificate);
             List<Certificate> resultList = new ArrayList<>();
             resultList = certificateStoreSession.findCertificatesBySubject(issuerDn);
-            currentLevelCertificate = findIssuerCa(resultList, currentLevelCertificate);
+            if(caCertificateSerialNumber == null) {
+                currentLevelCertificate = findIssuerCa(resultList, currentLevelCertificate);
+            } else {
+                currentLevelCertificate = findIssuerCa(resultList, caCertificateSerialNumber);
+                //Only the first time around
+                caCertificateSerialNumber = null;
+            }
             if (currentLevelCertificate == null) {
-                log.warn("Unable to build certificate chain for OCSP signing certificate with Subject DN '" +
+                logAndCacheKeyBindingIgnoreReason("Unable to build certificate chain for OCSP signing certificate with Subject DN '" +
                         CertTools.getSubjectDN(leafCertificate) + "'. CA with Subject DN '" + issuerDn + "' is missing in the database.");
                 return Collections.emptyList();
             }
@@ -774,14 +826,14 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 if (current instanceof X509Certificate) {
                     caCertificateChain.add((X509Certificate) current);
                 } else {
-                    log.warn("Unable to build certificate chain for OCSP signing certificate with Subject DN '" +
+                    logAndCacheKeyBindingIgnoreReason("Unable to build certificate chain for OCSP signing certificate with Subject DN '" +
                             CertTools.getSubjectDN(leafCertificate) + "' and Issuer DN '" + CertTools.getIssuerDN(leafCertificate) +
                             "'. CA certificate chain contains non-X509 certificates.");
                     return Collections.emptyList();
                 }
             }
             if (caCertificateChain.isEmpty()) {
-                log.warn("Unable to build certificate chain for OCSP signing certificate with Subject DN '" +
+                logAndCacheKeyBindingIgnoreReason("Unable to build certificate chain for OCSP signing certificate with Subject DN '" +
                         CertTools.getSubjectDN(leafCertificate) + "' and Issuer DN '" + CertTools.getIssuerDN(leafCertificate) +
                         "''. CA certificate(s) are missing in the database.");
                 return Collections.emptyList();
@@ -789,7 +841,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
             try {
                 CertTools.verify(leafCertificate, caCertificateChain, new Date(), new EkuPKIXCertPathChecker(KeyPurposeId.id_kp_OCSPSigning.getId()));
             } catch (Exception e2) {
-                log.warn("Unable to build certificate chain for OCSP signing certificate with Subject DN '" +
+                logAndCacheKeyBindingIgnoreReason("Unable to build certificate chain for OCSP signing certificate with Subject DN '" +
                         CertTools.getSubjectDN(leafCertificate) + "' and Issuer DN '" + CertTools.getIssuerDN(leafCertificate) +
                         "''. Found CA certificate(s) cannot be used for validation: " + e2.getMessage());
                 return Collections.emptyList();
@@ -801,12 +853,9 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         return caCertificateChain;
     }
    
-    
-      // ECA_10509 No fix available.
-//    @Override
-//    public void setCanlog(boolean canLog) {
-//        CanLogCache.INSTANCE.setCanLog(canLog);
-//    }
+    private static final boolean isAcceptedSignatureAlgorithm(final String signatureAlgorithm) {
+        return InternalKeyBindingBase.ACCEPTED_SIGNATURE_ALGORITHMS.contains(signatureAlgorithm);
+    }
 
     /**
      * This method exists solely to avoid code duplication when error handling in getOcspResponse.
@@ -851,14 +900,12 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
      *    5. Select a mandatory or recommended signature algorithm specified for the version of OCSP in use, aka. 
      *       specified in the properties file.
      * 
-     *    The acceptable algorithm by EJBCA are the algorithms specified in ocsp.properties file in 'ocsp.signaturealgorithm'
-     * 
-     * @param req
+     * @param req the OCSP request
      * @param ocspSigningCacheEntry
      * @param signerCert
      * @return
      */
-    private String getSigAlg(OCSPReq req, final OcspSigningCacheEntry ocspSigningCacheEntry, final X509Certificate signerCert) {
+    private String getSigAlg(final OCSPReq req, final OcspSigningCacheEntry ocspSigningCacheEntry, final X509Certificate signerCert) {
         String sigAlg = null;
         PublicKey pk = signerCert.getPublicKey();
         // Start with the preferred signature algorithm in the OCSP request
@@ -866,22 +913,14 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         if (preferredSigAlgExtension != null) {
             final ASN1Sequence preferredSignatureAlgorithms = ASN1Sequence.getInstance(preferredSigAlgExtension.getParsedValue());
             for (int i=0; i<preferredSignatureAlgorithms.size(); i++) {
-                final ASN1Encodable asn1Encodable = preferredSignatureAlgorithms.getObjectAt(i);
-                final ASN1ObjectIdentifier algorithmOid;
-                if (asn1Encodable instanceof ASN1ObjectIdentifier) {
-                    // Handle client requests that were adapted to EJBCA 6.1.0's implementation
-                    log.info("OCSP request's PreferredSignatureAlgorithms did not contain an PreferredSignatureAlgorithm, but instead an algorithm OID."
-                            + " This will not be supported in a future versions of EJBCA.");
-                    algorithmOid = (ASN1ObjectIdentifier) asn1Encodable;
-                } else {
-                    // Handle client requests that provide a proper AlgorithmIdentifier as specified in RFC 6960 + RFC 5280
-                    final ASN1Sequence preferredSignatureAlgorithm = ASN1Sequence.getInstance(asn1Encodable);
-                    final AlgorithmIdentifier algorithmIdentifier = AlgorithmIdentifier.getInstance(preferredSignatureAlgorithm.getObjectAt(0));
-                    algorithmOid = algorithmIdentifier.getAlgorithm();
-                }
+                final ASN1Encodable asn1Encodable = preferredSignatureAlgorithms.getObjectAt(i);           
+                // Handle client requests that provide a proper AlgorithmIdentifier as specified in RFC 6960 + RFC 5280
+                final ASN1Sequence preferredSignatureAlgorithm = ASN1Sequence.getInstance(asn1Encodable);
+                final AlgorithmIdentifier algorithmIdentifier = AlgorithmIdentifier.getInstance(preferredSignatureAlgorithm.getObjectAt(0));
+                final ASN1ObjectIdentifier algorithmOid = algorithmIdentifier.getAlgorithm();             
                 if (algorithmOid != null) {
                     sigAlg = AlgorithmTools.getAlgorithmNameFromOID(algorithmOid);
-                    if (sigAlg!=null && OcspConfiguration.isAcceptedSignatureAlgorithm(sigAlg) && AlgorithmTools.isCompatibleSigAlg(pk, sigAlg)) {
+                    if (sigAlg!=null && isAcceptedSignatureAlgorithm(sigAlg) && AlgorithmTools.isCompatibleSigAlg(pk, sigAlg)) {
                         if (log.isDebugEnabled()) {
                             log.debug("Using OCSP response signature algorithm extracted from OCSP request extension. " + algorithmOid);
                         }
@@ -890,10 +929,20 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 }
             }
         }
+        
+        // if CA is signing the response then get the algorithm from CA
+        if (CertTools.isCA(signerCert) && ocspSigningCacheEntry.getCrlSigningAlgorithm()!=null) {
+            sigAlg = ocspSigningCacheEntry.getCrlSigningAlgorithm();
+            if (log.isDebugEnabled()) {
+                log.debug("Using CA signing algorithm to sign OCSP response. " + sigAlg);
+            }
+            return sigAlg;
+        }
+        
         // the signature algorithm used to sign the OCSPRequest
         if(req.getSignatureAlgOID() != null) {
             sigAlg = AlgorithmTools.getAlgorithmNameFromOID(req.getSignatureAlgOID());
-            if(OcspConfiguration.isAcceptedSignatureAlgorithm(sigAlg) && AlgorithmTools.isCompatibleSigAlg(pk, sigAlg)) {
+            if(isAcceptedSignatureAlgorithm(sigAlg) && AlgorithmTools.isCompatibleSigAlg(pk, sigAlg)) {
                 if (log.isDebugEnabled()) {
                     log.debug("OCSP response signature algorithm: the signature algorithm used to sign the OCSPRequest. " + sigAlg);
                 }
@@ -910,10 +959,11 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         "for the signing service using an out-of-band mechanism. " + sigAlg);
             }
             return sigAlg;
-        }   
+        }
+        
+        // possibly unreachable as we rule out both OcspKeybinding and CA certificates before
         // The signature algorithm specified for the version of OCSP in use.
-        String sigAlgs = OcspConfiguration.getSignatureAlgorithm();
-        sigAlg = getSigningAlgFromAlgSelection(sigAlgs, pk);
+        sigAlg = getSigningAlgFromAlgSelection(pk);
         if (log.isDebugEnabled()) {
             log.debug("Using configured signature algorithm to sign OCSP response. " + sigAlg);
         }
@@ -939,7 +989,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         try {
             ocspRequest = new OCSPReq(request);
         } catch (IOException e) {
-            throw new MalformedRequestException("Could not form OCSP request", e);
+            throw new MalformedRequestException("Could not form OCSP request", LogRedactionUtils.getRedactedException(e));
         }
         if (ocspRequest.getRequestorName() == null) {
             if (log.isDebugEnabled()) {
@@ -948,13 +998,13 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         } else {
             if (transactionLogger.isEnabled() || log.isDebugEnabled()) {
                 final X500Name requestorDirectoryName = (X500Name) ocspRequest.getRequestorName().getName();
-                final String requestor = CertTools.stringToBCDNString(requestorDirectoryName.toString());
+                final String requestor = DnComponents.stringToBCDNString(requestorDirectoryName.toString());
                 final String requestorRaw = GeneralName.directoryName + ": " + X500Name.getInstance(CeSecoreNameStyle.INSTANCE, requestorDirectoryName).toString();
-                if (transactionLogger.isEnabled()) {
+                if (transactionLogger.isEnabled() && !LogRedactionUtils.redactPii()) {
                     transactionLogger.paramPut(TransactionLogger.REQ_NAME, requestor);
                     transactionLogger.paramPut(TransactionLogger.REQ_NAME_RAW, requestorRaw);
                 }
-                if (log.isDebugEnabled()) {
+                if (log.isDebugEnabled() && !LogRedactionUtils.redactPii()) {
                     log.debug("Requestor name is: '" + requestor + "' Raw: '" + requestorRaw + "'");
                 }
             }
@@ -1042,11 +1092,11 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
             }
             if (enforceRequestSigning) {
                 // If it verifies OK, check if it is revoked
-                final String cacheLookupKey = OcspRequestSignerStatusCache.INSTANCE.createCacheLookupKey(signercertIssuerName, signercertSerNo);
-                CertificateStatus status = OcspRequestSignerStatusCache.INSTANCE.getCachedCertificateStatus(cacheLookupKey);
+                final String cacheLookupKey = ocspRequestSignerStatusCache.createCacheLookupKey(signercertIssuerName, signercertSerNo);
+                CertificateStatus status = ocspRequestSignerStatusCache.getCachedCertificateStatus(cacheLookupKey);
                 if (status==null) {
                     status = certificateStoreSession.getStatus(signercertIssuerName, signercertSerNo);
-                    OcspRequestSignerStatusCache.INSTANCE.updateCachedCertificateStatus(cacheLookupKey, status);
+                    ocspRequestSignerStatusCache.updateCachedCertificateStatus(cacheLookupKey, status);
                 }
                 /*
                  * CertificateStatus.NOT_AVAILABLE means that the certificate does not exist in database. We treat this as ok, because it may be so that only revoked
@@ -1114,7 +1164,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         log.info(intres.getLocalizedMessage("ocsp.infosigner", signerSubjectDn));
                         verifyOK = true;
                         // Check that the signer certificate can be verified by one of the CA-certificates that we answer for
-                        final X509Certificate signerca = CaCertificateCache.INSTANCE.findLatestBySubjectDN(HashID.getFromIssuerDN(signercert));
+                        final X509Certificate signerca = caCertificateCache.findLatestBySubjectDN(HashID.getFromIssuerDN(signercert));
                         if (signerca != null) {
                             try {
                                 signercert.verify(signerca.getPublicKey());
@@ -1215,7 +1265,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
      */
     @Timeout
     /* Glassfish 2.1.1:
-     * "Timeout method ....timeoutHandler(javax.ejb.Timer)must have TX attribute of TX_REQUIRES_NEW or TX_REQUIRED or TX_NOT_SUPPORTED"
+     * "Timeout method ....timeoutHandler(jakarta.ejb.Timer)must have TX attribute of TX_REQUIRES_NEW or TX_REQUIRED or TX_NOT_SUPPORTED"
      * JBoss 5.1.0.GA: We cannot mix timer updates with our EJBCA DataSource transactions. 
      */
     @TransactionAttribute(TransactionAttributeType.NOT_SUPPORTED)
@@ -1327,9 +1377,9 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
     }
     
     @Override
-    public OcspResponseInformation getOcspResponse(final byte[] request, final X509Certificate[] requestCertificates, String remoteAddress,
-            String xForwardedFor, StringBuffer requestUrl, final AuditLogger auditLogger, final TransactionLogger transactionLogger, boolean isPreSigning, 
-            boolean issueFinalResponse)
+    public OcspResponseInformation getOcspResponse(final byte[] request, final X509Certificate[] requestCertificates, final String remoteAddress,
+            final String xForwardedFor, StringBuffer requestUrl, final AuditLogger auditLogger, final TransactionLogger transactionLogger,
+            final boolean isPreSigning, final PresignResponseValidity preResponseValidity, final boolean includeExpiredCertificates)
             throws MalformedRequestException, OCSPException {
         //Check parameters
         if (auditLogger == null) {
@@ -1354,8 +1404,12 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
             auditLogger.paramPut(PatternLogger.PROCESS_TIME, PatternLogger.PROCESS_TIME);
             auditLogger.paramPut(AuditLogger.OCSPREQUEST, StringTools.hex(request));
         }
+        
+        GlobalOcspConfiguration ocspConfiguration = (GlobalOcspConfiguration) globalConfigurationSession
+                .getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);  
+        
         OCSPReq req;
-        long maxAge = OcspConfiguration.getMaxAge(CertificateProfileConstants.CERTPROFILE_NO_PROFILE);
+        long maxAge = ocspConfiguration.getDefaultResponseMaxAge();
         OCSPRespBuilder responseGenerator = new OCSPRespBuilder();
         X509Certificate signerCert = null;
         String serialNrForResponseStore = null;
@@ -1386,7 +1440,8 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 auditLogger.paramPut(AuditLogger.STATUS, OCSPRespBuilder.SUCCESSFUL);
             }
             OcspSigningCacheEntry ocspSigningCacheEntry = null;
-            long nextUpdate = OcspConfiguration.getUntilNextUpdate(CertificateProfileConstants.CERTPROFILE_NO_PROFILE);
+              
+            long nextUpdate = ocspConfiguration.getDefaultValidityTime() * 1000L;
             Map<ASN1ObjectIdentifier, Extension> responseExtensions = new HashMap<>();
             
             // Look over the status requests
@@ -1394,23 +1449,25 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
             // If the Extended Revoked Definition should be added for certificates that we can not find in the database, see RFC6960 4.4.8
             boolean addExtendedRevokedExtension = false;
             Date producedAt = null;
-            
+
             for (Req ocspRequest : ocspRequests) {
                 CertificateID certId = ocspRequest.getCertID();
                 ASN1ObjectIdentifier certIdhash = certId.getHashAlgOID();
-                
-                if (!OIWObjectIdentifiers.idSHA1.equals(certIdhash) && !NISTObjectIdentifiers.id_sha256.equals(certIdhash)) {
-                    throw new InvalidAlgorithmException("CertID with SHA1 and SHA256 are supported, not: "+certIdhash.getId());
+
+                if (!OIWObjectIdentifiers.idSHA1.equals(certIdhash) && !NISTObjectIdentifiers.id_sha256.equals(certIdhash) 
+                        && !NISTObjectIdentifiers.id_sha384.equals(certIdhash) && !NISTObjectIdentifiers.id_sha512.equals(certIdhash)) {
+                    throw new InvalidAlgorithmException("CertID with SHA1, SHA256, SHA384 and SHA512 are supported, not: "+certIdhash.getId());
                 }
                 if (!isPreSigning && transactionLogger.isEnabled()) {
-                    transactionLogger.paramPut(TransactionLogger.SERIAL_NOHEX, certId.getSerialNumber().toByteArray());
+                    transactionLogger.paramAppend(TransactionLogger.SERIAL_NOHEX, certId.getSerialNumber().toByteArray());
                     transactionLogger.paramPut(TransactionLogger.DIGEST_ALGOR, certId.getHashAlgOID().toString());
                     transactionLogger.paramPut(TransactionLogger.ISSUER_NAME_HASH, certId.getIssuerNameHash());
                     transactionLogger.paramPut(TransactionLogger.ISSUER_KEY, certId.getIssuerKeyHash());
                 }
+                
                 if (!isPreSigning && auditLogger.isEnabled()) {
                     auditLogger.paramPut(AuditLogger.ISSUER_KEY, certId.getIssuerKeyHash());
-                    auditLogger.paramPut(AuditLogger.SERIAL_NOHEX, certId.getSerialNumber().toByteArray());
+                    auditLogger.paramAppend(AuditLogger.SERIAL_NOHEX, certId.getSerialNumber().toByteArray());
                     auditLogger.paramPut(AuditLogger.ISSUER_NAME_HASH, certId.getIssuerNameHash());
                 }
                 final String hash = StringTools.hex(certId.getIssuerNameHash());
@@ -1424,10 +1481,6 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 OcspDataConfigCacheEntry ocspDataConfig = OcspDataConfigCache.INSTANCE.getEntry(certId);
                 // Locate the CA which gave out the certificate
                 if (Objects.isNull(ocspSigningCacheEntry)) {
-
-                    GlobalOcspConfiguration ocspConfiguration = (GlobalOcspConfiguration) globalConfigurationSession
-                            .getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);
-
                     // An extra cache reload in case we are on an MS compatible CA
                     if (Objects.isNull(ocspDataConfig) && OcspDataConfigCache.INSTANCE.getCaModeCompatiblePresent() ||
                             !Objects.isNull(ocspDataConfig) && ocspDataConfig.isMsCaCompatible()) {
@@ -1559,14 +1612,14 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         String statusName = "UnknownStatus";
                         int statusLogCode = OCSPResponseItem.OCSP_UNKNOWN;
                         if (defaultKeyBind != null) {
-                            if (defaultKeyBind.getNonExistingRevoked()) {
+                            if (OcspNonExistingBehavior.REVOKED.equals(defaultKeyBind.getOcspNonExistingBehavior())) {
                                 // See NonExistingRevoked handling below for an explanation.
                                 // We return certificateHold just to be safe, in case the CA certificate is not yet available for some reason.
                                 status = new RevokedStatus(new RevokedInfo(new ASN1GeneralizedTime(new Date(0)),
                                         CRLReason.lookup(CRLReason.certificateHold)));
                                 statusName = "RevokedStatus";
                                 statusLogCode = OCSPResponseItem.OCSP_REVOKED;
-                            } else if (defaultKeyBind.getNonExistingUnauthorized()) {
+                            } else if (OcspNonExistingBehavior.UNAUTHORIZED.equals(defaultKeyBind.getOcspNonExistingBehavior())) {
                                 // In order to save on cycles and mitigate the chances of a DOS attack, we'll return a unsigned unauthorized reply. 
                                 ocspResponse = responseGenerator.build(OCSPRespBuilder.UNAUTHORIZED, null);
                                 if (!isPreSigning && auditLogger.isEnabled()) {
@@ -1588,8 +1641,6 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         }
                         continue;
                     } else {
-                        GlobalOcspConfiguration ocspConfiguration = (GlobalOcspConfiguration) globalConfigurationSession
-                                .getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);
                         String defaultResponder = ocspConfiguration.getOcspDefaultResponderReference();
                         String errMsg = intres.getLocalizedMessage("ocsp.errorfindcacert", StringTools.hex(certId.getIssuerNameHash()),
                                 defaultResponder);
@@ -1621,18 +1672,12 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                             certificateStoreSession.getCertificateDataBySerno(certId.getSerialNumber());
                     
                     for(CertificateDataWrapper certificateWrapper: certificateWrappers) {
-                        if(certificateWrapper.getCertificateData()==null || certificateWrapper.getCertificate()==null) {
-                            continue;
-                        }
+
                         if(certificateWrapper.getCertificateData().getIssuerDN().equals(caCertificateSubjectDn)) {
                             break;
                         } else {
-                            Certificate fetchedCertificate = certificateWrapper.getCertificate();
-                            if(!(fetchedCertificate instanceof X509Certificate)) {
-                                continue;
-                            }
                             CertificateID issuerCertId = ocspSigningCacheEntry.getSignBehalfOfCaCertId(
-                                                            (X509Certificate) fetchedCertificate);
+                                                        certificateWrapper.getCertificateData().getIssuerDN());
     
                             if(issuerCertId!=null) {
                                 shouldSignOnBehalfCaCert = ocspSigningCacheEntry.getSignBehalfOfCaCertificate(issuerCertId);
@@ -1650,7 +1695,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                     transactionLogger.paramPut(TransactionLogger.ISSUER_NAME_DN,
                             CertTools.getIssuerDN(shouldSignOnBehalfCaCert));
                     transactionLogger.paramPut(TransactionLogger.ISSUER_NAME_DN_RAW,
-                            shouldSignOnBehalfCaCert.getIssuerDN().getName());
+                            shouldSignOnBehalfCaCert.getIssuerX500Principal().getName());
                 } else {
                     transactionLogger.paramPut(TransactionLogger.ISSUER_NAME_DN,
                             ocspSigningCacheEntry.getSigningCertificateIssuerDn());
@@ -1661,12 +1706,6 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 final List<String> extensionOids = ocspSigningCacheEntry.getOcspKeyBinding() != null
                         ? ocspSigningCacheEntry.getOcspKeyBinding().getOcspExtensions()
                         : new ArrayList<>();
-                
-                // Intended for debugging. Will usually be null
-                String alwaysUseOid = OcspConfiguration.getAlwaysSendCustomOCSPExtension();
-                if (alwaysUseOid != null && !extensionOids.contains(alwaysUseOid)) {
-                    extensionOids.add(alwaysUseOid);
-                }
                                 
                 if (signerIssuerCertStatus.equals(CertificateStatus.REVOKED)) {
                     /*
@@ -1717,6 +1756,9 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         certificateStatusHolder = certificateStoreSession.getCertificateAndStatus(issuerDnOcspRequest, certId.getSerialNumber());
                         status = certificateStatusHolder.getCertificateStatus();
                     }
+                    if(status.getExpirationDate()<System.currentTimeMillis() && isPreSigning && !includeExpiredCertificates) {
+                        return null; // do not store response for expired certificates
+                    }
                     if (!isPreSigning && transactionLogger.isEnabled()) {
                         transactionLogger.paramPut(TransactionLogger.CERT_PROFILE_ID, String.valueOf(status.certificateProfileId));
                     }
@@ -1724,19 +1766,10 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                     if (ocspSigningCacheEntry.isUsingSeparateOcspSigningCertificate()) {
                         nextUpdate = ocspSigningCacheEntry.getOcspKeyBinding().getUntilNextUpdate()*1000L;
                     }
-                    // If we have an explicit value configured for this certificate profile, we override the the current value with this value
-                    if (status.certificateProfileId != CertificateProfileConstants.CERTPROFILE_NO_PROFILE &&
-                            OcspConfiguration.isUntilNextUpdateConfigured(status.certificateProfileId)) {
-                        nextUpdate = OcspConfiguration.getUntilNextUpdate(status.certificateProfileId);
-                    }
+
                     // If we have an OcspKeyBinding configured for this request, we override the default value
                     if (ocspSigningCacheEntry.isUsingSeparateOcspSigningCertificate()) {
                         maxAge = ocspSigningCacheEntry.getOcspKeyBinding().getMaxAge()*1000L;
-                    }
-                    // If we have an explicit value configured for this certificate profile, we override the the current value with this value
-                    if (status.certificateProfileId != CertificateProfileConstants.CERTPROFILE_NO_PROFILE &&
-                            OcspConfiguration.isMaxAgeConfigured(status.certificateProfileId)) {
-                        maxAge = OcspConfiguration.getMaxAge(status.certificateProfileId);
                     }
 
                     final String sStatus;
@@ -1752,16 +1785,16 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                          * we don't actually handle requests for the CA issuing the certificate asked about
                          * then we return unknown 
                          * */
-                        if (OcspConfigurationCache.INSTANCE.isNonExistingGood(requestUrl, ocspSigningCacheEntry.getOcspKeyBinding()) &&
-                                OcspSigningCache.INSTANCE.getEntry(certId) != null) {
+                        if (getOcspNonExistingBehavior(requestUrl, ocspSigningCacheEntry.getOcspKeyBinding(), ocspConfiguration).equals(OcspNonExistingBehavior.GOOD) 
+                                && OcspSigningCache.INSTANCE.getEntry(certId) != null) {
                             sStatus = "good";
                             certStatus = null; // null means "good" in OCSP
                             if (!isPreSigning && transactionLogger.isEnabled()) {
                                 transactionLogger.paramPut(TransactionLogger.CERT_STATUS, OCSPResponseItem.OCSP_GOOD);
                                 transactionLogger.paramPut(TransactionLogger.REV_REASON, CRLReason.certificateHold);
                             }
-                        } else if (OcspConfigurationCache.INSTANCE.isNonExistingRevoked(requestUrl, ocspSigningCacheEntry.getOcspKeyBinding()) &&
-                                OcspSigningCache.INSTANCE.getEntry(certId) != null) {
+                        } else if (getOcspNonExistingBehavior(requestUrl, ocspSigningCacheEntry.getOcspKeyBinding(), ocspConfiguration).equals(OcspNonExistingBehavior.REVOKED)
+                                 && OcspSigningCache.INSTANCE.getEntry(certId) != null) {
                             sStatus = "revoked";
                             // When answering revoked for unknown (non issued) certificates RFC6960 section 2.2 specifies:
                             // When a responder sends a "revoked" response to a status request for a non-issued certificate, the responder MUST include the extended
@@ -1779,7 +1812,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                             }
                             // Unknown certificate, "non issued", add the Extended Revoked Definition, RFC6960 4.4.8
                             addExtendedRevokedExtension = true;
-                        } else if (OcspConfigurationCache.INSTANCE.isNonExistingUnauthorized(ocspSigningCacheEntry.getOcspKeyBinding())
+                        } else if (getOcspNonExistingBehavior(requestUrl, ocspSigningCacheEntry.getOcspKeyBinding(), ocspConfiguration).equals(OcspNonExistingBehavior.UNAUTHORIZED)
                                 && OcspSigningCache.INSTANCE.getEntry(certId) != null) {
                             // In order to save on cycles and mitigate the chances of a DOS attack, we'll return a unsigned unauthorized reply. 
                             ocspResponse = responseGenerator.build(OCSPRespBuilder.UNAUTHORIZED, null);
@@ -1828,16 +1861,6 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                             transactionLogger.paramPut(TransactionLogger.CERT_STATUS, OCSPResponseItem.OCSP_REVOKED);
                             transactionLogger.paramPut(TransactionLogger.REV_REASON, reasonCode);
                         }
-                        // If we have an explicit value configured for this certificate profile, we override the the current value with this value
-                        if (status.certificateProfileId != CertificateProfileConstants.CERTPROFILE_NO_PROFILE &&
-                                OcspConfiguration.isRevokedUntilNextUpdateConfigured(status.certificateProfileId)) {
-                            nextUpdate = OcspConfiguration.getRevokedUntilNextUpdate(status.certificateProfileId);
-                        }
-                        // If we have an explicit value configured for this certificate profile, we override the the current value with this value
-                        if (status.certificateProfileId != CertificateProfileConstants.CERTPROFILE_NO_PROFILE &&
-                                OcspConfiguration.isRevokedMaxAgeConfigured(status.certificateProfileId)) {
-                            maxAge = OcspConfiguration.getRevokedMaxAge(status.certificateProfileId);
-                        }
                     } else {
                         sStatus = "good";
                         certStatus = null;
@@ -1853,7 +1876,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         log.info(intres.getLocalizedMessage("ocsp.infoaddedstatusinfo", sStatus, "0x" + certId.getSerialNumber().toString(16), caCertificateSubjectDn));
                     }
                     // Issue a final OCSP Response (EN 319 411-2)
-                    if (issueFinalResponse && isPreSigning) {
+                    if (preResponseValidity.equals(PresignResponseValidity.UNLIMITED_VALIDITY_EIDAS) && isPreSigning) {
                         TimeZone tz = TimeZone.getTimeZone("GMT");
                         Calendar cal = Calendar.getInstance(tz);
                         cal.clear();
@@ -1868,46 +1891,30 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 }
  
                 for (String oidstr : extensionOids) {
-                    boolean useAlways = false;
-                    if (oidstr.equals(alwaysUseOid)) {
-                        useAlways = true;
-                    }
-                    ASN1ObjectIdentifier oid = new ASN1ObjectIdentifier(oidstr);
-                    Extension extension = null;
-                    if (!useAlways && req.hasExtensions()) {
-                        // Only check if extension exists if we are not already bound to use it
-                            extension = req.getExtension(oid);
-                    }
-                    //If found, or if it should be used anyway
-                    if (useAlways || extension!=null) {
-                        // We found an extension, call the extension class
-                        if (log.isDebugEnabled()) {
-                            log.debug("Found OCSP extension oid: " + oidstr);
-                        }
-                        OCSPExtension extObj = OcspExtensionsCache.INSTANCE.getExtensions().get(oidstr);
-                        // Find the certificate from the certId
-                        if (extObj != null && certificateStatusHolder != null && certificateStatusHolder.getCertificate() != null) {
-                            X509Certificate cert = (X509Certificate) certificateStatusHolder.getCertificate();
-                            // From EJBCA 6.2.10 and 6.3.2 the extension must perform the reverse DNS lookup by itself if needed.
-                            final String remoteHost = remoteAddress;
-                            // Call the OCSP extension
-                            Map<ASN1ObjectIdentifier, Extension> retext = null;
-                            retext = extObj.process(requestCertificates, remoteAddress, remoteHost, cert, certStatus,
-                                    ocspSigningCacheEntry.getOcspKeyBinding());
-                            if (retext != null) {
-                                // Add the returned X509Extensions to the responseExtension we will add to the basic OCSP response
-                                if (extObj.getExtensionType().contains(OCSPExtensionType.RESPONSE)) {
-                                    responseExtensions.putAll(retext);
-                                }
-                                if (extObj.getExtensionType().contains(OCSPExtensionType.SINGLE_RESPONSE)) {
-                                    respItem.addExtensions(retext);
-                                }
-                            } else {
-                                log.error(intres.getLocalizedMessage("ocsp.errorprocessextension", extObj.getClass().getName(),
-                                        extObj.getLastErrorCode()));
+                    OCSPExtension extObj = OcspExtensionsCache.INSTANCE.getExtensions().get(oidstr);
+                    // Find the certificate from the certId
+                    if (extObj != null && certificateStatusHolder != null && certificateStatusHolder.getCertificate() != null) {
+                        X509Certificate cert = (X509Certificate) certificateStatusHolder.getCertificate();
+                        // From EJBCA 6.2.10 and 6.3.2 the extension must perform the reverse DNS lookup by itself if needed.
+                        final String remoteHost = remoteAddress;
+                        // Call the OCSP extension
+                        Map<ASN1ObjectIdentifier, Extension> retext = null;
+                        retext = extObj.process(requestCertificates, remoteAddress, remoteHost, cert, certStatus,
+                                ocspSigningCacheEntry.getOcspKeyBinding());
+                        if (retext != null) {
+                            // Add the returned X509Extensions to the responseExtension we will add to the basic OCSP response
+                            if (extObj.getExtensionType().contains(OCSPExtensionType.RESPONSE)) {
+                                responseExtensions.putAll(retext);
                             }
+                            if (extObj.getExtensionType().contains(OCSPExtensionType.SINGLE_RESPONSE)) {
+                                respItem.addExtensions(retext);
+                            }
+                        } else {
+                            log.error(
+                                    intres.getLocalizedMessage("ocsp.errorprocessextension", extObj.getClass().getName(), extObj.getLastErrorCode()));
                         }
                     }
+
                 }
                 responseList.add(respItem);
             }
@@ -1917,15 +1924,20 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 try {
                     responseExtensions.put(extendedRevokedOID, new Extension(extendedRevokedOID, false, DERNull.INSTANCE.getEncoded() ));
                 } catch (IOException e) {
-                    throw new IllegalStateException("Could not get encoding from DERNull.", e);
+                    throw new IllegalStateException("Could not get encoding from DERNull.", LogRedactionUtils.getRedactedException(e));
                 }
             }
             if (ocspSigningCacheEntry != null) {
                 // Add standard response extensions
                 responseExtensions.putAll(getStandardResponseExtensions(req, ocspSigningCacheEntry));
                 
-                // Add responseExtensions
-                Extensions exts = new Extensions(responseExtensions.values().toArray(new Extension[0]));
+                // Add responseExtensions                
+                final Extensions exts;
+                if (responseExtensions.isEmpty()) {
+                    exts = null;
+                } else {
+                    exts = new Extensions(responseExtensions.values().toArray(new Extension[0]));
+                }
                 // generate the signed response object
                 BasicOCSPResp basicresp = signOcspResponse(req, responseList, exts, ocspSigningCacheEntry, producedAt);
                 signerCert = ocspSigningCacheEntry.getSigningCertificate();
@@ -1991,7 +2003,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 auditLogger.paramPut(PatternLogger.PROCESS_TIME, PatternLogger.PROCESS_TIME);
             }
             String errMsg = intres.getLocalizedMessage("ocsp.errorprocessreq", e.getMessage());
-            log.info(errMsg); // No need to log the full exception here
+            log.info(LogRedactionUtils.getRedactedMessage(errMsg)); // No need to log the full exception here
             // RFC 2560: responseBytes are not set on error.
             ocspResponse = responseGenerator.build(OCSPRespBuilder.UNAUTHORIZED, null);
             if (!isPreSigning && transactionLogger.isEnabled()) {
@@ -2041,7 +2053,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 }
             }
         } catch (IOException e) {
-            log.error("Unexpected IOException caught.", e);
+            log.error("Unexpected IOException caught.", LogRedactionUtils.getRedactedException(e));
             if (!isPreSigning && transactionLogger.isEnabled()) {
                 transactionLogger.writeln();
                 transactionLogger.flush();
@@ -2053,7 +2065,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         }
         
         if (serialNrForResponseStore != null && caIdForResponseStore != 0 && 
-                ocspResponse.getStatus() == OCSPRespBuilder.SUCCESSFUL) {
+                ocspResponse.getStatus() == OCSPRespBuilder.SUCCESSFUL) { 
             try {
                 storeOcspResponse(caIdForResponseStore, serialNrForResponseStore, ocspResponse);
             } catch (OCSPException | IOException e) {
@@ -2063,7 +2075,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         }
         return new OcspResponseInformation(ocspResponse, maxAge, signerCert);
     }
-    
+
     private int fetchCertStatus(org.bouncycastle.cert.ocsp.CertificateStatus certStatus) {
         if (Objects.isNull(certStatus)) {
             return OCSPResponseItem.OCSP_GOOD;
@@ -2128,7 +2140,8 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 }
             }
         } catch (final IOException e) {
-            throw new IllegalStateException("An error occurred when constructing the id-pkix-ocsp-archive-cutoff extension.", e);
+            throw new IllegalStateException("An error occurred when constructing the id-pkix-ocsp-archive-cutoff extension.",
+                    LogRedactionUtils.getRedactedException(e));
         }
     }
 
@@ -2141,7 +2154,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
      * @param req the OCSP request
      * @param ocspSigningCacheEntry the OCSP signing cache entry used 
      * @return a HashMap, can be empty but not null
-     * @throws IllegalNonceException if Nonce is larger than 32 bytes
+     * @throws IllegalNonceException if Nonce is larger than 128 bytes
      */
     private Map<ASN1ObjectIdentifier, Extension> getStandardResponseExtensions(final OCSPReq req, final OcspSigningCacheEntry ocspSigningCacheEntry)
             throws IllegalNonceException {
@@ -2155,9 +2168,9 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 ((GlobalOcspConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID)).getNonceEnabled());
             if (null != ext && nonceEnable) {
                 ASN1OctetString noncestr = ext.getExtnValue();
-                // If we have a nonce, limit Nonce to 32 bytes to avoid chosen-prefix attack on hash collisions.
+                // If we have a nonce, limit Nonce to 128 bytes to avoid chosen-prefix attack on hash collisions.
                 // See https://groups.google.com/forum/#!topic/mozilla.dev.security.policy/x3TOIJL7MGw
-                // https://www.rfc-editor.org/rfc/rfc8954.txt
+                // https://www.rfc-editor.org/rfc/rfc9654.txt. The limit is now 128 bytes, but was previously 32 bytes (in the obsolete RFC-8954).
                 if ( (noncestr != null) && (noncestr.getOctets() != null)) {
                     byte[] nonceoctets;
                     try {
@@ -2172,9 +2185,9 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         log.info("Non-parseable Nonce Octet String, invalid OCSP extension from client, letting is pass but checking the number of bytes raw");
                         nonceoctets = noncestr.getOctets();
                     }
-                    if (nonceoctets != null && (nonceoctets.length > 32 || nonceoctets.length < 1)) {
-                        log.info("Received OCSP request with Nonce larger than 32 bytes, rejecting.");
-                        throw new IllegalNonceException("Nonce too large");
+                    if (nonceoctets != null && (nonceoctets.length > 128 || nonceoctets.length < 1)) {
+                        log.info("Received OCSP request with Nonce extension of " + nonceoctets.length + " bytes was rejected. Allowed range: 1-128 bytes.");
+                        throw new IllegalNonceException("Invalid length of Nonce: " + nonceoctets.length + " bytes");
                     }
                 }
                 result.put(OCSPObjectIdentifiers.id_pkix_ocsp_nonce, ext);
@@ -2253,13 +2266,13 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                             List<Certificate> activeCaCertificates = certificateStoreSession.findCertificatesBySubjectAndIssuer(CertTools.getSubjectDN(issuingCertificate),
                                     CertTools.getIssuerDN(issuingCertificate), true);
                             
-                            final byte[] currentIssuingCertSubjectKeyId = getAuthorityKeyIdentifier(issuingCertificate);
+                            final byte[] currentIssuingCertSubjectKeyId = getSubjectKeyIdentifier(issuingCertificate);
 
                             for(Certificate cert : activeCaCertificates) {
-                                final byte[] certificateFromRequestSubjectKeyId = getAuthorityKeyIdentifier((X509Certificate) cert);
+                                final byte[] certificateFromRequestSubjectKeyId = getSubjectKeyIdentifier((X509Certificate) cert);
 
                                 try {
-                                    if (StringUtils.equals(new String(Hex.encode(certificateFromRequestSubjectKeyId)),
+                                    if (Strings.CS.equals(new String(Hex.encode(certificateFromRequestSubjectKeyId)),
                                             new String(Hex.encode(currentIssuingCertSubjectKeyId)))
                                             && certId.matchesIssuer(new JcaX509CertificateHolder(issuingCertificate), new BcDigestCalculatorProvider())) {
                                         //We found it! Unless it's not active, or something else was wrong with it. 
@@ -2304,7 +2317,8 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
     }
     
     @Override
-    public void preSignOcspResponse(X509Certificate cacert, final BigInteger serialNr, boolean issueFinalResponse, String certIDHashAlgorithm) {
+    public void preSignOcspResponse(final X509Certificate cacert, final BigInteger serialNr, final PresignResponseValidity presignResponseValidity,
+            final boolean includeExpiredCertificates, final String certIDHashAlgorithm) {
         final OCSPReq req;
         final OCSPReqBuilder gen = new OCSPReqBuilder();
         final int localTransactionId = TransactionCounter.INSTANCE.getTransactionNumber();
@@ -2315,27 +2329,32 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         TransactionLogger transactionLogger = new TransactionLogger(localTransactionId, GuidHolder.INSTANCE.getGlobalUid(), remoteAddress, ocspConfiguration);
         CertificateID certId;
         try {
-            if (isSHA1(certIDHashAlgorithm)) {
+            if (isHashAlg(certIDHashAlgorithm, HashAlgorithm.sha1)) {
                 certId = new JcaCertificateID(SHA1DigestCalculator.buildSha1Instance(), cacert, serialNr);
+            } else if (isHashAlg(certIDHashAlgorithm, HashAlgorithm.sha384)) {
+                certId = new JcaCertificateID(new BcDigestCalculatorProvider().get(new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha384)), cacert, serialNr);
+            } else if (isHashAlg(certIDHashAlgorithm, HashAlgorithm.sha512)) {
+                certId = new JcaCertificateID(new BcDigestCalculatorProvider().get(new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha512)), cacert, serialNr);
             } else {
                 certId = new JcaCertificateID(new BcDigestCalculatorProvider().get(new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256)), cacert, serialNr);
             }
 
             gen.addRequest(certId);
             req = gen.build();
-            getOcspResponse(req.getEncoded(), null, remoteAddress, null, null, auditLogger, transactionLogger, true, issueFinalResponse);
+            getOcspResponse(req.getEncoded(), null, remoteAddress, null, null, auditLogger, transactionLogger, true, presignResponseValidity, includeExpiredCertificates);
+
         } catch (Throwable e) {
-            final String errMsg = intres.getLocalizedMessage("ocsp.errorprocessreq", e.getMessage());
+            final String errMsg = intres.getLocalizedMessage("ocsp.errorprocessreq", LogRedactionUtils.getRedactedMessage(e.getMessage()));
             log.info(errMsg);
             if (log.isDebugEnabled()) {
-                log.debug(errMsg, e);
+                log.debug(errMsg, LogRedactionUtils.getRedactedThrowable(e));
             }
         }
         
     }
 
-    private boolean isSHA1(String algorithmName) {
-        return algorithmName.equalsIgnoreCase(HashAlgorithm.getName(HashAlgorithm.sha1));
+    private boolean isHashAlg(String algorithmName, short askedHashAlg) {
+        return algorithmName.equalsIgnoreCase(HashAlgorithm.getName(askedHashAlg));
     }
     
     private BasicOCSPResp signOcspResponse(OCSPReq req, List<OCSPResponseItem> responseList, Extensions exts, 
@@ -2352,7 +2371,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         try {
             // Now we can use the returned OCSPServiceResponse to get private key and certificate chain to sign the ocsp response
             final BasicOCSPResp ocspresp = generateBasicOcspResp(exts, responseList, sigAlg, signerCert, ocspSigningCacheEntry, producedAt);
-            if (CertTools.isCertificateValid(signerCert, false)) { // Don't warn about signer validity for each OCSP response...
+            if (CertTools.isCertificateValid(signerCert, false, 0)) { // Don't warn about signer validity for each OCSP response...
                 return ocspresp;
             } else {
                 throw new OcspFailureException("Response was not validly signed.");
@@ -2411,7 +2430,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
             throw new CryptoTokenOfflineException("HSM timed out while trying to get OCSP response", e);
         }
         if (log.isDebugEnabled()) {
-            log.debug("Signing OCSP response with OCSP signer cert: " + signerCert.getSubjectDN().getName());
+            log.debug("Signing OCSP response with OCSP signer cert: " + signerCert.getSubjectX500Principal().getName());
         }
         
         if (!returnval.getResponderId().equals(ocspSigningCacheEntry.getRespId())) {
@@ -2480,332 +2499,18 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
     /**
      * Returns a signing algorithm to use selecting from a list of possible algorithms.
      * 
-     * @param sigalgs the list of possible algorithms, ;-separated. Example "SHA1WithRSA;SHA1WithECDSA".
      * @param pk public key of signer, so we can choose between RSA, DSA and ECDSA algorithms
-     * @return A single algorithm to use Example: SHA1WithRSA, SHA1WithDSA or SHA1WithECDSA
+     * @return A single algorithm to use Example: SHA256WithRSA or SHA256WithECDSA
      */
-    private static String getSigningAlgFromAlgSelection(String sigalgs, PublicKey pk) {
-        String sigAlg = null;
-        String[] algs = StringUtils.split(sigalgs, ';');
-        for (int i = 0; i < algs.length; i++) {
-            if (AlgorithmTools.isCompatibleSigAlg(pk, algs[i])) {
-                sigAlg = algs[i];
-                break;
-            }
-        }
-        log.debug("Using signature algorithm for response: " + sigAlg);
-        return sigAlg;
-    }
-
-    @Override
-    @TransactionAttribute(TransactionAttributeType.REQUIRES_NEW)
-    @Deprecated //Remove this method once upgrading from 5-6 is dropped
-    public void adhocUpgradeFromPre60(char[] activationPassword) {
-        AuthenticationToken authenticationToken = new AlwaysAllowLocalAuthenticationToken(new UsernamePrincipal(
-                OcspResponseGeneratorSessionBean.class.getSimpleName() + ".adhocUpgradeFromPre60"));
-        // Check if there are any OcspKeyBindings already, if so return
-        if (!internalKeyBindingDataSession.getIds(OcspKeyBinding.IMPLEMENTATION_ALIAS).isEmpty()) {
-            return;
-        }
-        // If ocsp.activation.doNotStorePasswordsInMemory=true, new Crypto Tokens should not be auto-actived
-        final boolean globalDoNotStorePasswordsInMemory = OcspConfiguration.getDoNotStorePasswordsInMemory();
-        if (globalDoNotStorePasswordsInMemory && activationPassword == null) {
-            log.info("Postponing conversion of ocsp.properties configuration to OcspKeyBindings since password is not yet available.");
-            return;
-        }
-        log.info("No OcspKeyBindings found. Processing ocsp.properties to see if we need to perform conversion.");
-        final List<InternalKeyBindingTrustEntry> trustDefaults = getOcspKeyBindingTrustDefaults();
-        // Create CryptoTokens and AuthenticationKeyBinding from:
-        //  ocsp.rekeying.swKeystorePath = wsKeyStore.jks
-        //  ocsp.rekeying.swKeystorePassword = foo123
-        //  if "ocsp.rekeying.swKeystorePath" isn't set, search the p11 slot later on for an entry with an SSL certificate and use this
-        final String swKeystorePath = ConfigurationHolder.getString("ocsp.rekeying.swKeystorePath");
-        final String swKeystorePassword = ConfigurationHolder.getString("ocsp.rekeying.swKeystorePassword");
-        if (swKeystorePath != null && (swKeystorePassword != null || activationPassword!=null)) {
-            final String password = swKeystorePassword==null ? new String(activationPassword) : swKeystorePassword;
-            processSoftKeystore(authenticationToken, new File(swKeystorePath), password, password, globalDoNotStorePasswordsInMemory, trustDefaults);
-        }
-        if (OcspConfiguration.getP11Password() != null || activationPassword != null) {
-            log.info(" Processing PKCS#11..");
-            final String p11SharedLibrary = OcspConfiguration.getP11SharedLibrary();
-            final String sunP11ConfigurationFile = OcspConfiguration.getSunP11ConfigurationFile();
-            try {
-                final String p11password = OcspConfiguration.getP11Password() == null ? new String(activationPassword) : OcspConfiguration.getP11Password();
-                String cryptoTokenName = null;
-                final Properties cryptoTokenProperties = new Properties();
-                if (p11SharedLibrary != null && p11SharedLibrary.length()!=0) {
-                    log.info(" Processing PKCS#11 with shared library " + p11SharedLibrary);
-                    final String p11slot = OcspConfiguration.getP11SlotIndex();       
-                    cryptoTokenProperties.put(PKCS11CryptoToken.SHLIB_LABEL_KEY, p11SharedLibrary);
-                    cryptoTokenProperties.put(PKCS11CryptoToken.SLOT_LABEL_VALUE, p11slot);
-                    // Guess label type in order index, number or label 
-                    Pkcs11SlotLabelType type;
-                    if(Pkcs11SlotLabelType.SLOT_NUMBER.validate(p11slot)) {
-                        type = Pkcs11SlotLabelType.SLOT_NUMBER;
-                    } else if(Pkcs11SlotLabelType.SLOT_INDEX.validate(p11slot)) {
-                        type = Pkcs11SlotLabelType.SLOT_INDEX;
-                    } else {
-                        type = Pkcs11SlotLabelType.SLOT_LABEL;
-                    }
-                    cryptoTokenProperties.put(PKCS11CryptoToken.SLOT_LABEL_TYPE, type.getKey());
-                    cryptoTokenName = "PKCS11 slot "+p11slot;
-                } else if (sunP11ConfigurationFile != null && sunP11ConfigurationFile.length()!=0) {
-                    log.info(" Processing PKCS#11 with Sun property file " + sunP11ConfigurationFile);
-                    // The following properties are of interest from this file
-                    // We will bravely ignore attributes.. it wouldn't be to hard for the user to change the CryptoToken's attributes file later on
-                    // name=SafeNet
-                    // library=/opt/PTK/lib/libcryptoki.so
-                    // slot=1
-                    // slotListIndex=1
-                    // attributes(...) = {..} 
-                    // ...
-                    final Properties p11ConfigurationFileProperties = new Properties();
-                    p11ConfigurationFileProperties.load(new FileInputStream(sunP11ConfigurationFile));
-                    String p11slot = p11ConfigurationFileProperties.getProperty("slot");
-                    cryptoTokenProperties.put(PKCS11CryptoToken.SLOT_LABEL_VALUE, p11slot);
-                    // Guess label type in order index, number or label 
-                    Pkcs11SlotLabelType type;
-                    if(Pkcs11SlotLabelType.SLOT_NUMBER.validate(p11slot)) {
-                        type = Pkcs11SlotLabelType.SLOT_NUMBER;
-                    } else if(Pkcs11SlotLabelType.SLOT_INDEX.validate(p11slot)) {
-                        type = Pkcs11SlotLabelType.SLOT_INDEX;
-                    } else {
-                        type = Pkcs11SlotLabelType.SLOT_LABEL;
-                    }
-                    cryptoTokenProperties.put(PKCS11CryptoToken.SLOT_LABEL_TYPE, type.getKey());
-                    
-                    cryptoTokenProperties.put(PKCS11CryptoToken.SHLIB_LABEL_KEY, p11ConfigurationFileProperties.getProperty("library"));
-                    //cryptoTokenProperties.put(PKCS11CryptoToken.ATTRIB_LABEL_KEY, null);
-                    log.warn("Any attributes(..) = { ... } will be ignored and system defaults will be used."+
-                            " You should reconfigure the CryptoToken later if this is not sufficient.");
-                    cryptoTokenName = "PKCS11 slot "+p11ConfigurationFileProperties.getProperty("slot", "i" + p11ConfigurationFileProperties.getProperty("slotListIndex"));
-                }
-                if (cryptoTokenName != null && cryptoTokenManagementSession.getIdFromName(cryptoTokenName) == null) {
-                    if (!globalDoNotStorePasswordsInMemory) {
-                        log.info(" Auto-activation will be used.");
-                        BaseCryptoToken.setAutoActivatePin(cryptoTokenProperties, p11password, true);
-                    } else {
-                        log.info(" Auto-activation will not be used.");
-                    }
-                    final int p11CryptoTokenId = cryptoTokenManagementSession.createCryptoToken(authenticationToken, cryptoTokenName,
-                            PKCS11CryptoToken.class.getName(), cryptoTokenProperties, null, p11password.toCharArray());
-                    // Use reflection to dig out the certificate objects for each alias so we can create an internal key binding for it
-                    final Method m = BaseCryptoToken.class.getDeclaredMethod("getKeyStore");
-                    m.setAccessible(true);
-                    final CachingKeyStoreWrapper cachingKeyStoreWrapper = (CachingKeyStoreWrapper) m.invoke(cryptoTokenManagementSession.getCryptoToken(p11CryptoTokenId));
-                    createInternalKeyBindings(authenticationToken, p11CryptoTokenId, cachingKeyStoreWrapper.getKeyStore(), trustDefaults);
-                }
-            } catch (Exception e) {
-                log.error("", e);
-            }
-        }
-        if (OcspConfiguration.getSoftKeyDirectoryName() != null && (OcspConfiguration.getStorePassword() != null || activationPassword != null)) {
-            final String softStorePassword = OcspConfiguration.getStorePassword() == null ? new String(activationPassword) : OcspConfiguration.getStorePassword();
-            final String softKeyPassword = OcspConfiguration.getKeyPassword() == null ? new String(activationPassword) : OcspConfiguration.getKeyPassword();
-            final String dirName = OcspConfiguration.getSoftKeyDirectoryName();
-            if (dirName != null) {
-                final File directory = new File(dirName);
-                if (directory.isDirectory()) {
-                    log.info(" Processing Soft KeyStores..");
-                    for (final File file : directory.listFiles()) {
-                        processSoftKeystore(authenticationToken, file, softStorePassword, softKeyPassword, globalDoNotStorePasswordsInMemory, trustDefaults);
-                    }
-                }
-            }
-        }
-    }
-    
-    @Deprecated //Remove this method as soon as upgrading from 5.0->6.x is dropped
-    private void processSoftKeystore(AuthenticationToken authenticationToken, File file, String softStorePassword, String softKeyPassword,
-            boolean doNotStorePasswordsInMemory, List<InternalKeyBindingTrustEntry> trustDefaults) {
-     KeyStore keyStore;
-        final char[] passwordChars = softStorePassword.toCharArray();
-        // Load keystore (JKS or PKCS#12)
-        try {
-            keyStore = KeyStore.getInstance("JKS");
-            keyStore.load(new FileInputStream(file), passwordChars);
-        } catch (Exception e) {
-            try {
-                keyStore = KeyStore.getInstance("PKCS12", "BC");
-                keyStore.load(new FileInputStream(file), passwordChars);
-            } catch (Exception e2) {
-                try {
-                    log.info("Unable to process " + file.getCanonicalPath() + " as a KeyStore.");
-                } catch (IOException e3) {
-                    log.warn(e3.getMessage());
-                }
-                return;
-            }
-        }
-        
-        // Strip issuer certs, etc. and convert to PKCS#12
-        try {
-            keyStore = makeKeysOnlyP12(keyStore, passwordChars);
-        } catch (Exception e) {
-            throw new RuntimeException("failed to convert keystore to P12 during keybindings upgrade", e);
-        }
-        
-        final String name = file.getName();
-        if (cryptoTokenManagementSession.getIdFromName(name) != null) {
-            return; // already upgraded
-        }
-        log.info(" Processing Soft KeyStore '" + name + "' of type " + keyStore.getType());
-        try {
-            final ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            // Save the store using the same password as the keys are protected with (not the store password)
-            // so we don't have to replace the protection for each key
-            keyStore.store(baos, softKeyPassword.toCharArray());
-            final Properties cryptoTokenProperties = new Properties();
-            if (!doNotStorePasswordsInMemory) {
-                log.info(" Auto-activation will be used.");
-                BaseCryptoToken.setAutoActivatePin(cryptoTokenProperties, softKeyPassword, true);
-            } else {
-                log.info(" Auto-activation will not be used.");
-            }
-            final int softCryptoTokenId = cryptoTokenManagementSession.createCryptoToken(authenticationToken, name,
-                    SoftCryptoToken.class.getName(), cryptoTokenProperties, baos.toByteArray(), softKeyPassword.toCharArray());
-            createInternalKeyBindings(authenticationToken, softCryptoTokenId, keyStore, trustDefaults);
-        } catch (Exception e) {
-            log.warn(e.getMessage());
-        }
-    }
-    
-    /** Creates a PKCS#12 KeyStore with keys only from an JKS file (no issuer certs or trusted certs) */
-    @Deprecated  //Remove this method as soon as upgrading from 5->6 is dropped
-    private KeyStore makeKeysOnlyP12(KeyStore keyStore, char[] password) throws KeyStoreException, NoSuchAlgorithmException, UnrecoverableEntryException, NoSuchProviderException, CertificateException, IOException {
-        final KeyStore p12 = KeyStore.getInstance("PKCS12", "BC");
-        final KeyStore.ProtectionParameter protParam =
-            (password != null ? new KeyStore.PasswordProtection(password) : null);
-        p12.load(null, password); // initialize
-        
-        final Enumeration<String> en = keyStore.aliases();
-        while (en.hasMoreElements()) {
-            final String alias = en.nextElement();
-            if (!keyStore.isKeyEntry(alias)) continue;
-            try {
-                KeyStore.PrivateKeyEntry entry = (KeyStore.PrivateKeyEntry)keyStore.getEntry(alias, protParam);
-                Certificate[] chain = new Certificate[] { entry.getCertificate() };
-                p12.setKeyEntry(alias, entry.getPrivateKey(), password, chain);
-            } catch (UnsupportedOperationException uoe) {
-                KeyStore.PrivateKeyEntry entry = (KeyStore.PrivateKeyEntry)keyStore.getEntry(alias, null);
-                Certificate[] chain = new Certificate[] { entry.getCertificate() };
-                p12.setKeyEntry(alias, entry.getPrivateKey(), null, chain);
-            }
-        }
-        return p12;
-    }
-    
-    /** Create InternalKeyBindings for Ocsp signing and SSL client authentication certs during ad-hoc upgrades. */
-    @Deprecated //Remove this method as soon as upgrading from 5->6 is dropped
-    private void createInternalKeyBindings(AuthenticationToken authenticationToken, int cryptoTokenId, KeyStore keyStore, List<InternalKeyBindingTrustEntry> trustDefaults) throws KeyStoreException, 
-    CryptoTokenOfflineException, InternalKeyBindingNameInUseException, AuthorizationDeniedException, CertificateEncodingException, CertificateImportException, InvalidAlgorithmException, InternalKeyBindingNonceConflictException {
-        final Enumeration<String> aliases = keyStore.aliases();
-        boolean noAliases = true;
-        while (aliases.hasMoreElements()) {
-            final String keyPairAlias = aliases.nextElement();
-            noAliases = false;
-            log.info("Found alias " + keyPairAlias + ", trying to figure out if this is something we should convert into a new KeyBinding...");
-            final Certificate[] chain = keyStore.getCertificateChain(keyPairAlias);
-            if (chain == null || chain.length==0) {
-                log.info("Alias " + keyPairAlias + " does not contain any certificate and will be ignored.");
-                continue;   // Ignore entry
-            }
-            // Extract the default signature algorithm
-            final String signatureAlgorithm = getSigningAlgFromAlgSelection(OcspConfiguration.getSignatureAlgorithm(), chain[0].getPublicKey());
-            if (OcspKeyBinding.isOcspSigningCertificate(chain[0], 
-                    (AvailableExtendedKeyUsagesConfiguration) globalConfigurationSession.getCachedConfiguration(AvailableExtendedKeyUsagesConfiguration.CONFIGURATION_ID))) {
-                // Create the actual OcspKeyBinding
-                log.info("Alias " + keyPairAlias + " contains an OCSP certificate and will be converted to an OcspKeyBinding.");
-                int internalKeyBindingId = internalKeyBindingMgmtSession.createInternalKeyBinding(authenticationToken, OcspKeyBinding.IMPLEMENTATION_ALIAS,
-                        "OcspKeyBinding for " + keyPairAlias, InternalKeyBindingStatus.DISABLED, null, cryptoTokenId, keyPairAlias, signatureAlgorithm,
-                        getOcspKeyBindingDefaultProperties(), trustDefaults);
-                internalKeyBindingMgmtSession.importCertificateForInternalKeyBinding(authenticationToken, internalKeyBindingId, chain[0].getEncoded());
-                internalKeyBindingMgmtSession.setStatus(authenticationToken, internalKeyBindingId, InternalKeyBindingStatus.ACTIVE);
-            } else if (AuthenticationKeyBinding.isClientSSLCertificate(chain[0], (AvailableExtendedKeyUsagesConfiguration) globalConfigurationSession.getCachedConfiguration(AvailableExtendedKeyUsagesConfiguration.CONFIGURATION_ID))) {
-                log.info("Alias " + keyPairAlias + " contains an SSL client certificate and will be converted to an AuthenticationKeyBinding.");
-                // We are looking for an SSL cert, use this to create an AuthenticationKeyBinding
-                int internalKeyBindingId = internalKeyBindingMgmtSession.createInternalKeyBinding(authenticationToken, AuthenticationKeyBinding.IMPLEMENTATION_ALIAS,
-                        "AuthenticationKeyBinding for " + keyPairAlias, InternalKeyBindingStatus.DISABLED, null, cryptoTokenId, keyPairAlias,
-                        signatureAlgorithm, null, null);
-                internalKeyBindingMgmtSession.importCertificateForInternalKeyBinding(authenticationToken, internalKeyBindingId, chain[0].getEncoded());
-                internalKeyBindingMgmtSession.setStatus(authenticationToken, internalKeyBindingId, InternalKeyBindingStatus.ACTIVE);
-            } else {
-                log.info("Alias " + keyPairAlias + " contains certificate of unknown type and will be ignored.");
-            }
-        }
-        if (noAliases) {
-            log.info("No aliases to process were found in the key store.");
-        }
-    }
-
-    /** @return a list of trusted signers or CAs */
-    @Deprecated //This method is only used for upgrading to version 6
-    private List<InternalKeyBindingTrustEntry> getOcspKeyBindingTrustDefaults() {
-        // Import certificates used to verify OCSP request signatures and add these to each OcspKeyBinding's trust-list
-        //  ocsp.signtrustdir=signtrustdir
-        //  ocsp.signtrustvalidtime should be ignored
-        final List<InternalKeyBindingTrustEntry> trustedCertificateReferences = new ArrayList<>();
-        if (OcspConfiguration.getEnforceRequestSigning() && OcspConfiguration.getRestrictSignatures()) {
-            // Import certificates and configure Issuer+serialnumber in trustlist for each
-            final String dirName = OcspConfiguration.getSignTrustDir();
-            if (dirName != null) {
-                final File directory = new File(dirName);
-                if (directory.isDirectory()) {
-                    for (final File file : directory.listFiles()) {
-                        try {
-                            final List<Certificate> chain = CertTools.getCertsFromPEM(new FileInputStream(file));
-                            if (!chain.isEmpty()) {
-                                final String issuerDn = CertTools.getIssuerDN(chain.get(0));
-                                final String subjectDn = CertTools.getSubjectDN(chain.get(0));
-                                if (OcspConfiguration.getRestrictSignaturesByMethod()==OcspConfiguration.RESTRICTONSIGNER) {
-                                    final int caId = issuerDn.hashCode();
-                                    final BigInteger serialNumber = CertTools.getSerialNumber(chain.get(0));
-                                    if(!caSession.existsCa(caId)) { 
-                                        log.warn("Trusted certificate with serialNumber " + serialNumber.toString(16) +
-                                                " is issued by an unknown CA with subject '" + issuerDn +
-                                                "'. You should import this CA certificate as en external CA to make it known to the system.");
-                                    }
-                                    trustedCertificateReferences.add(new InternalKeyBindingTrustEntry(caId, serialNumber));
-                                } else {
-                                    final int caId = subjectDn.hashCode();
-                                    if(!caSession.existsCa(caId)) { 
-                                        log.warn("Trusted CA certificate with with subject '" + subjectDn +
-                                                "' should be imported as en external CA to make it known to the system.");
-                                    }
-                                    trustedCertificateReferences.add(new InternalKeyBindingTrustEntry(caId, null));
-                                }
-                            }
-                        } catch (CertificateException | FileNotFoundException e) {
-                            log.warn(e.getMessage());
-                        }
-                    }
-                }
-            }
-        }
-        return trustedCertificateReferences;
-    }
-    
-    /** @return OcspKeyBinding properties set to the current file-based configuration (per cert profile config is ignored here) */
-    @SuppressWarnings("deprecation")
-    private Map<String, Serializable> getOcspKeyBindingDefaultProperties() {
-        // Use global config as defaults for each new OcspKeyBinding
-        final Map<String, Serializable> dataMap = new HashMap<>();
-        dataMap.put(OcspKeyBinding.PROPERTY_INCLUDE_CERT_CHAIN, OcspConfiguration.getIncludeCertChain());
-        if (OcspConfiguration.getResponderIdType()==OcspConfiguration.RESPONDERIDTYPE_NAME) {
-            dataMap.put(OcspKeyBinding.PROPERTY_RESPONDER_ID_TYPE, ResponderIdType.NAME.name());
-        } else {
-            dataMap.put(OcspKeyBinding.PROPERTY_RESPONDER_ID_TYPE, ResponderIdType.KEYHASH.name());
-        }
-        dataMap.put(OcspKeyBinding.PROPERTY_MAX_AGE, OcspConfiguration.getMaxAge(CertificateProfileConstants.CERTPROFILE_NO_PROFILE)/1000L);
-        dataMap.put(OcspKeyBinding.PROPERTY_NON_EXISTING_GOOD, OcspConfiguration.getNonExistingIsGood());
-        dataMap.put(OcspKeyBinding.PROPERTY_NON_EXISTING_REVOKED, OcspConfiguration.getNonExistingIsRevoked());
-        dataMap.put(OcspKeyBinding.PROPERTY_UNTIL_NEXT_UPDATE, OcspConfiguration.getUntilNextUpdate(CertificateProfileConstants.CERTPROFILE_NO_PROFILE)/1000L);
-        dataMap.put(OcspKeyBinding.PROPERTY_REQUIRE_TRUSTED_SIGNATURE, OcspConfiguration.getEnforceRequestSigning());
-        return dataMap;
+    private static String getSigningAlgFromAlgSelection(final PublicKey pk) {
+        Optional<String> sigAlg = InternalKeyBindingBase.ACCEPTED_SIGNATURE_ALGORITHMS.stream()
+                .filter(signatureAlgorithm -> AlgorithmTools.isCompatibleSigAlg(pk, signatureAlgorithm)).findFirst();
+        log.debug("Using signature algorithm for response: " + sigAlg.get());
+        return sigAlg.get();
     }
     
     @Override
-    public String healthCheck() {
+    public String healthCheck(boolean reportIgnoredKeyBindings) {
         final StringBuilder sb = new StringBuilder();
         // Check that there are no ACTIVE OcspKeyBindings that are not in the cache before checking usability..
         for (InternalKeyBindingInfo internalKeyBindingInfo : internalKeyBindingMgmtSession
@@ -2817,7 +2522,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                 OcspSigningCacheEntry ocspSigningCacheEntry = null;
                 OcspDataConfigCacheEntry configCacheEntry = null;
                 if (issuingCertificate != null) {
-                    final List<CertificateID> certIds = OcspSigningCache.getCertificateIDFromCertificate(issuingCertificate);
+                    final List<CertificateID> certIds = CertificateUtils.getIdFromCertificate(issuingCertificate);
                     // We only need to use the first certId type to find an entry in the cache, certIds.get(0), since all of them should be in the cache
                     ocspSigningCacheEntry = OcspSigningCache.INSTANCE.getEntry(certIds.get(0));
                     if (ocspSigningCacheEntry == null) {
@@ -2833,7 +2538,7 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                             }
                             
                         } catch (CertificateEncodingException e) {
-                           throw new IllegalStateException("Could not process certificate", e);
+                           throw new IllegalStateException("Could not process certificate", LogRedactionUtils.getRedactedException(e));
                         }
                     }                    
                 } else {
@@ -2873,7 +2578,9 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                         log.error("No key available. " + errMsg);
                         continue;
                     }
-                    if (OcspConfiguration.getHealthCheckCertificateValidity() && !CertTools.isCertificateValid(ocspSigningCertificate, true) ) {
+                    GlobalOcspConfiguration globalOcspConfiguration = (GlobalOcspConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalOcspConfiguration.OCSP_CONFIGURATION_ID);
+                    final long warnBeforeExpirationTime = globalOcspConfiguration.getWarningBeforeExpiryTimeSeconds()*1000L;
+                    if (OcspConfiguration.getHealthCheckCertificateValidity() && !CertTools.isCertificateValid(ocspSigningCertificate, true, warnBeforeExpirationTime) ) {
                         sb.append('\n').append(errMsg);
                         continue;
                     }
@@ -2894,6 +2601,13 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
                     }
                 }
             }
+            
+            if (reportIgnoredKeyBindings) {
+                for (String ignoreReason: OcspSigningCache.INSTANCE.getIgnoredKeyBindingReasons()) {
+                    sb.append('\n').append(ignoreReason);
+                }
+            }
+            
         } catch (Exception e) {
             final String errMsg = intres.getLocalizedMessage("ocsp.errorloadsigningcerts");
             log.error(errMsg, e);
@@ -2901,6 +2615,39 @@ public class OcspResponseGeneratorSessionBean implements OcspResponseGeneratorSe
         }
         return sb.toString();
     }
+    
+    private OcspNonExistingBehavior getOcspNonExistingBehavior(final StringBuffer url, final OcspKeyBinding ocspKeyBinding, final GlobalOcspConfiguration globalOcspConfiguration) {
+        //Use the CA value as default 
+        OcspNonExistingBehavior result = globalOcspConfiguration.getOcspNonExistingBehavior();
+        //Overwrite with the keybinding if that exists
+        if(ocspKeyBinding != null) {
+            result = ocspKeyBinding.getOcspNonExistingBehavior();
+        }
+        //Handle overrides – this signifies URLs from to a specific answer should always be sent. 
+        //Always send back GOOD for a match
+        Pattern nonExistingIsGoodOverrideRegex = OcspConfiguration.getNonExistingIsGoodOverrideRegex() != null ? Pattern.compile(OcspConfiguration.getNonExistingIsGoodOverrideRegex()) : null;
+        if(isRegexFulFilled(url, nonExistingIsGoodOverrideRegex)) {
+            return OcspNonExistingBehavior.GOOD;
+        } 
+        //Always send back UNKNOWN for a match
+        Pattern nonExistingIsBadOverrideRegex =  OcspConfiguration.getNonExistingIsBadOverrideRegex() != null ? Pattern.compile(OcspConfiguration.getNonExistingIsBadOverrideRegex()) : null;
+        if(isRegexFulFilled(url, nonExistingIsBadOverrideRegex)) {
+            return OcspNonExistingBehavior.UNKNOWN;
+        }
+        //Always send back REVOKED for a match
+        Pattern nonExistingIsRevokedOverrideRegex =  OcspConfiguration.getNonExistingIsRevokedOverrideRegex() != null ? Pattern.compile(OcspConfiguration.getNonExistingIsRevokedOverrideRegex()) : null;
+        if(isRegexFulFilled(url, nonExistingIsRevokedOverrideRegex)) {
+            return OcspNonExistingBehavior.REVOKED;
+        }
+        
+        return result;
+    }
 
+    private boolean isRegexFulFilled(StringBuffer target, Pattern pattern) {
+        if (pattern == null || target == null) {
+            return false;
+        }
+        return pattern.matcher(target.toString()).matches();
+    }
 }
 

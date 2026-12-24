@@ -12,12 +12,6 @@
  *************************************************************************/
 package org.cesecore.certificates.ca.catoken;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
-
 import java.io.IOException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.InvalidKeyException;
@@ -29,22 +23,25 @@ import java.security.cert.CertificateException;
 import java.util.HashMap;
 import java.util.Properties;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
 import org.apache.log4j.Logger;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.internal.InternalResources;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenAuthenticationFailedException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.PKCS11TestUtils;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
- * 
- * @version $Id$
- *
  */
 public abstract class CATokenTestBase {
 
@@ -52,9 +49,7 @@ public abstract class CATokenTestBase {
 	public static final String TOKEN_PIN = PKCS11TestUtils.getPkcs11SlotPin();
 	private static final String DEFAULT_KEY = "defaultKey ÅaÄÖbåäöc«»©“”nµA";
 	protected static final String ENCRYPTION_KEY = "encryptionKey ÅaÄbbÖcccäâãêëẽć©A";
-    private static final InternalResources intres = InternalResources.getInstance();
-	
-	
+
 	protected void doCaTokenRSA(String keySpecification, CryptoToken cryptoToken, Properties caTokenProperties) throws KeyStoreException, NoSuchAlgorithmException,
 	        CertificateException, IOException,CryptoTokenOfflineException, InvalidKeyException, CryptoTokenAuthenticationFailedException,
 	        InvalidAlgorithmParameterException {
@@ -128,13 +123,13 @@ public abstract class CATokenTestBase {
 			    cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
 				assertTrue("Should have thrown because the key should not exist", false);
 			} catch (CryptoTokenOfflineException e) {
-				// NOPMD: ignore this is what we want			
+				// NOPMD: ignore this is what we want
 			}
 			try {
 			    cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
 				assertTrue("Should have thrown because the key should not exist", false);
 			} catch (CryptoTokenOfflineException e) {
-				// NOPMD: ignore this is what we want			
+				// NOPMD: ignore this is what we want
 			}
 
 			// Generate new keys, moving the old ones to "previous key"
@@ -240,66 +235,7 @@ public abstract class CATokenTestBase {
                 cryptoToken.deleteEntry("rsatest0000"+i);
             }
 		    cryptoToken.deleteEntry("rsatest0000000002");
-		    cryptoToken.deleteEntry("rsatest0000000003");			
-		}
-        log.trace("<" + Thread.currentThread().getStackTrace()[1].getMethodName());
-	}
-
-	protected void doCaTokenDSA(String keySpecification, CryptoToken cryptoToken, Properties caTokenProperties) throws KeyStoreException, NoSuchAlgorithmException,
-	        CertificateException, IOException, CryptoTokenOfflineException, InvalidKeyException, CryptoTokenAuthenticationFailedException,
-	        InvalidAlgorithmParameterException {
-        log.trace(">" + Thread.currentThread().getStackTrace()[1].getMethodName());
-		CAToken catoken = new CAToken(cryptoToken.getId(), caTokenProperties);
-		// Set key sequence so that next sequence will be 00001 (this is the default though so not really needed here)
-		catoken.setKeySequence(CAToken.DEFAULT_KEYSEQUENCE);
-		catoken.setKeySequenceFormat(StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
-		catoken.setSignatureAlgorithm(AlgorithmConstants.SIGALG_SHA1_WITH_DSA);
-		catoken.setEncryptionAlgorithm(AlgorithmConstants.SIGALG_SHA256_WITH_RSA);
-		// First we start by deleting all old entries
-        for (int i=0; i<4; i++) {
-            cryptoToken.deleteEntry("dsatest0000"+i);
-        }
-		// Try to delete something that does not exist, it should work without error
-		cryptoToken.deleteEntry("sdkfjhsdkfjhsd777");
-
-		// Even though the token is empty it can still be active
-		assertEquals(CryptoToken.STATUS_ACTIVE, cryptoToken.getTokenStatus());
-		assertEquals("SHA1WithDSA", catoken.getSignatureAlgorithm());
-		assertEquals("SHA256WithRSA", catoken.getEncryptionAlgorithm());
-		assertEquals(getProvider(), cryptoToken.getSignProviderName());
-		cryptoToken.activate(TOKEN_PIN.toCharArray());
-		assertEquals(CryptoToken.STATUS_ACTIVE, cryptoToken.getTokenStatus());
-		assertEquals(CAToken.DEFAULT_KEYSEQUENCE, catoken.getKeySequence());
-		// Generate the first key, will get name rsatest+nextsequence = rsatest00001
-		Integer seq = Integer.valueOf(CAToken.DEFAULT_KEYSEQUENCE);
-        final String firstSignKeyAlias = catoken.generateNextSignKeyAlias();
-        cryptoToken.generateKeyPair(keySpecification, firstSignKeyAlias);
-        cryptoToken.generateKeyPair("1024", ENCRYPTION_KEY);
-        catoken.activateNextSignKey();
-		// Now sequence should be 1, generated and activated new keys
-		seq += 1;
-		assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
-		// When generating keys with renew = false, we generate initial keys, which means generating the key aliases
-		// we have specified for signature and encryption keys
-		// After this all needed CAToken keys are generated and status will be active
-		assertEquals(CryptoToken.STATUS_ACTIVE, cryptoToken.getTokenStatus());
-        PrivateKey priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
-        PublicKey pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
-		KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
-		assertEquals(1024, KeyTools.getKeyLength(pub));
-		assertEquals("DSA", AlgorithmTools.getKeyAlgorithm(pub));
-		// Generate key above should have generated the sign key (DSA) and an encryption key with the alias of the "default" key
-		// The encryption key is always RSA and we generate it as 1024 bits to speed up the test
-		PrivateKey privenc = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
-		PublicKey pubenc = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
-		assertEquals(1024, KeyTools.getKeyLength(pubenc));
-		assertEquals("RSA", AlgorithmTools.getKeyAlgorithm(pubenc));
-		KeyTools.testKey(privenc, pubenc, cryptoToken.getSignProviderName());
-		try {
-			KeyTools.testKey(privenc, pub, cryptoToken.getSignProviderName());
-			assertTrue("Should have thrown because the encryption key and signature key should not be the same", false);
-		} catch (InvalidKeyException e) {
-			// NOPMD: ignore this is what we want
+		    cryptoToken.deleteEntry("rsatest0000000003");
 		}
         log.trace("<" + Thread.currentThread().getStackTrace()[1].getMethodName());
 	}
@@ -441,14 +377,591 @@ public abstract class CATokenTestBase {
             for (int i=0; i<4; i++) {
                 cryptoToken.deleteEntry("ecctest0000"+i);
             }
-			cryptoToken.deleteEntry("rsatest00001");			
+			cryptoToken.deleteEntry("rsatest00001");
 			cryptoToken.deleteEntry("ecctest0000000002");
 			cryptoToken.deleteEntry("ecctest0000000003");
 		}
         log.trace("<" + Thread.currentThread().getStackTrace()[1].getMethodName());
 	}
 
-	abstract String getProvider();
+	protected void doCaTokenFalcon(String keySpecification, CryptoToken cryptoToken, Properties caTokenProperties) throws KeyStoreException, NoSuchAlgorithmException,
+            CertificateException, IOException, CryptoTokenOfflineException, InvalidKeyException, CryptoTokenAuthenticationFailedException, InvalidAlgorithmParameterException {
+        log.trace(">" + Thread.currentThread().getStackTrace()[1].getMethodName());
+    	final CAToken catoken = new CAToken(cryptoToken.getId(), caTokenProperties);
+    	try {
+    		// Set key sequence so that next sequence will be 00001 (this is the default though so not really needed here)
+    		catoken.setKeySequence(CAToken.DEFAULT_KEYSEQUENCE);
+    		catoken.setKeySequenceFormat(StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
+    		catoken.setSignatureAlgorithm(AlgorithmConstants.SIGALG_FALCON512);
+    		catoken.setEncryptionAlgorithm(AlgorithmConstants.SIGALG_SHA256_WITH_RSA);
+
+    		// First we start by deleting all old entries
+            for (int i=0; i<4; i++) {
+                cryptoToken.deleteEntry("falcontest0000"+i);
+            }
+    		cryptoToken.deleteEntry(ENCRYPTION_KEY);
+
+    		// Try to delete something that does not exist, it should work without error
+    		cryptoToken.deleteEntry("sdkfjhsdkfjhsd4447");
+
+    		assertEquals("FALCON-512", catoken.getSignatureAlgorithm());
+    		assertEquals("SHA256WithRSA", catoken.getEncryptionAlgorithm());
+    		assertEquals(getProvider(), cryptoToken.getSignProviderName());
+
+    		cryptoToken.activate(TOKEN_PIN.toCharArray());
+    		assertEquals(CryptoToken.STATUS_ACTIVE, cryptoToken.getTokenStatus());
+    		assertEquals(CAToken.DEFAULT_KEYSEQUENCE, catoken.getKeySequence());
+
+    		// Generate the first key, will get name rsatest+nextsequence = rsatest00001
+    		Integer seq = Integer.valueOf(CAToken.DEFAULT_KEYSEQUENCE);
+    		cryptoToken.generateKeyPair("1024", ENCRYPTION_KEY);
+            final String firstSignKeyAlias = catoken.generateNextSignKeyAlias();
+            cryptoToken.generateKeyPair(keySpecification, firstSignKeyAlias);
+            catoken.activateNextSignKey();
+            seq += 1;
+    		assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+            PrivateKey priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+            PublicKey pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+    		KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+    		assertEquals(128, KeyTools.getKeyLength(pub));
+    		assertEquals("FALCON-512", AlgorithmTools.getKeyAlgorithm(pub));
+            String keyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+    		// There should exist an encryption key when we have generated keys with renew = false
+    		// Encryption key should be an RSA key with 2048 bit, since signature key is ECDSA
+    		PublicKey encPub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+    		assertEquals(1024, KeyTools.getKeyLength(encPub));
+
+    		// Generate new keys, moving the old ones to "previous key"
+    		final String nextSignKeyAlias2 = catoken.generateNextSignKeyAlias();
+            final PublicKey currentSingKey2 = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+            final String keySpec2 = AlgorithmTools.getKeySpecification(currentSingKey2);
+            log.debug("currentSingKey2: " + currentSingKey2 + " keySpec2: " + keySpec2);
+            cryptoToken.generateKeyPair(keySpec2, nextSignKeyAlias2);
+            catoken.activateNextSignKey();
+    		Properties p = catoken.getProperties();
+    		String previousSequence = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+    		assertEquals(seq, Integer.valueOf(previousSequence));
+    		seq += 1;
+    		assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+    		priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+    		pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+    		KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+    		assertEquals(128, KeyTools.getKeyLength(pub));
+    		String newkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+    		assertFalse("New kays are same as old keys, should not be...", keyhash.equals(newkeyhash));
+    		priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+    		pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+    		KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+    		assertEquals(128, KeyTools.getKeyLength(pub));
+    		String previouskeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+    		assertEquals(keyhash, previouskeyhash);
+
+    		// Generate new keys, not activating them, this should create a "next key", keeping the current and previous as they are
+    		// Generate new keys, moving the old ones to "previous key"
+    		final String nextSignKeyAlias3 = catoken.generateNextSignKeyAlias();
+            final PublicKey currentSingKey3 = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+            final String keySpec3 = AlgorithmTools.getKeySpecification(currentSingKey3);
+            cryptoToken.generateKeyPair(keySpec3, nextSignKeyAlias3);
+            p = catoken.getProperties();
+    		String previousSequence2 = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+    		assertEquals(previousSequence, previousSequence2);
+    		assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+    		priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+    		pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+    		KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+    		assertEquals(128, KeyTools.getKeyLength(pub));
+    		String newkeyhash2 = CertTools.getFingerprintAsString(pub.getEncoded());
+    		assertEquals(newkeyhash, newkeyhash2);
+    		priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+    		pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+    		KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+    		assertEquals(128, KeyTools.getKeyLength(pub));
+    		String previouskeyhash2 = CertTools.getFingerprintAsString(pub.getEncoded());
+    		assertEquals(previouskeyhash, previouskeyhash2);
+    		priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+    		pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+    		KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+    		String nextkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+    		assertFalse(newkeyhash2.equals(nextkeyhash));
+    		String nextSequence = p.getProperty(CATokenConstants.NEXT_SEQUENCE_PROPERTY);
+    		Integer nextseq = seq + 1;
+    		assertEquals(nextseq, Integer.valueOf(nextSequence));
+    		// Make sure the properties was set correctly so we did not get the "default" key as next
+    		priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+
+    		// finally activate the "next key" moving that to current and moving the current to previous
+    		catoken.activateNextSignKey();
+    		p = catoken.getProperties();
+    		String previousSequence3 = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+    		assertEquals(seq, Integer.valueOf(previousSequence3));
+    		assertEquals(nextseq, Integer.valueOf(catoken.getKeySequence()));
+    		priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+    		pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+    		KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+    		assertEquals(128, KeyTools.getKeyLength(pub));
+    		String currentkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+    		assertEquals(nextkeyhash, currentkeyhash);
+    		priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+    		pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+    		KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+    		assertEquals(128, KeyTools.getKeyLength(pub));
+    		String previouskeyhash3 = CertTools.getFingerprintAsString(pub.getEncoded());
+    		assertEquals(newkeyhash2, previouskeyhash3);
+    		try  {
+    			cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+    			assertTrue("Should have thrown because the key should not exist", false);
+    		} catch (CryptoTokenOfflineException e) {
+    			// NOPMD: ignore this
+    		}
+    		// There exist an RSA encryption key
+    		pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+    		assertEquals(1024, KeyTools.getKeyLength(pub));
+    	} finally {
+    		// Clean up and delete our generated keys
+            for (int i=0; i<4; i++) {
+                cryptoToken.deleteEntry("falcontest0000"+i);
+            }
+    		cryptoToken.deleteEntry("rsatest00001");
+    		cryptoToken.deleteEntry("ecctest0000000002");
+    		cryptoToken.deleteEntry("ecctest0000000003");
+    	}
+        log.trace("<" + Thread.currentThread().getStackTrace()[1].getMethodName());
+    }
+
+	protected void doCaTokenMLDSA(String keySpecification, CryptoToken cryptoToken, Properties caTokenProperties) throws KeyStoreException, NoSuchAlgorithmException,
+	CertificateException, IOException, CryptoTokenOfflineException, InvalidKeyException, CryptoTokenAuthenticationFailedException, InvalidAlgorithmParameterException {
+	    log.trace(">" + Thread.currentThread().getStackTrace()[1].getMethodName());
+	    final CAToken catoken = new CAToken(cryptoToken.getId(), caTokenProperties);
+	    try {
+	        // Set key sequence so that next sequence will be 00001 (this is the default though so not really needed here)
+	        catoken.setKeySequence(CAToken.DEFAULT_KEYSEQUENCE);
+	        catoken.setKeySequenceFormat(StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
+	        catoken.setSignatureAlgorithm(AlgorithmConstants.SIGALG_MLDSA44);
+	        catoken.setEncryptionAlgorithm(AlgorithmConstants.SIGALG_SHA256_WITH_RSA);
+
+	        // First we start by deleting all old entries
+	        for (int i=0; i<4; i++) {
+	            cryptoToken.deleteEntry("ml-dsa-test0000"+i);
+	        }
+	        cryptoToken.deleteEntry(ENCRYPTION_KEY);
+
+	        // Try to delete something that does not exist, it should work without error
+	        cryptoToken.deleteEntry("sdkfjhsdkfjhsd4447");
+
+	        assertEquals("ML-DSA-44", catoken.getSignatureAlgorithm());
+	        assertEquals("SHA256WithRSA", catoken.getEncryptionAlgorithm());
+	        assertEquals(getProvider(), cryptoToken.getSignProviderName());
+
+	        cryptoToken.activate(TOKEN_PIN.toCharArray());
+	        assertEquals(CryptoToken.STATUS_ACTIVE, cryptoToken.getTokenStatus());
+	        assertEquals(CAToken.DEFAULT_KEYSEQUENCE, catoken.getKeySequence());
+
+	        // Generate the first key, will get name rsatest+nextsequence = rsatest00001
+	        Integer seq = Integer.valueOf(CAToken.DEFAULT_KEYSEQUENCE);
+	        cryptoToken.generateKeyPair("1024", ENCRYPTION_KEY);
+	        final String firstSignKeyAlias = catoken.generateNextSignKeyAlias();
+	        cryptoToken.generateKeyPair(keySpecification, firstSignKeyAlias);
+	        catoken.activateNextSignKey();
+	        seq += 1;
+	        assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+	        PrivateKey priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        PublicKey pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+	        assertEquals(128, KeyTools.getKeyLength(pub));
+	        assertEquals("ML-DSA-44", AlgorithmTools.getKeyAlgorithm(pub));
+	        String keyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+	        // There should exist an encryption key when we have generated keys with renew = false
+	        // Encryption key should be an RSA key with 2048 bit, since signature key is ECDSA
+	        PublicKey encPub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+	        assertEquals(1024, KeyTools.getKeyLength(encPub));
+
+	        // Generate new keys, moving the old ones to "previous key"
+	        final String nextSignKeyAlias2 = catoken.generateNextSignKeyAlias();
+	        final PublicKey currentSingKey2 = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        final String keySpec2 = AlgorithmTools.getKeySpecification(currentSingKey2);
+	        log.debug("currentSingKey2: " + currentSingKey2 + " keySpec2: " + keySpec2);
+	        cryptoToken.generateKeyPair(keySpec2, nextSignKeyAlias2);
+	        catoken.activateNextSignKey();
+	        Properties p = catoken.getProperties();
+	        String previousSequence = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+	        assertEquals(seq, Integer.valueOf(previousSequence));
+	        seq += 1;
+	        assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+	        priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+	        assertEquals(128, KeyTools.getKeyLength(pub));
+	        String newkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+	        assertFalse("New kays are same as old keys, should not be...", keyhash.equals(newkeyhash));
+	        priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+	        pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+	        KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+	        assertEquals(128, KeyTools.getKeyLength(pub));
+	        String previouskeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+	        assertEquals(keyhash, previouskeyhash);
+
+	        // Generate new keys, not activating them, this should create a "next key", keeping the current and previous as they are
+	        // Generate new keys, moving the old ones to "previous key"
+	        final String nextSignKeyAlias3 = catoken.generateNextSignKeyAlias();
+	        final PublicKey currentSingKey3 = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        final String keySpec3 = AlgorithmTools.getKeySpecification(currentSingKey3);
+	        cryptoToken.generateKeyPair(keySpec3, nextSignKeyAlias3);
+	        p = catoken.getProperties();
+	        String previousSequence2 = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+	        assertEquals(previousSequence, previousSequence2);
+	        assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+	        priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+	        assertEquals(128, KeyTools.getKeyLength(pub));
+	        String newkeyhash2 = CertTools.getFingerprintAsString(pub.getEncoded());
+	        assertEquals(newkeyhash, newkeyhash2);
+	        priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+	        pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+	        KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+	        assertEquals(128, KeyTools.getKeyLength(pub));
+	        String previouskeyhash2 = CertTools.getFingerprintAsString(pub.getEncoded());
+	        assertEquals(previouskeyhash, previouskeyhash2);
+	        priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+	        pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+	        KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+	        String nextkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+	        assertFalse(newkeyhash2.equals(nextkeyhash));
+	        String nextSequence = p.getProperty(CATokenConstants.NEXT_SEQUENCE_PROPERTY);
+	        Integer nextseq = seq + 1;
+	        assertEquals(nextseq, Integer.valueOf(nextSequence));
+	        // Make sure the properties was set correctly so we did not get the "default" key as next
+	        priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+
+	        // finally activate the "next key" moving that to current and moving the current to previous
+	        catoken.activateNextSignKey();
+	        p = catoken.getProperties();
+	        String previousSequence3 = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+	        assertEquals(seq, Integer.valueOf(previousSequence3));
+	        assertEquals(nextseq, Integer.valueOf(catoken.getKeySequence()));
+	        priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+	        KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+	        assertEquals(128, KeyTools.getKeyLength(pub));
+	        String currentkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+	        assertEquals(nextkeyhash, currentkeyhash);
+	        priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+	        pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+	        KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+	        assertEquals(128, KeyTools.getKeyLength(pub));
+	        String previouskeyhash3 = CertTools.getFingerprintAsString(pub.getEncoded());
+	        assertEquals(newkeyhash2, previouskeyhash3);
+	        try  {
+	            cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+	            assertTrue("Should have thrown because the key should not exist", false);
+	        } catch (CryptoTokenOfflineException e) {
+	            // NOPMD: ignore this
+	        }
+	        // There exist an RSA encryption key
+	        pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+	        assertEquals(1024, KeyTools.getKeyLength(pub));
+	    } finally {
+	        // Clean up and delete our generated keys
+	        for (int i=0; i<4; i++) {
+	            cryptoToken.deleteEntry("ml-dsa-test0000"+i);
+	        }
+	        cryptoToken.deleteEntry("rsatest00001");
+	        cryptoToken.deleteEntry("ecctest0000000002");
+	        cryptoToken.deleteEntry("ecctest0000000003");
+	    }
+	    log.trace("<" + Thread.currentThread().getStackTrace()[1].getMethodName());
+	}
+
+	protected void doCaTokenSLHDSA(String keySpecification, CryptoToken cryptoToken, Properties caTokenProperties) throws KeyStoreException, NoSuchAlgorithmException,
+			CertificateException, IOException, CryptoTokenOfflineException, InvalidKeyException, CryptoTokenAuthenticationFailedException, InvalidAlgorithmParameterException {
+		log.trace(">" + Thread.currentThread().getStackTrace()[1].getMethodName());
+		final CAToken catoken = new CAToken(cryptoToken.getId(), caTokenProperties);
+		try {
+			// Set key sequence so that next sequence will be 00001 (this is the default though so not really needed here)
+			catoken.setKeySequence(CAToken.DEFAULT_KEYSEQUENCE);
+			catoken.setKeySequenceFormat(StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
+			catoken.setSignatureAlgorithm(AlgorithmConstants.SIGALG_SLHDSA_SHA2_128F);
+			catoken.setEncryptionAlgorithm(AlgorithmConstants.SIGALG_SHA256_WITH_RSA);
+
+			// First we start by deleting all old entries
+			for (int i=0; i<4; i++) {
+				cryptoToken.deleteEntry("slh-dsa-test0000"+i);
+			}
+			cryptoToken.deleteEntry(ENCRYPTION_KEY);
+
+			// Try to delete something that does not exist, it should work without error
+			cryptoToken.deleteEntry("sdkfjhsdkfjhsd4447");
+
+			assertEquals("SLH-DSA-SHA2-128F", catoken.getSignatureAlgorithm());
+			assertEquals("SHA256WithRSA", catoken.getEncryptionAlgorithm());
+			assertEquals(getProvider(), cryptoToken.getSignProviderName());
+
+			cryptoToken.activate(TOKEN_PIN.toCharArray());
+			assertEquals(CryptoToken.STATUS_ACTIVE, cryptoToken.getTokenStatus());
+			assertEquals(CAToken.DEFAULT_KEYSEQUENCE, catoken.getKeySequence());
+
+			// Generate the first key, will get name rsatest+nextsequence = rsatest00001
+			Integer seq = Integer.valueOf(CAToken.DEFAULT_KEYSEQUENCE);
+			cryptoToken.generateKeyPair("1024", ENCRYPTION_KEY);
+			final String firstSignKeyAlias = catoken.generateNextSignKeyAlias();
+			cryptoToken.generateKeyPair(keySpecification, firstSignKeyAlias);
+			catoken.activateNextSignKey();
+			seq += 1;
+			assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+			PrivateKey priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			PublicKey pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(128, KeyTools.getKeyLength(pub));
+			assertEquals("SLH-DSA-SHA2-128F", AlgorithmTools.getKeyAlgorithm(pub));
+			String keyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			// There should exist an encryption key when we have generated keys with renew = false
+			// Encryption key should be an RSA key with 2048 bit, since signature key is ECDSA
+			PublicKey encPub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+			assertEquals(1024, KeyTools.getKeyLength(encPub));
+
+			// Generate new keys, moving the old ones to "previous key"
+			final String nextSignKeyAlias2 = catoken.generateNextSignKeyAlias();
+			final PublicKey currentSingKey2 = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			final String keySpec2 = AlgorithmTools.getKeySpecification(currentSingKey2);
+			log.debug("currentSingKey2: " + currentSingKey2 + " keySpec2: " + keySpec2);
+			cryptoToken.generateKeyPair(keySpec2, nextSignKeyAlias2);
+			catoken.activateNextSignKey();
+			Properties p = catoken.getProperties();
+			String previousSequence = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+			assertEquals(seq, Integer.valueOf(previousSequence));
+			seq += 1;
+			assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(128, KeyTools.getKeyLength(pub));
+			String newkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertFalse("New kays are same as old keys, should not be...", keyhash.equals(newkeyhash));
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(128, KeyTools.getKeyLength(pub));
+			String previouskeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(keyhash, previouskeyhash);
+
+			// Generate new keys, not activating them, this should create a "next key", keeping the current and previous as they are
+			// Generate new keys, moving the old ones to "previous key"
+			final String nextSignKeyAlias3 = catoken.generateNextSignKeyAlias();
+			final PublicKey currentSingKey3 = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			final String keySpec3 = AlgorithmTools.getKeySpecification(currentSingKey3);
+			cryptoToken.generateKeyPair(keySpec3, nextSignKeyAlias3);
+			p = catoken.getProperties();
+			String previousSequence2 = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+			assertEquals(previousSequence, previousSequence2);
+			assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(128, KeyTools.getKeyLength(pub));
+			String newkeyhash2 = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(newkeyhash, newkeyhash2);
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(128, KeyTools.getKeyLength(pub));
+			String previouskeyhash2 = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(previouskeyhash, previouskeyhash2);
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			String nextkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertFalse(newkeyhash2.equals(nextkeyhash));
+			String nextSequence = p.getProperty(CATokenConstants.NEXT_SEQUENCE_PROPERTY);
+			Integer nextseq = seq + 1;
+			assertEquals(nextseq, Integer.valueOf(nextSequence));
+			// Make sure the properties was set correctly so we did not get the "default" key as next
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+
+			// finally activate the "next key" moving that to current and moving the current to previous
+			catoken.activateNextSignKey();
+			p = catoken.getProperties();
+			String previousSequence3 = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+			assertEquals(seq, Integer.valueOf(previousSequence3));
+			assertEquals(nextseq, Integer.valueOf(catoken.getKeySequence()));
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(128, KeyTools.getKeyLength(pub));
+			String currentkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(nextkeyhash, currentkeyhash);
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(128, KeyTools.getKeyLength(pub));
+			String previouskeyhash3 = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(newkeyhash2, previouskeyhash3);
+			try  {
+				cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+				assertTrue("Should have thrown because the key should not exist", false);
+			} catch (CryptoTokenOfflineException e) {
+				// NOPMD: ignore this
+			}
+			// There exist an RSA encryption key
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+			assertEquals(1024, KeyTools.getKeyLength(pub));
+		} finally {
+			// Clean up and delete our generated keys
+			for (int i=0; i<4; i++) {
+				cryptoToken.deleteEntry("slh-dsa-test0000"+i);
+			}
+			cryptoToken.deleteEntry("rsatest00001");
+			cryptoToken.deleteEntry("ecctest0000000002");
+			cryptoToken.deleteEntry("ecctest0000000003");
+		}
+		log.trace("<" + Thread.currentThread().getStackTrace()[1].getMethodName());
+	}
+
+	protected void doCaTokenComposite(String keySpecification, CryptoToken cryptoToken, Properties caTokenProperties) throws KeyStoreException, NoSuchAlgorithmException,
+			CertificateException, IOException, CryptoTokenOfflineException, InvalidKeyException, CryptoTokenAuthenticationFailedException, InvalidAlgorithmParameterException {
+		log.trace(">" + Thread.currentThread().getStackTrace()[1].getMethodName());
+		final CAToken catoken = new CAToken(cryptoToken.getId(), caTokenProperties);
+		try {
+			// Set key sequence so that next sequence will be 00001 (this is the default though so not really needed here)
+			catoken.setKeySequence(CAToken.DEFAULT_KEYSEQUENCE);
+			catoken.setKeySequenceFormat(StringTools.KEY_SEQUENCE_FORMAT_NUMERIC);
+			catoken.setSignatureAlgorithm(AlgorithmConstants.SIGALG_MLDSA87_RSA4096_PSS_SHA512);
+			catoken.setEncryptionAlgorithm(AlgorithmConstants.SIGALG_SHA256_WITH_RSA);
+
+			// First we start by deleting all old entries
+			for (int i=0; i<4; i++) {
+				cryptoToken.deleteEntry("composite-test0000"+i);
+			}
+			cryptoToken.deleteEntry(ENCRYPTION_KEY);
+
+			// Try to delete something that does not exist, it should work without error
+			cryptoToken.deleteEntry("sdkfjhsdkfjhsd4447");
+
+			assertEquals("MLDSA87-RSA4096-PSS-SHA512", catoken.getSignatureAlgorithm());
+			assertEquals("SHA256WithRSA", catoken.getEncryptionAlgorithm());
+			assertEquals(getProvider(), cryptoToken.getSignProviderName());
+
+			cryptoToken.activate(TOKEN_PIN.toCharArray());
+			assertEquals(CryptoToken.STATUS_ACTIVE, cryptoToken.getTokenStatus());
+			assertEquals(CAToken.DEFAULT_KEYSEQUENCE, catoken.getKeySequence());
+
+			// Generate the first key, will get name rsatest+nextsequence = rsatest00001
+			Integer seq = Integer.valueOf(CAToken.DEFAULT_KEYSEQUENCE);
+			cryptoToken.generateKeyPair("1024", ENCRYPTION_KEY);
+			final String firstSignKeyAlias = catoken.generateNextSignKeyAlias();
+			cryptoToken.generateKeyPair(keySpecification, firstSignKeyAlias);
+			catoken.activateNextSignKey();
+			seq += 1;
+			assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+			PrivateKey priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			PublicKey pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(3118, KeyTools.getKeyLength(pub));
+			assertEquals("MLDSA87-RSA4096-PSS-SHA512", AlgorithmTools.getKeyAlgorithm(pub));
+			String keyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			// There should exist an encryption key when we have generated keys with renew = false
+			// Encryption key should be an RSA key with 2048 bit, since signature key is ECDSA
+			PublicKey encPub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+			assertEquals(1024, KeyTools.getKeyLength(encPub));
+
+			// Generate new keys, moving the old ones to "previous key"
+			final String nextSignKeyAlias2 = catoken.generateNextSignKeyAlias();
+			final PublicKey currentSingKey2 = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			final String keySpec2 = AlgorithmTools.getKeySpecification(currentSingKey2);
+			log.debug("currentSingKey2: " + currentSingKey2 + " keySpec2: " + keySpec2);
+			cryptoToken.generateKeyPair(keySpec2, nextSignKeyAlias2);
+			catoken.activateNextSignKey();
+			Properties p = catoken.getProperties();
+			String previousSequence = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+			assertEquals(seq, Integer.valueOf(previousSequence));
+			seq += 1;
+			assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(3118, KeyTools.getKeyLength(pub));
+			String newkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertFalse("New kays are same as old keys, should not be...", keyhash.equals(newkeyhash));
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(3118, KeyTools.getKeyLength(pub));
+			String previouskeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(keyhash, previouskeyhash);
+
+			// Generate new keys, not activating them, this should create a "next key", keeping the current and previous as they are
+			// Generate new keys, moving the old ones to "previous key"
+			final String nextSignKeyAlias3 = catoken.generateNextSignKeyAlias();
+			final PublicKey currentSingKey3 = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			final String keySpec3 = AlgorithmTools.getKeySpecification(currentSingKey3);
+			cryptoToken.generateKeyPair(keySpec3, nextSignKeyAlias3);
+			p = catoken.getProperties();
+			String previousSequence2 = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+			assertEquals(previousSequence, previousSequence2);
+			assertEquals(seq, Integer.valueOf(catoken.getKeySequence()));
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(3118, KeyTools.getKeyLength(pub));
+			String newkeyhash2 = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(newkeyhash, newkeyhash2);
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(3118, KeyTools.getKeyLength(pub));
+			String previouskeyhash2 = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(previouskeyhash, previouskeyhash2);
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			String nextkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertFalse(newkeyhash2.equals(nextkeyhash));
+			String nextSequence = p.getProperty(CATokenConstants.NEXT_SEQUENCE_PROPERTY);
+			Integer nextseq = seq + 1;
+			assertEquals(nextseq, Integer.valueOf(nextSequence));
+			// Make sure the properties was set correctly so we did not get the "default" key as next
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+
+			// finally activate the "next key" moving that to current and moving the current to previous
+			catoken.activateNextSignKey();
+			p = catoken.getProperties();
+			String previousSequence3 = p.getProperty(CATokenConstants.PREVIOUS_SEQUENCE_PROPERTY);
+			assertEquals(seq, Integer.valueOf(previousSequence3));
+			assertEquals(nextseq, Integer.valueOf(catoken.getKeySequence()));
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(3118, KeyTools.getKeyLength(pub));
+			String currentkeyhash = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(nextkeyhash, currentkeyhash);
+			priv = cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_PREVIOUS));
+			KeyTools.testKey(priv, pub, cryptoToken.getSignProviderName());
+			assertEquals(3118, KeyTools.getKeyLength(pub));
+			String previouskeyhash3 = CertTools.getFingerprintAsString(pub.getEncoded());
+			assertEquals(newkeyhash2, previouskeyhash3);
+			try  {
+				cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT));
+				assertTrue("Should have thrown because the key should not exist", false);
+			} catch (CryptoTokenOfflineException e) {
+				// NOPMD: ignore this
+			}
+			// There exist an RSA encryption key
+			pub = cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+			assertEquals(1024, KeyTools.getKeyLength(pub));
+		} finally {
+			// Clean up and delete our generated keys
+			for (int i=0; i<4; i++) {
+				cryptoToken.deleteEntry("composite-test0000"+i);
+			}
+			cryptoToken.deleteEntry("rsatest00001");
+			cryptoToken.deleteEntry("ecctest0000000002");
+			cryptoToken.deleteEntry("ecctest0000000003");
+		}
+		log.trace("<" + Thread.currentThread().getStackTrace()[1].getMethodName());
+	}
+
+
+    abstract String getProvider();
 
 	protected void doActivateDeactivate(String keySpecification, CryptoToken cryptoToken, Properties caTokenProperties) throws KeyStoreException,
 	        NoSuchAlgorithmException, CertificateException, IOException, CryptoTokenOfflineException, InvalidKeyException,
@@ -478,7 +991,7 @@ public abstract class CATokenTestBase {
             for (int i=0; i<4; i++) {
                 cryptoToken.deleteEntry("rsatest0000"+i);
             }
-			// Before this there are no keys. 
+			// Before this there are no keys.
             final String nextSignKeyAlias = catoken.generateNextSignKeyAlias();
             cryptoToken.generateKeyPair(keySpecification, nextSignKeyAlias);
             catoken.activateNextSignKey();
@@ -492,16 +1005,16 @@ public abstract class CATokenTestBase {
 						cryptoToken.getPublicKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN)), cryptoToken.getSignProviderName());
 				fail("Keystore instansiation should have failed.");
 			} catch (CryptoTokenOfflineException e) {
-                assertEquals(intres.getLocalizedMessage("token.offline", 111), e.getMessage());
+                assertEquals("The keys in the crypto token with id " + 111 + " could not be accessed. Is the crypto token active?", e.getMessage().stripTrailing());
 			}
 			// Activate with wrong PIN should not work
 			try {
 				cryptoToken.activate((TOKEN_PIN+"x").toCharArray());
 				assertTrue("should throw", false);
 			} catch (CryptoTokenAuthenticationFailedException e) {
-				String strsoft = "PKCS12 key store mac invalid - wrong password or corrupted file.";
+				String strsoft = "PKCS12 key store mac invalid - wrong password or corrupted file";
 				String strp11 = "Failed to initialize PKCS11 provider slot '" + PKCS11TestUtils.getPkcs11SlotValue() + "'.";
-				assert(e.getMessage().equals(strsoft)||e.getMessage().equals(strp11));
+				assertTrue("Not the expected error message: " + e.getMessage(), e.getMessage().equals(strsoft) || e.getMessage().equals(strp11));
 			}
 			cryptoToken.activate(TOKEN_PIN.toCharArray());
 			KeyTools.testKey(cryptoToken.getPrivateKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN)),

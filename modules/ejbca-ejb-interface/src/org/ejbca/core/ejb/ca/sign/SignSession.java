@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
+import java.security.PublicKey;
 import java.security.SignatureException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
@@ -25,7 +26,6 @@ import java.security.spec.InvalidKeySpecException;
 import java.util.Collection;
 import java.util.Date;
 
-import org.cesecore.CesecoreException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
@@ -38,17 +38,16 @@ import org.cesecore.certificates.ca.SignRequestException;
 import org.cesecore.certificates.ca.SignRequestSignatureException;
 import org.cesecore.certificates.certificate.CertificateCreateException;
 import org.cesecore.certificates.certificate.CertificateRevokeException;
-import org.cesecore.certificates.certificate.CertificateWrapper;
 import org.cesecore.certificates.certificate.IllegalKeyException;
 import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
 import org.cesecore.certificates.certificate.exception.CustomCertificateSerialNumberException;
 import org.cesecore.certificates.certificate.request.CertificateResponseMessage;
 import org.cesecore.certificates.certificate.request.FailInfo;
+import org.cesecore.certificates.certificate.request.MsKeyArchivalRequestMessage;
 import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
 import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.util.PublicKeyWrapper;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.ejb.ra.NoSuchEndEntityException;
@@ -61,34 +60,42 @@ import org.ejbca.core.model.ra.raadmin.UserDoesntFullfillEndEntityProfile;
 import org.ejbca.cvc.exception.ConstructionException;
 import org.ejbca.cvc.exception.ParseException;
 
+import com.keyfactor.CesecoreException;
+import com.keyfactor.util.certificate.CertificateWrapper;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
 /**
- * @version $Id$
  */
 public interface SignSession {
-
-    /**
-     * Retrieves the certificate chain for the signer. The returned certificate chain MUST have the
-     * RootCA certificate in the last position.
-     *
-     * @param caid  is the issuerdn.hashCode()
-     * @return Collection of Certificate, the certificate chain, never null.
-     */
-    Collection<Certificate> getCertificateChain(int caid);
 
     /**
      * Creates a signed PKCS7 message containing the whole certificate chain, including the
      * provided client certificate.
      *
      * @param admin Information about the administrator or admin performing the event.
-     * @param cert  client certificate which we want encapsulated in a PKCS7 together with
-     *              certificate chain.
+     * @param cert  client certificate which we want encapsulated in a PKCS7 together with the certificate chain.
+     * @param includeChain set to true to include the chain
      * @return The DER-encoded PKCS7 message.
      * @throws CADoesntExistsException       if the CA does not exist or is expired, or has an invalid cert
-     * @throws SignRequestSignatureException if the certificate is not signed by the CA
      * @throws AuthorizationDeniedException
      */
     byte[] createPKCS7(AuthenticationToken admin, X509Certificate cert, boolean includeChain) throws CADoesntExistsException,
-            SignRequestSignatureException, AuthorizationDeniedException;
+            AuthorizationDeniedException;
+
+    /**
+     * Creates a signed PKCS7 message containing the whole certificate chain, including the
+     * provided client certificate.
+     *
+     * @param admin Information about the administrator or admin performing the event.
+     * @param cert  client certificate which we want encapsulated in a PKCS7 together with the certificate chain.
+     * @param includeChain set to true to include the chain
+     * @param eepId End Entity Profile ID to provide accurate log redaction
+     * @return The DER-encoded PKCS7 message.
+     * @throws CADoesntExistsException       if the CA does not exist or is expired, or has an invalid cert
+     * @throws AuthorizationDeniedException
+     */
+    byte[] createPKCS7(AuthenticationToken admin, X509Certificate cert, boolean includeChain, int eepId) throws CADoesntExistsException,
+            AuthorizationDeniedException;
 
     /**
      * Creates a signed PKCS7 message containing the whole certificate chain of the specified CA.
@@ -100,6 +107,24 @@ public interface SignSession {
      * @throws AuthorizationDeniedException
      */
     byte[] createPKCS7(AuthenticationToken admin, int caId, boolean includeChain) throws CADoesntExistsException, AuthorizationDeniedException;
+    
+    /**
+     * Creates a signed CMC full PKI response containing the whole certificate chain, including the
+     * provided client certificate.
+     *
+     * @param admin Information about the administrator or admin performing the event.
+     * @param caId  Database ID of the CA.
+     * @param cert  optional client certificate which we want encapsulated in a PKCS7 together with
+     *              certificate chain. Null in case issuance failed.
+     * @param request  Key archival request message to read encryptedPrivateKeyHash
+     *  
+     * @return The CMC full PKI response.
+     * @throws CADoesntExistsException       if the CA does not exist or is expired, or has an invalid cert
+     * @throws SignRequestSignatureException if the certificate is not signed by the CA
+     * @throws AuthorizationDeniedException
+     */
+    byte[] createCmcFullPkiResponse(AuthenticationToken admin, int caId, X509Certificate cert, MsKeyArchivalRequestMessage request) throws CADoesntExistsException,
+            SignRequestSignatureException, AuthorizationDeniedException;
 
     /**
      * Creates a roll over PKCS7 for the next CA certificate, signed by the current CA key. Used by ScepServlet.
@@ -332,6 +357,7 @@ public interface SignSession {
       * @throws CertificateExpiredException if the users old certificate has expired.
       * @throws CesecoreException any CesecoreException.
       */
+     @SuppressWarnings("deprecation")
      Collection<CertificateWrapper> createCardVerifiableCertificateWS(AuthenticationToken authenticationToken, String username, String password, String cvcreq) throws 
             AuthorizationDeniedException, CADoesntExistsException, UserDoesntFullfillEndEntityProfile, NotFoundException,
             ApprovalException, EjbcaException, WaitingForApprovalException, SignRequestException, CertificateExpiredException, CesecoreException;
@@ -393,28 +419,6 @@ public interface SignSession {
             FailInfo failInfo, String failText) throws CADoesntExistsException, CryptoTokenOfflineException, AuthorizationDeniedException;
 
     /**
-     * Method that just decrypts and verifies a request and should be used in those cases
-     * a when encrypted information needs to be extracted and presented to an RA for approval.
-     *
-     * @param admin         Information about the administrator or admin performing the event.
-     * @param req           a Certification Request message, containing the public key to be put in the
-     *                      created certificate. Currently no additional parameters in requests are considered!
-     *
-     * @return A decrypted and verified RequestMessage message
-     * 
-     * @throws CADoesntExistsException       if the targeted CA does not exist
-     * @throws SignRequestSignatureException if the the request couldn't be verified.
-     * @throws CryptoTokenOfflineException
-     * @throws AuthorizationDeniedException
-     * 
-     * @see org.cesecore.certificates.certificate.request.RequestMessage
-     * @see org.cesecore.certificates.certificate.request.ResponseMessage
-     * @see org.cesecore.certificates.certificate.request.X509ResponseMessage
-     */
-    RequestMessage decryptAndVerifyRequest(AuthenticationToken admin, RequestMessage req)
-            throws CADoesntExistsException, SignRequestSignatureException, CryptoTokenOfflineException, AuthorizationDeniedException;
-
-    /**
      *
      * @param admin         Information about the administrator or admin performing the event.
      * @param req           a CRL Request message
@@ -438,6 +442,11 @@ public interface SignSession {
      * There's no point in accessing it from EJBCA code.
      */
     CertificateGenerationParams fetchCertGenParams();
-    
+
+    Certificate createCertificate(AuthenticationToken admin, String username, String password, PublicKey pk, PublicKey altPK, int keyusage,
+            Date notBefore, Date notAfter, int certificateprofileid, int caid) throws CADoesntExistsException, AuthorizationDeniedException,
+            AuthStatusException, AuthLoginException, IllegalKeyException, CertificateCreateException, IllegalNameException,
+            CertificateRevokeException, CertificateSerialNumberException, CryptoTokenOfflineException, IllegalValidityException, CAOfflineException,
+            InvalidAlgorithmException, CustomCertificateSerialNumberException, NoSuchEndEntityException;
 
 }

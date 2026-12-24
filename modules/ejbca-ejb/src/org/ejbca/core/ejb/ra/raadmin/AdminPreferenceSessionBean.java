@@ -19,13 +19,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import javax.ejb.EJB;
-import javax.ejb.EJBException;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
+import jakarta.ejb.EJB;
+import jakarta.ejb.EJBException;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 
 import org.apache.log4j.Logger;
 import org.cesecore.audit.enums.EventStatus;
@@ -35,7 +35,6 @@ import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.config.RaStyleInfo;
-import org.cesecore.jndi.JndiConstants;
 import org.ejbca.core.ejb.audit.enums.EjbcaEventTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaModuleTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaServiceTypes;
@@ -45,7 +44,7 @@ import org.ejbca.core.model.ra.raadmin.AdminPreference;
 /**
  * Stores data used by web server clients.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "AdminPreferenceSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class AdminPreferenceSessionBean extends AdminPreferenceSessionDefault implements AdminPreferenceSessionLocal, AdminPreferenceSessionRemote {
 
@@ -85,6 +84,7 @@ public class AdminPreferenceSessionBean extends AdminPreferenceSessionDefault im
         return ret;
     }
 
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public Map<String, AdminPreference> getAdminPreferences() {
         if (log.isTraceEnabled()) {
@@ -197,11 +197,13 @@ public class AdminPreferenceSessionBean extends AdminPreferenceSessionDefault im
         return raStyleCacheBean.getAvailableRaStyles(admin);
     }
 
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public void invalidateRaStyleCache() {
         raStyleCacheBean.invalidateCache();
     }
     
+    @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public AdminPreference getDefaultAdminPreference() {
         if (log.isTraceEnabled()) {
@@ -213,9 +215,9 @@ public class AdminPreferenceSessionBean extends AdminPreferenceSessionDefault im
             ret = apdata.getAdminPreference();
         } else {
             try {
-                // Create new configuration
+                // Just return an object with default settings.
+                // This is not persisted in the database at this point, because this method may be called without a transaction.
                 AdminPreferencesData newapdata = new AdminPreferencesData(DEFAULTUSERPREFERENCE, new AdminPreference());
-                entityManager.persist(newapdata);
                 ret = newapdata.getAdminPreference();
             } catch (Exception e) {
                 throw new EJBException(e);
@@ -244,22 +246,24 @@ public class AdminPreferenceSessionBean extends AdminPreferenceSessionDefault im
         }
 
         final AdminPreferencesData apdata = AdminPreferencesData.findById(entityManager, DEFAULTUSERPREFERENCE);
+        final AdminPreference currentPreferences;
         if (apdata != null) {
-            final Map<Object, Object> diff = apdata.getAdminPreference().diff(defaultadminpreference);
             apdata.setAdminPreference(defaultadminpreference);
-            final String msg = intres.getLocalizedMessage("ra.defaultadminprefsaved");
-            final Map<String, Object> details = new LinkedHashMap<>();
-            details.put("msg", msg);
-            for (Map.Entry<Object, Object> entry : diff.entrySet()) {
-                details.put(entry.getKey().toString(), entry.getValue().toString());
-            }
-            auditSession.log(EjbcaEventTypes.RA_DEFAULTADMINPREF, EventStatus.SUCCESS, EjbcaModuleTypes.RA, EjbcaServiceTypes.EJBCA,
-                    admin.toString(), null, null, null, details);
+            currentPreferences = apdata.getAdminPreference();
         } else {
-            final String msg = intres.getLocalizedMessage("ra.errorsavedefaultadminpref");
-            log.info(msg);
-            throw new EJBException(msg);
+            final AdminPreferencesData initialData = new AdminPreferencesData(DEFAULTUSERPREFERENCE, new AdminPreference());
+            currentPreferences = initialData.getAdminPreference();
+            entityManager.persist(new AdminPreferencesData(DEFAULTUSERPREFERENCE, defaultadminpreference));
         }
+        final Map<Object, Object> diff = currentPreferences.diff(defaultadminpreference);
+        final String msg = intres.getLocalizedMessage("ra.defaultadminprefsaved");
+        final Map<String, Object> details = new LinkedHashMap<>();
+        details.put("msg", msg);
+        for (Map.Entry<Object, Object> entry : diff.entrySet()) {
+            details.put(entry.getKey().toString(), entry.getValue().toString());
+        }
+        auditSession.log(EjbcaEventTypes.RA_DEFAULTADMINPREF, EventStatus.SUCCESS, EjbcaModuleTypes.RA, EjbcaServiceTypes.EJBCA,
+                admin.toString(), null, null, null, details);
         if (log.isTraceEnabled()) {
             log.trace("<saveDefaultAdminPreference()");
         }

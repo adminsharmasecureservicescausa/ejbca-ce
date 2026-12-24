@@ -20,7 +20,7 @@ import java.security.PublicKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.X509EncodedKeySpec;
 
-import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import com.keyfactor.util.CryptoProviderTools;
 
 /**
  * Wrapper class for serializing PublicKey objects. 
@@ -33,12 +33,29 @@ public class PublicKeyWrapper implements Serializable {
     private static final long serialVersionUID = 1L;
 
     final byte[] encodedKey;
+    final byte[] altEncodedKey;
     final String algorithm;
+    final String altAlgorithm;
     transient PublicKey publicKey;
+    transient PublicKey altPublicKey;
 
     public PublicKeyWrapper(final PublicKey publicKey) {
         this.encodedKey = publicKey.getEncoded();
         this.algorithm = publicKey.getAlgorithm();
+        this.altEncodedKey = null;
+        this.altAlgorithm = null;
+    }
+
+    public PublicKeyWrapper(final PublicKey publicKey, final PublicKey altPublicKey) {
+        this.encodedKey = publicKey.getEncoded();
+        this.algorithm = publicKey.getAlgorithm();
+        if (altPublicKey != null) {
+            this.altEncodedKey = altPublicKey.getEncoded();
+            this.altAlgorithm = altPublicKey.getAlgorithm();
+        } else {
+            this.altEncodedKey = null;
+            this.altAlgorithm = null;
+        }
     }
 
     /**
@@ -49,7 +66,7 @@ public class PublicKeyWrapper implements Serializable {
     public PublicKey getPublicKey() {
         if (publicKey == null) {
             try {
-                KeyFactory keyFactory = KeyFactory.getInstance(algorithm, BouncyCastleProvider.PROVIDER_NAME);
+                KeyFactory keyFactory = KeyFactory.getInstance(algorithm, CryptoProviderTools.getProviderNameFromAlg(algorithm));
                 X509EncodedKeySpec keySpec = new X509EncodedKeySpec(encodedKey);
                 publicKey = keyFactory.generatePublic(keySpec);
             } catch (NoSuchProviderException e) {
@@ -63,4 +80,21 @@ public class PublicKeyWrapper implements Serializable {
         return publicKey;
     }
 
+    public PublicKey getAltPublicKey() {
+        if (altPublicKey == null && altAlgorithm != null && altEncodedKey != null) {
+            try {
+                KeyFactory keyFactory = KeyFactory.getInstance(altAlgorithm, CryptoProviderTools.getProviderNameFromAlg(altAlgorithm));
+                X509EncodedKeySpec keySpec = new X509EncodedKeySpec(altEncodedKey);
+                altPublicKey = keyFactory.generatePublic(keySpec);
+            } catch (NoSuchProviderException e) {
+                throw new IllegalStateException("BouncyCastle was not a known provider.", e);
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("Alternative algorithm " + altAlgorithm + " was not known at deserialisation", e);
+            } catch (InvalidKeySpecException e) {
+                throw new IllegalStateException("The incorrect key specification was implemented.", e);
+            }
+
+        }
+        return altPublicKey;
+    }
 }

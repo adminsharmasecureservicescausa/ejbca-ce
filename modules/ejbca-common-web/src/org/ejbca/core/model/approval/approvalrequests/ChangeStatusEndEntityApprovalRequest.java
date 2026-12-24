@@ -17,8 +17,9 @@ import java.io.ObjectInput;
 import java.io.ObjectOutput;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
-import javax.ejb.EJBException;
+import jakarta.ejb.EJBException;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -193,16 +194,16 @@ public class ChangeStatusEndEntityApprovalRequest extends ApprovalRequest {
 	@Override
 	public List<ApprovalDataText> getNewRequestDataAsText(AuthenticationToken admin) {
 		ArrayList<ApprovalDataText> retval = new ArrayList<ApprovalDataText>();
-		retval.add(new ApprovalDataText("USERNAME",username,true,false));
-		retval.add(new ApprovalDataText("STATUS",EndEntityConstants.getTranslatableStatusText(newstatus),true,true));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.USERNAME.name(),username,true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.STATUS.name(),EndEntityConstants.getTranslatableStatusText(newstatus),true,true));
 		return retval;
 	}
 
 	@Override
 	public List<ApprovalDataText> getOldRequestDataAsText(AuthenticationToken admin) {
 		ArrayList<ApprovalDataText> retval = new ArrayList<ApprovalDataText>();
-		retval.add(new ApprovalDataText("USERNAME",username,true,false));
-		retval.add(new ApprovalDataText("STATUS",EndEntityConstants.getTranslatableStatusText(oldstatus),true,true));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.USERNAME.name(),username,true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.STATUS.name(),EndEntityConstants.getTranslatableStatusText(oldstatus),true,true));
 		return retval;
 	}
 
@@ -229,5 +230,28 @@ public class ChangeStatusEndEntityApprovalRequest extends ApprovalRequest {
     		newstatus = in.readInt();
     		oldstatus = in.readInt();
         }
+	}
+
+	@Override
+	public boolean equals(Object o) {
+		if (o == null ||
+				getClass() != o.getClass() ||
+				!super.equals(o)) {
+			return false;
+		}
+
+		ChangeStatusEndEntityApprovalRequest that = (ChangeStatusEndEntityApprovalRequest) o;
+		return oldstatus == that.oldstatus &&
+				newstatus == that.newstatus &&
+				Objects.equals(username, that.username);
+	}
+
+	@Override
+	public int hashCode() {
+		int result = super.hashCode();
+		result = 31 * result + Objects.hashCode(username);
+		result = 31 * result + oldstatus;
+		result = 31 * result + newstatus;
+		return result;
 	}
 }

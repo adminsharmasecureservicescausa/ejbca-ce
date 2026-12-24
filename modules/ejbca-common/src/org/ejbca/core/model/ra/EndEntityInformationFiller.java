@@ -12,20 +12,6 @@
  *************************************************************************/
 package org.ejbca.core.model.ra;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.log4j.Logger;
-import org.cesecore.certificates.endentity.EndEntityInformation;
-import org.cesecore.certificates.endentity.EndEntityType;
-import org.cesecore.certificates.endentity.EndEntityTypes;
-import org.cesecore.certificates.endentity.ExtendedInformation;
-import org.cesecore.certificates.util.DNFieldExtractor;
-import org.cesecore.certificates.util.DnComponents;
-import org.cesecore.util.CertTools;
-import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
-import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
-
-import javax.naming.InvalidNameException;
-import javax.naming.ldap.Rdn;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -36,9 +22,25 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 
-/** This class gives facilities to populate user data with default values from profile.
- *
- * @version $Id: EndEntityInformationFiller.java 34943 2020-04-29 12:12:05Z anatom $
+import javax.naming.InvalidNameException;
+import javax.naming.ldap.Rdn;
+
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
+import org.apache.log4j.Logger;
+import org.cesecore.certificates.endentity.EndEntityInformation;
+import org.cesecore.certificates.endentity.EndEntityType;
+import org.cesecore.certificates.endentity.EndEntityTypes;
+import org.cesecore.certificates.endentity.ExtendedInformation;
+import org.cesecore.certificates.util.DNFieldExtractor;
+import org.cesecore.util.LogRedactionUtils;
+import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
+import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
+
+import com.keyfactor.util.certificate.DnComponents;
+
+/**
+ * This class gives facilities to populate user data with default values from profile.
  */
 public class EndEntityInformationFiller {
 
@@ -46,12 +48,15 @@ public class EndEntityInformationFiller {
     private static final Logger log = Logger.getLogger(EndEntityInformationFiller.class.getName());
     public static final String SUBJECT_DN = "subject DN";
     public static final String SUBJECT_ALTERNATIVE_NAME = "subject alternative name";
+    private static final int AVERAGE_RDN_PER_FIELD = 16;
     
     private static final Map<String, String> BC_STYLE_PARAMETERS;
     
     private static final String REPLACED_ESCAPABLE_CHARS = "Replaced_Dn_Chars_";
     
-    private static final Map<String, String> ESCAPED_CHARS;    
+    private static final Map<String, String> ESCAPED_CHARS;  
+    
+    private static final Set<String> NESTED_DN_FIELDS;  
     
     static {
         BC_STYLE_PARAMETERS = new HashMap<>();
@@ -64,6 +69,9 @@ public class EndEntityInformationFiller {
         ESCAPED_CHARS.put("+", "plus");
         ESCAPED_CHARS.put("=", "equal");
         ESCAPED_CHARS.put(",", "comma");
+        
+        NESTED_DN_FIELDS = new HashSet<>();
+        NESTED_DN_FIELDS.add(DnComponents.DIRECTORYNAME);
     }
 
     /** This method fill user data with the default values from the specified profile.
@@ -128,94 +136,102 @@ public class EndEntityInformationFiller {
 
 
     /**
-     * Gets the first Common Name value from subjectDn and sets this value to all dns's with "use from CN" checked
+     * Gets the first Common Name value from subjectDn and sets this value to all dns's or upn's with "use from CN" checked
      *
      * @param endEntityProfile EEP selected for end entity
      * @param subjectDn        provided subjectDn
      * @return String with comma separated DNSNames
      */
-    public static String copyDnsNameValueFromCn(final EndEntityProfile endEntityProfile, String subjectDn) {
+    public static String copyCnToAltName(final EndEntityProfile endEntityProfile, String subjectDn, String fieldType) {
         if (endEntityProfile == null) {
             return StringUtils.EMPTY;
         }
-        StringBuilder dnses = new StringBuilder();
-        String commonName = CertTools.getCommonNameFromSubjectDn(subjectDn);
+        StringBuilder specifiedSans = new StringBuilder();
+        String commonName = DnComponents.getCommonNameFromSubjectDn(subjectDn);
         if (StringUtils.isNotEmpty(commonName)) {
             int[] field = null;
             final int numberOfFields = endEntityProfile.getSubjectAltNameFieldOrderLength();
             for (int i = 0; i < numberOfFields; i++) {
                 field = endEntityProfile.getSubjectAltNameFieldsInOrder(i);
-                final boolean isDnsField = EndEntityProfile.isFieldOfType(field[EndEntityProfile.FIELDTYPE], DnComponents.DNSNAME);
+                final boolean isDnsorUpnField = EndEntityProfile.isFieldOfType(field[EndEntityProfile.FIELDTYPE], fieldType);
                 final boolean isCopy = endEntityProfile.getCopy(field[EndEntityProfile.FIELDTYPE], field[EndEntityProfile.NUMBER]);
-                if (isDnsField && isCopy) {
-                    if (dnses.length() > 0) {
-                        dnses.append(", ");
+                if (isDnsorUpnField && isCopy) {
+                    if (specifiedSans.length() > 0) {
+                        specifiedSans.append(", ");
                     }
                     int dnId = DnComponents.profileIdToDnId(field[EndEntityProfile.FIELDTYPE]);
                     String nameValueDnPart = DNFieldExtractor.getFieldComponent(dnId, DNFieldExtractor.TYPE_SUBJECTALTNAME) + commonName;
-                    dnses.append(nameValueDnPart);
+                    String fieldValue = endEntityProfile.getValue(field[EndEntityProfile.FIELDTYPE], field[EndEntityProfile.NUMBER]);
+                    if(fieldType.equals(DnComponents.UPN) && StringUtils.isNotEmpty(fieldValue)) {
+                        nameValueDnPart += "@" + fieldValue;
+                    }
+                    specifiedSans.append(nameValueDnPart);
                 }
             }
         }
-        return dnses.toString();
+        return specifiedSans.toString();
     }
     
     /**
-     * This method merges user provided DNs with DNs configured in profile. We parse the user provided string to
+     * This method merges user provided DNs or altNames with DNs configured in profile. We parse the user provided string to
      * collection of javax.naming.ldap.Rdn instances while retaining order of different type of Rdns and 
      * values for each type. Then we do the same for profile. Then we override the values in profile starting 
      * with empty fields and then modifiable but non-empty values against each type of Rdns. If there are still
-     * new values in user dn is present, then exception is thrown. Otherwise, rest of the unmodifiable DN values
+     * new values in user dn/san is present, then exception is thrown. Otherwise, rest of the unmodifiable DN /SANvalues
      * from profile are appended. This is repeated for each DN type in profile. It accounts for 
      * DNs present in both user provided string and profile. Exception is also thrown if DN type is present 
      * in user configured string but not in profile.
      * <br>
-     * e.g. userDnString: CN=My Name,O=My Org1,O=My Org2<br>
+     * e.g. userDnOrSan: CN=My Name,O=My Org1,O=My Org2<br>
      * profile: CN=,O=ProfileOrg1(unmodifiable),O=ProfileOrg2(modifiable),O=(empty)<br>
      * result: CN=My Name,O=My Org1,O=My Org2,O=ProfileOrg1<br>
      * 
-     * if userDnString has one more instance of DN type O, it will result in exception.
+     * if userDnOrSan has one more instance of DN type O, it will result in exception.
      * 
-     * @param userDnString SubjectDN or Subject Alternate Name provided by user as String
-     * @param profile 
+     * The same goes for SANs, e.g.
+     * e.g. userDnOrSan: dnsName=foo.bar.com,dnsName=foo1.bar.com,rfc822Name=foo@bar.com<br>
+     * profile: DNSNAME=name1.example.com(unmodifiable),DNSNAME=name2.example.com(modifiable),DNSNAME=(empty)<br>
+     * result: DNSNAME=foo.bar.com,DNSNAME=foo1.bar.com,DNSNAME=name1.example.com,rfc822Name=foo@bar.com<br>
+     * 
+     * @param userDnOrSan SubjectDN or Subject Alternate Name provided by user as String
+     * @param profile  end entity profile
      * @param entityType indicates SubjectDN or Subject Alternate Name
      * @param entityEmail email value to be merged as configured in profile
-     * @return
+     * @return DN or SAN string which is the merger between input userDnOrSan and fields with values in profile
      * @throws EndEntityProfileValidationException
      */
-    public static String mergeDnString(String userDnString, final EndEntityProfile profile, 
+    public static String mergeDnString(String userDnOrSan, final EndEntityProfile profile, 
                                 final String entityType, final String entityEmail) throws EndEntityProfileValidationException {
         
-        if (userDnString==null) {
-            userDnString = "";
+        if (userDnOrSan==null) {
+            userDnOrSan = "";
         } else {
-            userDnString = userDnString.trim();
+            userDnOrSan = userDnOrSan.trim();
         }
         
         
         // append end entity email to user dn or san to achieve the same functionality
         if(!StringUtils.isEmpty(entityEmail)) {
-            if(!StringUtils.isEmpty(userDnString)) {
-                userDnString += ",";
+            if(!StringUtils.isEmpty(userDnOrSan)) {
+                userDnOrSan += ",";
             }
             if(entityType.equals(SUBJECT_DN) && profile.getUse(DnComponents.DNEMAILADDRESS, 0)) {
-                userDnString += "E=" + entityEmail;
+                userDnOrSan += "E=" + entityEmail;
             }
             if(entityType.equals(SUBJECT_ALTERNATIVE_NAME) && profile.getUse(DnComponents.RFC822NAME, 0)) {
-                userDnString += "RFC822NAME=" + entityEmail;
+                userDnOrSan += "RFC822NAME=" + entityEmail;
             }
         }
         
-        final int averageRdnsPerDnField = 16;
-        final int numberofDnfields;
+        final int numberoffields;
         if(entityType.equals(SUBJECT_DN)) {
-            numberofDnfields = profile.getSubjectDNFieldOrderLength();
+            numberoffields = profile.getSubjectDNFieldOrderLength();
         } else {
-            numberofDnfields = profile.getSubjectAltNameFieldOrderLength();
+            numberoffields = profile.getSubjectAltNameFieldOrderLength();
         }
         
-        if(numberofDnfields==0) {
-            if(!userDnString.isEmpty()) {
+        if(numberoffields==0) {
+            if(!userDnOrSan.isEmpty()) {
                 // no fields are allowed in profile
                 throw new EndEntityProfileValidationException("Only empty " + entityType + " is supported.");
             } else {
@@ -223,7 +239,7 @@ public class EndEntityInformationFiller {
             }
         }
         
-        userDnString = escapeSpecialChars(userDnString);
+        userDnOrSan = escapeSpecialChars(userDnOrSan);
         
         LinkedHashMap<String, LinkedHashSet<Rdn>> userRdns = 
                 new LinkedHashMap<>();
@@ -231,85 +247,23 @@ public class EndEntityInformationFiller {
         
         Map<String, Integer> emptyFieldsForDntype = new HashMap<>();
         int[] fielddata = null;
+        String parameter;
         String value;
+        
         LinkedHashSet<Rdn> orderedRdns;
         LinkedHashSet<Rdn> orderedModifiableRdns;
         LinkedHashSet<Rdn> currentDnTypeUserRdns = new LinkedHashSet<>();        
-        
-        //Build user DN, all DN types are validated
-        String[] userDnParts = splitEscaped(userDnString, ",");
-        String[] dnParts;
-        String parameter;
-        for (String curDn: userDnParts) {
-            currentDnTypeUserRdns.clear();
-            dnParts = splitEscaped(curDn, "=");            
-            if(dnParts.length==1) {
-                // skip processing empty DN values as they will be ignored at the end
-                continue;
-            }
-            
-            parameter = dnParts[0].toUpperCase(Locale.ROOT).trim();
-            parameter = getBcNameStyle(parameter, entityType);
-            if(!isValidDnType(parameter, entityType)) {
-                throw new IllegalArgumentException("Invalid DN type: " + parameter);
-            }
-            
-            if(dnParts.length==2) {
-                value = dnParts[1].trim();
-                if(StringUtils.isEmpty(value)) {
-                    throw new IllegalArgumentException("Invalid DN component value in: " + curDn);
-                }
-                
-                Rdn rdn = convertToRdn(parameter, value);
-                if(!userRdns.containsKey(parameter)){
-                    orderedRdns = new LinkedHashSet<Rdn>(averageRdnsPerDnField);
-                    userRdns.put(parameter, orderedRdns);
-                } else {
-                    orderedRdns = userRdns.get(parameter);
-                }
-                orderedRdns.add(rdn);
-            } else {
-                
-                String []currentDnParts = splitEscaped(curDn, "+");
-                for(String currentDnPart: currentDnParts) {
-                    dnParts = splitEscaped(currentDnPart, "=");
-                    parameter = dnParts[0].toUpperCase(Locale.ROOT).trim();
-                    parameter = getBcNameStyle(parameter, entityType);
-                    if(!isValidDnType(parameter, entityType)) {
-                        throw new IllegalArgumentException("Invalid DN component: " + parameter);
-                    }
-                    
-                    if(dnParts.length!=2 || StringUtils.isEmpty(dnParts[1])) {
-                        throw new IllegalArgumentException(
-                                "Invalid DN component detected during processing multi-valued rdn: " + curDn);
-                    }
-                    
-                    Rdn rdn = convertToRdn(curDn);
-                    curDn = ""; 
-                    // we only add the value against first dnType
-                    // for rest null is added, but dnType is tracked to validate 
-                    // against number of fields allowed in profile
-                    if(!userRdns.containsKey(parameter)){
-                        orderedRdns = new LinkedHashSet<Rdn>(averageRdnsPerDnField);
-                        userRdns.put(parameter, orderedRdns);
-                    } else {
-                        orderedRdns = userRdns.get(parameter);
-                    }
-                    
-                    orderedRdns.add(rdn);
-                }
-            }
-            
-        }
+
+        parseUserDnString(userDnOrSan, entityType, userRdns);
         
         //Build profile's DN
         LinkedHashMap<String, LinkedHashSet<Rdn>> groupedModifiableProfileRdns = 
-                new LinkedHashMap<>(numberofDnfields/averageRdnsPerDnField);
+                new LinkedHashMap<>(numberoffields/AVERAGE_RDN_PER_FIELD);
         LinkedHashMap<String, LinkedHashSet<Rdn>> groupedAllProfileRdns = 
-                new LinkedHashMap<>(numberofDnfields/averageRdnsPerDnField);
+                new LinkedHashMap<>(numberoffields/AVERAGE_RDN_PER_FIELD);
         
         boolean isModifiable;
-        for (int i = 0; i < numberofDnfields; i++) {
+        for (int i = 0; i < numberoffields; i++) {
             fielddata = entityType.equals(SUBJECT_DN) ? 
                     profile.getSubjectDNFieldsInOrder(i) : profile.getSubjectAltNameFieldsInOrder(i);
             value = profile.getValue(fielddata[EndEntityProfile.FIELDTYPE], fielddata[EndEntityProfile.NUMBER]);
@@ -323,7 +277,7 @@ public class EndEntityInformationFiller {
                     DnComponents.profileIdToDnId(fielddata[EndEntityProfile.FIELDTYPE]),
                     entityType.equals(SUBJECT_DN) ? 
                     DNFieldExtractor.TYPE_SUBJECTDN : DNFieldExtractor.TYPE_SUBJECTALTNAME);
-            parameter = StringUtils.replace(parameter, "=", "");
+            parameter = Strings.CS.replace(parameter, "=", "");
             
             if(StringUtils.isNotEmpty(value) && value.contains(";")) {
                 // we need to address DN values with multiple valid choices
@@ -345,10 +299,10 @@ public class EndEntityInformationFiller {
             }
             
             if(!groupedAllProfileRdns.containsKey(parameter)){
-                orderedRdns = new LinkedHashSet<>(averageRdnsPerDnField);
+                orderedRdns = new LinkedHashSet<>(AVERAGE_RDN_PER_FIELD);
                 groupedAllProfileRdns.put(parameter, orderedRdns);
 
-                orderedModifiableRdns = new LinkedHashSet<Rdn>(averageRdnsPerDnField);
+                orderedModifiableRdns = new LinkedHashSet<Rdn>(AVERAGE_RDN_PER_FIELD);
                 groupedModifiableProfileRdns.put(parameter, orderedModifiableRdns);
                 emptyFieldsForDntype.put(parameter, 0);
                 
@@ -370,15 +324,6 @@ public class EndEntityInformationFiller {
                 }
             }
             
-        }
-        
-        Set<String> userDnTypes = new HashSet<>(userRdns.keySet());
-        userDnTypes.removeAll(groupedAllProfileRdns.keySet());
-        if(!userDnTypes.isEmpty()){
-            // user contains un-allowed DN types
-            String error = "Not allowed " + entityType + " type(s): " + userDnTypes;
-            log.debug(error);
-            throw new IllegalArgumentException(error);
         }
         
         int currentDnTypeModifiedDns;
@@ -419,7 +364,7 @@ public class EndEntityInformationFiller {
 
         }
         
-        StringBuilder result = new StringBuilder(numberofDnfields*10);
+        StringBuilder result = new StringBuilder(numberoffields*10);
         if(entityType.equalsIgnoreCase(SUBJECT_ALTERNATIVE_NAME)) {
             for(Entry<String, LinkedHashSet<Rdn>> dnType: groupedAllProfileRdns.entrySet()) {
                 // finally, add all dnTypes according to sequence in profile
@@ -434,10 +379,20 @@ public class EndEntityInformationFiller {
                     appendDn(result, dn);
                 }
             }
+            
+            for(Entry<String, LinkedHashSet<Rdn>> dnType: userRdns.entrySet()) {
+                // also add custom DNs or DNs having equivalent names in EJBCA e.g. uri, uniformResourceId etc
+                if(!groupedAllProfileRdns.containsKey(dnType.getKey())) {
+                    for(Rdn dn: dnType.getValue()) {
+                        appendDn(result, dn);
+                    }
+                }
+            }
+            
         } else {
             String[] forwardOrderedDnTypes = DnComponents.getDnObjects(true);
             for(String currentDnType: forwardOrderedDnTypes) {
-                currentDnType = currentDnType.toUpperCase();
+                currentDnType = currentDnType.toUpperCase(Locale.ROOT);
                 if(!groupedAllProfileRdns.containsKey(currentDnType)) {
                     continue;
                 }
@@ -452,6 +407,14 @@ public class EndEntityInformationFiller {
                     appendDn(result, dn);
                 }
             }
+            
+            for(Entry<String, LinkedHashSet<Rdn>> dnType: userRdns.entrySet()) {
+                if(!groupedAllProfileRdns.containsKey(dnType.getKey())) {
+                    for(Rdn dn: dnType.getValue()) {
+                        appendDn(result, dn);
+                    }
+                }
+            }
         }
         
         if(result.length()==0) {
@@ -462,32 +425,161 @@ public class EndEntityInformationFiller {
         String mergedDn = result.toString();
         mergedDn = mergedDn.substring(0, mergedDn.length() - 1);
         mergedDn = unEscapeSpecialChars(mergedDn);
-        log.debug("merged dn: " + mergedDn);
+
+        log.debug("merged dn: " + LogRedactionUtils.getSubjectDnLogSafe(mergedDn));
         
         return mergedDn;
     }
     
+    public static String getDnEntriesUniqueOnly(String userDnString, String entityType) {
+        
+        if(StringUtils.isEmpty(userDnString)) {
+            return "";
+        }
+        
+        userDnString = escapeSpecialChars(userDnString);
+        LinkedHashMap<String, LinkedHashSet<Rdn>> userRdns = new LinkedHashMap<>();
+        parseUserDnString(userDnString, entityType, userRdns);
+         
+        StringBuilder result = new StringBuilder(userRdns.size()*10);
+        for(Entry<String, LinkedHashSet<Rdn>> dnType: userRdns.entrySet()) {
+            for(Rdn dn: dnType.getValue()) {
+                appendDn(result, dn, true);
+            }
+        }
+        
+        String mergedDn = result.toString();
+        mergedDn = mergedDn.substring(0, mergedDn.length() - 1);
+        mergedDn = unEscapeSpecialChars(mergedDn);
+
+        if (log.isDebugEnabled()) {
+            log.debug("merged dn: " + LogRedactionUtils.getSubjectDnLogSafe(mergedDn));
+        }
+        return mergedDn;
+    }
+    
+    /** Takes input string which is a user DN or SAN string and build a Set in userRdns parameter
+     * @return LinkedHashSet of user DN or SAN fields and values
+     */
+    private static void parseUserDnString(String userDnOrSan, String entityType, 
+            LinkedHashMap<String, LinkedHashSet<Rdn>> userRdns) {
+        
+        LinkedHashSet<Rdn> orderedRdns;
+        LinkedHashSet<Rdn> currentDnTypeUserRdns = new LinkedHashSet<>();
+        
+        // Build user DN or SAN, all DN types are validated
+        String[] userDnOrSanParts = splitEscaped(userDnOrSan, ",");
+        String[] dnParts;
+        String parameter;
+        String value;
+        LinkedHashMap<String, HashSet<String>> userRdnValues = new LinkedHashMap<String, HashSet<String>>();
+        
+        for (String curDn: userDnOrSanParts) {
+            currentDnTypeUserRdns.clear();
+            dnParts = splitEscaped(curDn, "=");            
+            if(dnParts.length==1) {
+                // skip processing empty DN values as they will be ignored at the end
+                continue;
+            }
+            
+            parameter = dnParts[0].trim();
+            parameter = getBcNameStyle(parameter, entityType);
+            
+            if(dnParts.length==2 || !curDn.contains("+") ||
+                    startsWithIgnoreCase(curDn, DnComponents.UNIFORMRESOURCEID) ||
+                    startsWithIgnoreCase(curDn, DnComponents.URI1)) {
+                // multi-valued RDN must have unescaped + in them
+                // URI may contain unescaped + as part of query string
+                value = curDn.substring(dnParts[0].length()+1).trim();
+                if(StringUtils.isEmpty(value)) {
+                    throw new IllegalArgumentException("Invalid DN component value in: " + curDn);
+                }
+                
+                Rdn rdn = convertToRdn(parameter, value);
+                if(!userRdns.containsKey(parameter)){
+                    orderedRdns = new LinkedHashSet<Rdn>(AVERAGE_RDN_PER_FIELD);
+                    userRdns.put(parameter, orderedRdns);
+                    if(!userRdnValues.containsKey(parameter.toUpperCase(Locale.ROOT))) {
+                        userRdnValues.put(parameter.toUpperCase(Locale.ROOT), new HashSet<String>(AVERAGE_RDN_PER_FIELD));
+                    }
+                } else {
+                    orderedRdns = userRdns.get(parameter);
+                }
+                if(userRdnValues.get(parameter.toUpperCase(Locale.ROOT)).contains(value)) {
+                    continue;
+                }
+                orderedRdns.add(rdn);
+                userRdnValues.get(parameter.toUpperCase(Locale.ROOT)).add(value);
+            } else {
+                
+                String []currentDnParts = splitEscaped(curDn, "+");
+                for(String currentDnPart: currentDnParts) {
+                    dnParts = splitEscaped(currentDnPart, "=");
+                    parameter = dnParts[0].toUpperCase(Locale.ROOT).trim();
+                    parameter = getBcNameStyle(parameter, entityType);
+                    
+                    if(dnParts.length!=2 || StringUtils.isEmpty(dnParts[1])) {
+                        throw new IllegalArgumentException(
+                                "Invalid DN component detected during processing multi-valued rdn: " + curDn);
+                    }
+                    
+                    Rdn rdn = convertToRdn(curDn);
+                    curDn = ""; 
+                    // we only add the value against first dnType
+                    // for rest null is added, but dnType is tracked to validate 
+                    // against number of fields allowed in profile
+                    if(!userRdns.containsKey(parameter)){
+                        orderedRdns = new LinkedHashSet<Rdn>(AVERAGE_RDN_PER_FIELD);
+                        userRdns.put(parameter, orderedRdns);
+                        if(!userRdnValues.containsKey(parameter.toUpperCase(Locale.ROOT))) {
+                            userRdnValues.put(parameter.toUpperCase(Locale.ROOT), new HashSet<String>(AVERAGE_RDN_PER_FIELD));
+                        }
+                    } else {
+                        orderedRdns = userRdns.get(parameter);
+                    }
+                    
+                    if(StringUtils.isNotEmpty(curDn) && userRdnValues.get(parameter.toUpperCase(Locale.ROOT)).contains(curDn)) {
+                        continue;
+                    }
+                    
+                    orderedRdns.add(rdn);
+                    if(StringUtils.isNotEmpty(curDn)) {
+                        userRdnValues.get(parameter.toUpperCase(Locale.ROOT)).add(curDn);
+                    }
+                }
+            }
+            
+        }
+    }
+    
     private static String getBcNameStyle(String parameter, String entityType) {
         if(entityType.equals(SUBJECT_ALTERNATIVE_NAME)) {
-            return parameter;
+            // The SAN's type name needs to be UPPERCASE (just like DN), so it matches with the EE policy. 
+            return parameter.toUpperCase(Locale.ROOT);
         }
-        return BC_STYLE_PARAMETERS.getOrDefault(parameter.toUpperCase(), parameter.toUpperCase());
+        return BC_STYLE_PARAMETERS.getOrDefault(parameter.toUpperCase(Locale.ROOT), parameter.toUpperCase(Locale.ROOT));
     }
 
     private static void appendDn(StringBuilder buffer, Rdn rdn) {
+        appendDn(buffer, rdn, false);
+    }
+    
+    private static void appendDn(StringBuilder buffer, Rdn rdn, boolean normalizeDnValue) {
         if(rdn==null||StringUtils.isEmpty((String) rdn.getValue())) {
             return;
         }
-        buffer.append(rdn.toString());
-        buffer.append(",");
-    }
-    
-    private static boolean isValidDnType(String dnType, String entityType) {
-        if(entityType.equals(SUBJECT_DN)) {
-            return DnComponents.getDnIdFromDnName(dnType) != null;
+        if(rdn.size()>1) {
+            buffer.append(rdn.toString());
         } else {
-            return DnComponents.getDnIdFromAltName(dnType) != null;
+            if(normalizeDnValue && NESTED_DN_FIELDS.contains(rdn.getType())) {
+                String value = rdn.getType() + "=" + rdn.getValue();
+                value = value.replace(REPLACED_ESCAPABLE_CHARS + ESCAPED_CHARS.get("="), "=");
+                buffer.append(value);
+            } else {
+                buffer.append(rdn.getType() + "=" + rdn.getValue());
+            }
         }
+        buffer.append(",");
     }
     
     private static Rdn convertToRdn(String parameter, String value) {
@@ -534,6 +626,10 @@ public class EndEntityInformationFiller {
             rdnString = rdnString.replace(REPLACED_ESCAPABLE_CHARS + entry.getValue(), "\\" + entry.getKey());
         }
           return rdnString;
-      }
+    }
+    
+    private static boolean startsWithIgnoreCase(String input, String pattern) {
+       return input.substring(0, pattern.length()).equalsIgnoreCase(pattern);
+    }
     
 }

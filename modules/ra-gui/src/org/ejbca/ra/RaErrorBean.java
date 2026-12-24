@@ -16,11 +16,11 @@ import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 
-import javax.faces.application.ViewExpiredException;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ManagedProperty;
-import javax.faces.bean.ViewScoped;
-import javax.faces.context.FacesContext;
+import jakarta.faces.application.ViewExpiredException;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
 
 import org.apache.log4j.Logger;
 import org.ejbca.core.model.era.RaMasterBackendUnavailableException;
@@ -29,16 +29,15 @@ import org.ejbca.ra.jsfext.RaExceptionHandlerFactory;
 /**
  * Bean used to display a summary of unexpected errors and debug log the cause.
  * 
- * @version $Id$
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class RaErrorBean implements Serializable {
 
     private static final long serialVersionUID = 1L;
     private static final Logger log = Logger.getLogger(RaErrorBean.class);
 
-    @ManagedProperty(value="#{raLocaleBean}")
+    @Inject
     private RaLocaleBean raLocaleBean;
     public void setRaLocaleBean(final RaLocaleBean raLocaleBean) { this.raLocaleBean = raLocaleBean; }
 
@@ -78,12 +77,12 @@ public class RaErrorBean implements Serializable {
         }
         // Render error caught by web.xml error-page definition
         if (httpErrorCode==null) {
-            final Object httpErrorCodeObject = requestMap.get("javax.servlet.error.status_code");
+            final Object httpErrorCodeObject = requestMap.get("jakarta.servlet.error.status_code");
             if (httpErrorCodeObject!=null && httpErrorCodeObject instanceof Integer) {
                 httpErrorCode = (Integer) httpErrorCodeObject;
                 if (log.isDebugEnabled()) {
-                    final String httpErrorUri = String.valueOf(requestMap.get("javax.servlet.error.request_uri"));
-                    final String httpErrorMsg = String.valueOf(requestMap.get("javax.servlet.error.message"));
+                    final String httpErrorUri = String.valueOf(requestMap.get("jakarta.servlet.error.request_uri"));
+                    final String httpErrorMsg = String.valueOf(requestMap.get("jakarta.servlet.error.message"));
                     log.debug("Client got HTTP error " + httpErrorCode + " when trying to access '" + httpErrorUri + "'. Message was: " + httpErrorMsg);
                 }
             }
@@ -96,4 +95,5 @@ public class RaErrorBean implements Serializable {
             }
         }
     }
+
 }

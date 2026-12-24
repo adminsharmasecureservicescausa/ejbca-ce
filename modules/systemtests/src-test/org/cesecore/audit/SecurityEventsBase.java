@@ -17,16 +17,13 @@ import java.util.Properties;
 
 import org.cesecore.RoleUsingTestCase;
 import org.cesecore.authorization.control.AuditLogRules;
-import org.cesecore.keys.token.CryptoToken;
 import org.cesecore.keys.token.CryptoTokenFactory;
 import org.cesecore.keys.token.SoftCryptoToken;
 import org.junit.After;
 import org.junit.Before;
 
-/**
- * 
- * @version $Id$
- */
+import com.keyfactor.util.keys.token.CryptoToken;
+
 public abstract class SecurityEventsBase extends RoleUsingTestCase {
 
     public static final String keyAlias = "secretkey";

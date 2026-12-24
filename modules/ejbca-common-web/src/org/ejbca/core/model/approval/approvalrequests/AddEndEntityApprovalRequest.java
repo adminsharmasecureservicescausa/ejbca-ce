@@ -18,9 +18,10 @@ import java.io.ObjectInput;
 import java.io.ObjectOutput;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
-import javax.ejb.EJBException;
-import javax.persistence.PersistenceException;
+import jakarta.ejb.EJBException;
+import jakarta.persistence.PersistenceException;
 
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -35,7 +36,7 @@ import org.cesecore.certificates.endentity.EndEntityApprovalRequest;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.ExtendedInformation;
 import org.cesecore.keys.validation.ValidationResult;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.ejb.ra.EndEntityExistsException;
 import org.ejbca.core.ejb.ra.EndEntityManagementSession;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSession;
@@ -49,10 +50,11 @@ import org.ejbca.core.model.approval.profile.ApprovalProfile;
 import org.ejbca.core.model.ra.CustomFieldException;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
 
+import com.keyfactor.util.certificate.DnComponents;
+
 /**
  * Approval Request created when trying to add an end entity.
- *
- * @version $Id$
+ * 
  */
 public class AddEndEntityApprovalRequest extends ApprovalRequest implements EndEntityApprovalRequest {
 
@@ -80,7 +82,7 @@ public class AddEndEntityApprovalRequest extends ApprovalRequest implements EndE
 
 
 	public void execute(EndEntityManagementSession endEntityManagementSession, final int approvalRequestID,
-	        final AuthenticationToken lastApprovingAdmin) throws ApprovalRequestExecutionException {
+	        final AuthenticationToken lastApprovingAdmin) throws ApprovalRequestExecutionException, EndEntityExistsException {
 		log.debug("Executing AddEndEntity for user:" + userdata.getUsername());
 
 		// Add the ID of the approval request to the end entity as extended information.
@@ -93,8 +95,6 @@ public class AddEndEntityApprovalRequest extends ApprovalRequest implements EndE
 
 		try{
 			endEntityManagementSession.addUserAfterApproval(getRequestAdmin(), userdata, clearpwd, lastApprovingAdmin);
-		} catch (EndEntityExistsException e) {
-			throw new ApprovalRequestExecutionException("Error, user already exist", e);
 		} catch (AuthorizationDeniedException e) {
 			throw new ApprovalRequestExecutionException("Authorization denied :" + e.getMessage(), e);
 		} catch (EndEntityProfileValidationException e) {
@@ -150,26 +150,28 @@ public class AddEndEntityApprovalRequest extends ApprovalRequest implements EndE
 	@Override
 	public List<ApprovalDataText> getNewRequestDataAsText(AuthenticationToken admin) {
 	    ArrayList<ApprovalDataText> retval = new ArrayList<>();
-        retval.add(new ApprovalDataText("USERNAME",userdata.getUsername(),true,false));
-        retval.add(new ApprovalDataText("SUBJECTDN",CertTools.stringToBCDNString(userdata.getDN()),true,false));
-        retval.add(getTextWithNoValueString("SUBJECTALTNAME",userdata.getSubjectAltName()));
+        retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.USERNAME.name(),userdata.getUsername(),true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.REDACTPII.name(), Boolean.toString(LogRedactionUtils.isRedactPii(userdata.getEndEntityProfileId())), true, false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.SUBJECTDN.name(),DnComponents.stringToBCDNString(userdata.getDN()),true,false));
+        retval.add(getTextWithNoValueString(ApprovalDataText.ApprovalDataHeader.SUBJECTALTNAME.name(),userdata.getSubjectAltName()));
         String dirattrs = userdata.getExtendedInformation() != null ? userdata.getExtendedInformation().getSubjectDirectoryAttributes() : null;
-        retval.add(getTextWithNoValueString("SUBJECTDIRATTRIBUTES",dirattrs));
-        retval.add(getTextWithNoValueString("EMAIL",userdata.getEmail()));
-        retval.add(new ApprovalDataText("KEYRECOVERABLE",userdata.getKeyRecoverable() ? "YES" : "NO",true,true));
-        retval.add(new ApprovalDataText("SENDNOTIFICATION",userdata.getSendNotification() ? "YES" : "NO",true,true));
+        retval.add(getTextWithNoValueString(ApprovalDataText.ApprovalDataHeader.SUBJECTDIRATTRIBUTES.name(),dirattrs));
+        retval.add(getTextWithNoValueString(ApprovalDataText.ApprovalDataHeader.EMAIL.name(),userdata.getEmail()));
+        retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.KEYRECOVERABLE.name(),userdata.getKeyRecoverable() ? "YES" : "NO",true,true));
+        retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.SENDNOTIFICATION.name(),userdata.getSendNotification() ? "YES" : "NO",true,true));
         return retval;
 	}
 
 	public List<ApprovalDataText> getNewRequestDataAsText(CaSessionLocal caSession, EndEntityProfileSession endEntityProfileSession,
 			CertificateProfileSession certificateProfileSession) {
 		ArrayList<ApprovalDataText> retval = new ArrayList<>();
-		retval.add(new ApprovalDataText("USERNAME",userdata.getUsername(),true,false));
-		retval.add(new ApprovalDataText("SUBJECTDN",CertTools.stringToBCDNString(userdata.getDN()),true,false));
-		retval.add(getTextWithNoValueString("SUBJECTALTNAME",userdata.getSubjectAltName()));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.USERNAME.name(),userdata.getUsername(),true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.REDACTPII.name(), Boolean.toString(LogRedactionUtils.isRedactPii(userdata.getEndEntityProfileId())), true, false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.SUBJECTDN.name(), DnComponents.stringToBCDNString(userdata.getDN()),true,false));
+		retval.add(getTextWithNoValueString(ApprovalDataText.ApprovalDataHeader.SUBJECTALTNAME.name(), userdata.getSubjectAltName()));
 		String dirattrs = userdata.getExtendedInformation() != null ? userdata.getExtendedInformation().getSubjectDirectoryAttributes() : null;
-		retval.add(getTextWithNoValueString("SUBJECTDIRATTRIBUTES",dirattrs));
-		retval.add(getTextWithNoValueString("EMAIL",userdata.getEmail()));
+		retval.add(getTextWithNoValueString(ApprovalDataText.ApprovalDataHeader.SUBJECTDIRATTRIBUTES.name(),dirattrs));
+		retval.add(getTextWithNoValueString(ApprovalDataText.ApprovalDataHeader.EMAIL.name(),userdata.getEmail()));
 		CAInfo caInfo = caSession.getCAInfoInternal(userdata.getCAId());
 		final String caname;
 		if(caInfo != null)  {
@@ -177,19 +179,19 @@ public class AddEndEntityApprovalRequest extends ApprovalRequest implements EndE
 		} else {
 			caname = "NotExist";
 		}
-		retval.add(new ApprovalDataText("CA", caname, true, false));
-		retval.add(new ApprovalDataText("ENDENTITYPROFILE", endEntityProfileSession.getEndEntityProfileName(userdata.getEndEntityProfileId()),true,false));
-		retval.add(new ApprovalDataText("CERTIFICATEPROFILE", certificateProfileSession.getCertificateProfileName(userdata.getCertificateProfileId()),true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.CA.name(), caname, true, false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.ENDENTITYPROFILE.name(), endEntityProfileSession.getEndEntityProfileName(userdata.getEndEntityProfileId()),true,false));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.CERTIFICATEPROFILE.name(), certificateProfileSession.getCertificateProfileName(userdata.getCertificateProfileId()),true,false));
 		final ExtendedInformation eei = userdata.getExtendedInformation();
         if (eei != null && eei.getKeyStoreAlgorithmType() != null) {
             String keyTypeString = eei.getKeyStoreAlgorithmType();
             if (eei.getKeyStoreAlgorithmSubType() != null) {
                 keyTypeString += " " + eei.getKeyStoreAlgorithmSubType();
             }
-            retval.add(new ApprovalDataText("KEYALGORITHM", keyTypeString, true, false));
+            retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.KEYALGORITHM.name(), keyTypeString, true, false));
         }
-		retval.add(new ApprovalDataText("KEYRECOVERABLE",userdata.getKeyRecoverable() ? "YES" : "NO",true,true));
-		retval.add(new ApprovalDataText("SENDNOTIFICATION",userdata.getSendNotification() ? "YES" : "NO",true,true));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.KEYRECOVERABLE.name(),userdata.getKeyRecoverable() ? "YES" : "NO",true,true));
+		retval.add(new ApprovalDataText(ApprovalDataText.ApprovalDataHeader.SENDNOTIFICATION.name(),userdata.getSendNotification() ? "YES" : "NO",true,true));
 		return retval;
 	}
 
@@ -228,4 +230,22 @@ public class AddEndEntityApprovalRequest extends ApprovalRequest implements EndE
         }
 	}
 
+	@Override
+	public boolean equals(Object o) {
+		if (o == null || getClass() != o.getClass() || !super.equals(o)) {
+			return false;
+		}
+
+		AddEndEntityApprovalRequest that = (AddEndEntityApprovalRequest) o;
+		return clearpwd == that.clearpwd &&
+				Objects.equals(userdata, that.userdata);
+	}
+
+	@Override
+	public int hashCode() {
+		int result = super.hashCode();
+		result = 31 * result + Objects.hashCode(userdata);
+		result = 31 * result + Boolean.hashCode(clearpwd);
+		return result;
+	}
 }

@@ -17,11 +17,13 @@ import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
-import org.cesecore.util.StringTools;
 import org.ejbca.util.SlotList;
 import org.ejbca.util.URIUtil;
+
+import com.keyfactor.util.StringTools;
 
 /**
  * This file handles configuration from web.properties
@@ -34,7 +36,6 @@ public class WebConfiguration {
 	public static final String CONFIG_HTTPSERVERPUBHTTP    = "httpserver.pubhttp";
     public static final String CONFIG_HTTPSERVERPUBHTTPS   = "httpserver.pubhttps";
 	public static final String CONFIG_HTTPSSERVERPRIVHTTPS = "httpserver.privhttps";
-	public static final String CONFIG_HTTPSSERVEREXTERNALPRIVHTTPS = "httpserver.external.privhttps";
     public static final String CONFIG_DOCBASEURI = "web.docbaseuri";
     // web.reqcert is replaced by "web.reqauth" but still may be used by existing customers.
     public static final String CONFIG_REQCERT = "web.reqcert";
@@ -98,25 +99,9 @@ public class WebConfiguration {
         }
         return value;
     }
-
-	/**
-	 * Port used by EJBCA public web to construct a correct url.
-	 */
-	public static int getExternalPrivateHttpsPort() {
-		int value = getPrivateHttpsPort();
-		try {
-			value = Integer.parseInt(EjbcaConfigurationHolder.getString(CONFIG_HTTPSSERVEREXTERNALPRIVHTTPS));
-		} catch( NumberFormatException e ) {
-			log.warn("\"httpserver.external.privhttps\" is not a decimal number. Using default value: " + value);
-		}
-		return value;
-	}
-
-	/**
-	 * Defines the available languages by language codes separated with a comma
-	 */
-	public static String getAvailableLanguages() {
-		return EjbcaConfigurationHolder.getExpandedString("web.availablelanguages");
+    
+	public static String getContentSecurityPolicy() {
+		return EjbcaConfigurationHolder.getString("web.header.content_security_policy");
 	}
 	
 	/**
@@ -173,44 +158,6 @@ public class WebConfiguration {
         return Boolean.valueOf(EjbcaConfigurationHolder.getExpandedString(CONFIG_REQCERTINDB));
     }
 
-	/**
-	 * Default content encoding used to display JSP pages
-	 */
-	public static String getWebContentEncoding() {
-	   	return EjbcaConfigurationHolder.getString("web.contentencoding");
-	}
-	
-	/**
-	 * Whether self-registration (with admin approval) is enabled in public web
-	 */
-	public static boolean getSelfRegistrationEnabled() {
-		return Boolean.valueOf(EjbcaConfigurationHolder.getExpandedString("web.selfreg.enabled"));
-	}
-	
-	/**
-	 * The request browser certificate renewal web application is deployed
-	 */
-	public static boolean getRenewalEnabled() {
-		return Boolean.valueOf(EjbcaConfigurationHolder.getExpandedString("web.renewalenabled"));
-	}
-
-    public static boolean doShowStackTraceOnErrorPage(){
-        final String s=EjbcaConfigurationHolder.getString ("web.errorpage.stacktrace");
-        return s==null || s.toLowerCase().contains("true");
-	}
-
-    public static String notification(String sDefault){        
-        String result= EjbcaConfigurationHolder.getString ("web.errorpage.notification");
-        if(result == null) {
-           return sDefault;            
-        } else if(result.equals("")) {
-           return sDefault;
-        } else {
-            return result;
-        }
-        
-    }
-
     /** @return true if we allow proxied authentication to the Admin GUI. */
     public static boolean isProxiedAuthenticationEnabled(){
         return Boolean.valueOf(EjbcaConfigurationHolder.getString("web.enableproxiedauth"));
@@ -239,11 +186,6 @@ public class WebConfiguration {
     /** @return true if the user is allowed to enter class names manually in the Publishers and Services pages */
     public static boolean isManualClassPathsEnabled() {
         return Boolean.valueOf(EjbcaConfigurationHolder.getString("web.manualclasspathsenabled"));
-    }
-    
-    /** @return the script to use to create OpenVPN installers */
-    public static String getOpenVPNCreateInstallerScript() {
-        return EjbcaConfigurationHolder.getString("web.openvpn.createInstallerScript");
     }
     
     /** @return the default slot in the "New CryptoToken" page */
@@ -287,7 +229,7 @@ public class WebConfiguration {
                         }
                         boolean canGenerateKey = true;
                         String canGenerateKeyStr = EjbcaConfigurationHolder.getString("cryptotoken.p11.lib." + i + ".canGenerateKey");
-                        if (StringUtils.equalsIgnoreCase("false", canGenerateKeyStr)) {
+                        if (Strings.CI.equals("false", canGenerateKeyStr)) {
                             canGenerateKey = false; // make really sure it's true by default
                         }
                         String canGenerateKeyMsg = EjbcaConfigurationHolder.getString("cryptotoken.p11.lib." + i + ".canGenerateKeyMsg");
@@ -336,19 +278,24 @@ public class WebConfiguration {
         return Boolean.valueOf(EjbcaConfigurationHolder.getString("keyvault.cryptotoken.enabled"));
     }
 
+    /** @return true if we have Securosys Crypto Token enabled in the Admin GUI. */
+    public static boolean isSecurosysPrimusHsmEnabled() {
+        return Boolean.valueOf(EjbcaConfigurationHolder.getString("securosys.cryptotoken.enabled"));
+    }
+
     /** @return true if we have AWS KMS Crypto Token enabled in the Admin GUI. */
     public static boolean isAWSKMSEnabled(){
         return Boolean.valueOf(EjbcaConfigurationHolder.getString("awskms.cryptotoken.enabled"));
     }
 
+    /** @return true if we have Fortanix DSM Crypto Token enabled in the Admin GUI. */
+    public static boolean isFortanixEnabled(){
+        return Boolean.valueOf(EjbcaConfigurationHolder.getString("fortanix.cryptotoken.enabled"));
+    }
+    
     /** @return true if we have SunP11 Crypto Token enabled in the Admin GUI. */
     public static boolean isSunP11Enabled(){
         return !Boolean.FALSE.toString().equalsIgnoreCase(EjbcaConfigurationHolder.getString("sunp11.cryptotoken.enabled")); // default true
-    }
-
-    /** @return true if we have P11NG Crypto Token enabled in the Admin GUI. */
-    public static boolean isP11NGEnabled(){
-        return Boolean.valueOf(EjbcaConfigurationHolder.getString("p11ng.cryptotoken.enabled"));
     }
 
     /** @return true if we have P11NG Utimaco CP5 specific Crypto Token functions enabled in the Admin GUI. */
@@ -356,11 +303,12 @@ public class WebConfiguration {
         return Boolean.valueOf(EjbcaConfigurationHolder.getString("p11ng.utimacocp5.enabled"));
     }
 
-    public static String getStatedumpTemplatesBasedir() {
-        return EjbcaConfigurationHolder.getString("statedump.templatebasedir");
+    /** @return true if we enabled usage of PQC algorithms (for testing) in the Admin GUI. */
+    public static boolean isPQCEnabled(){
+        return Boolean.valueOf(EjbcaConfigurationHolder.getString("cryptotoken.pqc.enabled"));
     }
 
-    public static boolean isLegacyEstRaApiAllowed() {
-        return Boolean.valueOf(EjbcaConfigurationHolder.getString("raapi.legacyest.enabled"));
+    public static String getStatedumpTemplatesBasedir() {
+        return EjbcaConfigurationHolder.getString("statedump.templatebasedir");
     }
 }

@@ -22,21 +22,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.faces.application.FacesMessage;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ViewScoped;
-import javax.faces.context.FacesContext;
-import javax.faces.model.ListDataModel;
-import javax.faces.model.SelectItem;
+import com.keyfactor.util.StringTools;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.math.NumberUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.oauth.OAuthKeyInfo;
 import org.cesecore.authentication.tokens.AuthenticationTokenMetaData;
-import org.cesecore.authentication.tokens.OAuth2AuthenticationTokenMetaData;
 import org.cesecore.authentication.tokens.X509CertificateAuthenticationTokenMetaData;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
@@ -50,24 +42,32 @@ import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
 import org.cesecore.config.OAuthConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.roles.Role;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.roles.management.RoleSessionLocal;
 import org.cesecore.roles.member.RoleMember;
 import org.cesecore.roles.member.RoleMemberDataSessionLocal;
 import org.cesecore.roles.member.RoleMemberSessionLocal;
-import org.cesecore.util.StringTools;
 import org.ejbca.config.WebConfiguration;
 import org.ejbca.core.ejb.approval.ApprovalProfileSessionLocal;
 import org.ejbca.core.ejb.approval.ApprovalSessionLocal;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.ui.web.admin.BaseManagedBean;
 
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.model.ListDataModel;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
+
 /**
  * Managed Bean for the Role Member manage/view page.
- * 
+ *
  */
 @ViewScoped
-@ManagedBean
+@Named
 public class RoleMembersBean extends BaseManagedBean implements Serializable {
 
     private static final long serialVersionUID = 1L;
@@ -95,7 +95,7 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
     private OAuthConfiguration oAuthConfiguration;
 
     private String roleIdParam;
-    private Role role;
+    private RoleDataDto role;
 
     private List<SelectItem> matchWithItems = null;
     private String matchWithSelected = X509CertificateAuthenticationTokenMetaData.TOKEN_TYPE + ":" + X500PrincipalAccessMatchValue.WITH_SERIALNUMBER.getNumericValue();
@@ -104,9 +104,9 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
     private String tokenMatchValue = "";
     private String description = "";
 
-    private ListDataModel<RoleMember> roleMembers = null;
+    private transient ListDataModel<RoleMember> roleMembers = null;
     private RoleMember roleMemberToDelete = null;
-    
+
     private Map<Integer, String> caIdToNameMap = null;
 
     @PostConstruct
@@ -114,37 +114,21 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
         // Read HTTP param "roleId" that should be interpreted as an integer
         roleIdParam = FacesContext.getCurrentInstance().getExternalContext().getRequestParameterMap().get("roleId");
     }
-    
+
     public RoleMembersBean() {
         super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.VIEWROLES.resource());
     }
-    
+
     /** Redirect back to this page with the correct roleId for non-ajax requests */
     private void nonAjaxPostRedirectGet() {
         super.nonAjaxPostRedirectGet("?roleId="+roleIdParam);
-    }
-    
-    /**
-     * Get the appropriate Access match type based on the access match value.
-     * @param accessMatchValue
-     * @return Equal Case sensitive unless access match value forces something else.
-     */
-    private AccessMatchType getAccessMatchType(AccessMatchValue accessMatchValue) {
-        if (accessMatchValue.equals(X500PrincipalAccessMatchValue.WITH_SERIALNUMBER)
-                || accessMatchValue.equals(X500PrincipalAccessMatchValue.WITH_COUNTRY)
-                || accessMatchValue.equals(X500PrincipalAccessMatchValue.WITH_DNEMAILADDRESS)
-                || accessMatchValue.equals(X500PrincipalAccessMatchValue.WITH_STATEORPROVINCE)
-                || accessMatchValue.equals(X500PrincipalAccessMatchValue.WITH_RFC822NAME)){
-            return AccessMatchType.TYPE_EQUALCASEINS;
-        }
-        return AccessMatchType.TYPE_EQUALCASE;
     }
 
     /** @return true when admin is authorized to edit members of this role */
     public boolean isAuthorizedToEditRole() {
         try {
             if (authorizationSession.isAuthorizedNoLogging(getAdmin(), StandardRules.EDITROLES.resource()) && getRole()!=null) {
-                roleSession.assertAuthorizedToRoleMembers(getAdmin(), getRole().getRoleId(), true);
+                roleSession.assertAuthorizedToRoleMembers(getAdmin(), getRole().id(), true);
                 return true;
             }
         } catch (AuthorizationDeniedException e) {
@@ -154,8 +138,9 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
     }
 
     /** @return an authorized existing role based on the roleId HTTP param or null if no such role was found. */
-    public Role getRole() {
-        if (role==null && NumberUtils.isNumber(roleIdParam)) {
+    public RoleDataDto getRole() {
+        if (role==null && NumberUtils.isCreatable(roleIdParam)) {
+
             try {
                 role = roleSession.getRole(getAdmin(), Integer.parseInt(roleIdParam));
                 if (role==null && log.isDebugEnabled()) {
@@ -173,7 +158,7 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
     /** @return a ListDataModel of all RoleMembers in this Role (sorted) */
     public ListDataModel<RoleMember> getRoleMembers() {
         if (roleMembers==null) {
-            final List<RoleMember> roleMembers = roleMemberDataSession.findRoleMemberByRoleId(role.getRoleId());
+            final List<RoleMember> roleMembers = roleMemberDataSession.findRoleMemberByRoleId(role.id());
             Collections.sort(roleMembers, new Comparator<RoleMember>() {
                 @Override
                 public int compare(final RoleMember roleMember1, final RoleMember roleMember2) {
@@ -198,24 +183,18 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
     }
 
     /** @return a viewable list of 'match with'-texts */
-    @SuppressWarnings("deprecation")
     public List<SelectItem> getMatchWithItems() {
         if (matchWithItems == null) {
             matchWithItems = new ArrayList<>();
             final List<String> tokenTypes = new ArrayList<>(AccessMatchValueReverseLookupRegistry.INSTANCE.getAllTokenTypes());
             Collections.sort(tokenTypes);
             for (final String tokenType : tokenTypes) {
-                if (tokenType.equals(OAuth2AuthenticationTokenMetaData.TOKEN_TYPE) && !getEjbcaWebBean().isRunningEnterprise()) {
-                    continue;
-                }
                 final AuthenticationTokenMetaData authenticationTokenMetaData = AccessMatchValueReverseLookupRegistry.INSTANCE.getMetaData(tokenType);
                 if (authenticationTokenMetaData.isUserConfigurable()) {
                     for (final AccessMatchValue accessMatchValue : authenticationTokenMetaData.getAccessMatchValues()) {
-                        // Special exclusion of this rather useless match value that will never match anything
-                        if (!X500PrincipalAccessMatchValue.NONE.equals(accessMatchValue)) {
-                            matchWithItems.add(new SelectItem(tokenType + ":" + accessMatchValue.getNumericValue(), 
-                                    getEjbcaWebBean().getText(tokenType) + ": " + getEjbcaWebBean().getText(accessMatchValue.name())));
-                        }
+                        matchWithItems.add(new SelectItem(tokenType + ":" + accessMatchValue.getNumericValue(),
+                                getEjbcaWebBean().getText(tokenType) + ": " + getEjbcaWebBean().getText(accessMatchValue.name())));
+
                     }
                 }
             }
@@ -232,13 +211,13 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
     public String getMatchWithItemString(final RoleMember roleMember) {
         final AuthenticationTokenMetaData authenticationTokenMetaData = AccessMatchValueReverseLookupRegistry.INSTANCE.getMetaData(roleMember.getTokenType());
         if (authenticationTokenMetaData == null) {
-            log.warn("Unsupported token type '" + roleMember.getTokenType() + "' in role '" + role.getName() + "'");
+            log.warn("Unsupported token type '" + roleMember.getTokenType() + "' in role '" + role.name() + "'");
             return roleMember.getTokenType() + "(UNKNOWN): #" + roleMember.getTokenMatchKey();
         }
         final String tokenTypeString = getEjbcaWebBean().getText(authenticationTokenMetaData.getTokenType());
         final AccessMatchValue matchValue = authenticationTokenMetaData.getAccessMatchValueIdMap().get(roleMember.getTokenMatchKey());
         if (matchValue == null) {
-            log.warn("Unknown token match key " + roleMember.getTokenMatchKey() + " for " + roleMember.getTokenType() + " in role '" + role.getName() + "'");
+            log.warn("Unknown token match key " + roleMember.getTokenMatchKey() + " for " + roleMember.getTokenType() + " in role '" + role.name() + "'");
             return tokenTypeString + ": " + '#'+String.valueOf(roleMember.getTokenMatchKey() + "(UNKNOWN)");
         }
         final String tokenMatchKeyString = getEjbcaWebBean().getText(matchValue.name());
@@ -360,7 +339,7 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
     public String getTokenMatchValue() { return tokenMatchValue; }
     /** Set the current tokenMatchValue */
     public void setTokenMatchValue(final String tokenMatchValue) { this.tokenMatchValue = tokenMatchValue.trim(); }
-    
+
     /** @return true if the currently selected tokenType and tokenMatchKey combo implies that the tokenMatchValue is a hex certificate serial number */
     public boolean isRenderCertificateLink(final RoleMember roleMember) {
         return X509CertificateAuthenticationTokenMetaData.TOKEN_TYPE.equals(roleMember.getTokenType()) &&
@@ -401,7 +380,7 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
             if (accessMatchValue.getAvailableAccessMatchTypes().isEmpty()) {
                 accessMatchType = AccessMatchType.TYPE_UNUSED;
             } else {
-                accessMatchType = getAccessMatchType(accessMatchValue);
+                accessMatchType = X500PrincipalAccessMatchValue.getAccessMatchType(accessMatchValue);
             }
 
             if (AccessMatchType.TYPE_UNUSED.equals(accessMatchType)) {
@@ -416,12 +395,14 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
             // Validate that the tokenMatchValue contains no illegal characters
             // (Check this here instead of using an f:validator validatorId="legalCharsValidator" since we might need to do PRG later)
             Set<String> invalidCharacters = StringTools.hasSqlStripChars(tokenMatchValue);
+            //Some OAuth providers (Auth0) use '|' in the sub claim. We need to allow the '|' character in the match value field.
+            invalidCharacters.remove("'|'");
             if (!invalidCharacters.isEmpty()) {
                 StringBuilder sb = new StringBuilder("");
                 for (String error : invalidCharacters) {
                     sb.append(", " + error);
                 }
-                super.addGlobalMessage(FacesMessage.SEVERITY_ERROR, "INVALIDCHARS", sb.substring(2) );
+                super.addGlobalMessage(FacesMessage.SEVERITY_ERROR, "INVALIDCHARS", sb.substring(2));
                 return;
             }
             // If the tokenMatchValue should be a hex number, validate that it is
@@ -440,7 +421,7 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
                             return;
                         }
                     }
-                    
+
                 } catch (NumberFormatException e) {
                     super.addGlobalMessage(FacesMessage.SEVERITY_ERROR, "HEXREQUIRED");
                     return;
@@ -460,17 +441,12 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
             try {
                 // Persist the new role member
                 final RoleMember roleMember = new RoleMember(tokenType, tokenIssuerId, tokenProviderId, tokenMatchKey,
-                        accessMatchType.getNumericValue(), tokenMatchValue, role.getRoleId(), description);
-                roleMemberSession.persist(getAdmin(), roleMember);                
-                try {
-                    approvalSession.updateApprovalRights(getAdmin(), role.getRoleId(), role.getName());
-                } catch (AuthorizationDeniedException e) {
-                    log.warn("Approval rights were not updated for role '" + role.getName() + "' after adding the role member since the user lacked the required rights.");
-                }
+                        accessMatchType.getNumericValue(), tokenMatchValue, role.id(), description);
+                roleMemberSession.persist(getAdmin(), roleMember);
             } catch (AuthorizationDeniedException e) {
                 super.addGlobalMessage(FacesMessage.SEVERITY_ERROR, "AUTHORIZATIONDENIED");
             }
-            
+
             // Only reset this one, since admin might want to add additional matches of the same type
             tokenMatchValue = "";
             // Trigger a reload of the RoleMember list (if this is an AJAX requests and no new viewscope will be created)
@@ -522,11 +498,6 @@ public class RoleMembersBean extends BaseManagedBean implements Serializable {
         try {
             roleMemberSession.remove(getAdmin(), roleMemberToDelete.getId());
             super.addGlobalMessage(FacesMessage.SEVERITY_INFO, "ROLEMEMBERS_INFO_REMOVED");
-            try {
-                approvalSession.updateApprovalRights(getAdmin(), role.getRoleId(), role.getRoleName());
-            } catch (AuthorizationDeniedException e) {
-                log.warn("Approval rights were not updated for role '" + role.getName() + "' after removing a role member since the user lacked the required rights.");
-            }
             roleMembers = null;
             roleMemberToDelete = null;
             nonAjaxPostRedirectGet();

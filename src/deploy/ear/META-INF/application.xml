@@ -12,14 +12,12 @@
  *  See terms of license at gnu.org.                                     *
  *                                                                       *
  *************************************************************************/
-
- version: $Id$
- -->
-<application version="7"
-    xmlns="http://xmlns.jcp.org/xml/ns/javaee"
-    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-    xsi:schemaLocation="http://xmlns.jcp.org/xml/ns/javaee
-                        http://xmlns.jcp.org/xml/ns/javaee/application_7.xsd">
+-->
+<application version="10"
+             xmlns="https://jakarta.ee/xml/ns/jakartaee"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee
+                        https://jakarta.ee/xml/ns/jakartaee/application_10.xsd">
 
     <description>The EJBCA module consists of the CA beans and the web applications for enrollment, distribution and administration.</description>
     <display-name>EJBCA</display-name>
@@ -32,12 +30,6 @@
     </module>
         <module>
         <ejb>edition-specific-ejb.jar</ejb>
-    </module>
-    <module>
-        <web>
-            <web-uri>publicweb.war</web-uri>
-            <context-root>/ejbca</context-root>
-        </web>
     </module>
     <module>
         <web>
@@ -78,11 +70,12 @@
             <context-root>/ejbca/adminweb</context-root>
         </web>
     </module>
+    <module>
+        <ejb>ejbca-ws-ejb.jar</ejb>
+    </module>
        <!--@ejbca-systemtest-ejb.jar@-->
-       <!--@ejbca-ws-ejb.jar@-->
        <!--@doc.war@-->
        <!--@doc_legacy.war@-->
-       <!--@renew.war@-->
        <!--@ejbca-cmp-tcp.war@-->
        <!--@statedump-ejb.jar@-->
        <!--@configdump-ejb.jar@-->

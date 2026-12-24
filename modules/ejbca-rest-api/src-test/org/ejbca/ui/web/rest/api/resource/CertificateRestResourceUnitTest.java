@@ -12,10 +12,10 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api.resource;
 
-import static org.easymock.EasyMock.anyBoolean;
 import static org.easymock.EasyMock.anyInt;
 import static org.easymock.EasyMock.anyObject;
 import static org.easymock.EasyMock.anyString;
+import static org.easymock.EasyMock.capture;
 import static org.easymock.EasyMock.eq;
 import static org.easymock.EasyMock.expect;
 import static org.easymock.EasyMock.replay;
@@ -25,33 +25,55 @@ import static org.ejbca.ui.web.rest.api.Assert.EjbcaAssert.assertProperJsonStatu
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.text.DateFormat;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
-import javax.servlet.http.HttpServletRequest;
-import javax.ws.rs.client.Entity;
-import javax.ws.rs.client.Invocation;
-import javax.ws.rs.core.Response;
-import javax.ws.rs.core.Response.Status;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.ws.rs.client.Entity;
+import jakarta.ws.rs.client.Invocation;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.Response.Status;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.keyfactor.util.CertTools;
+
+import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authentication.tokens.UsernamePrincipal;
+import org.cesecore.certificates.ca.CAInfo;
+import org.cesecore.certificates.ca.X509CAInfo.X509CAInfoBuilder;
 import org.cesecore.certificates.certificate.CertificateStatus;
 import org.cesecore.certificates.crl.RevocationReasons;
+import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.mock.authentication.tokens.UsernameBasedAuthenticationToken;
-import org.cesecore.util.EJBTools;
+import org.easymock.Capture;
+import org.easymock.EasyMock;
 import org.easymock.EasyMockRunner;
 import org.easymock.Mock;
 import org.easymock.TestSubject;
 import org.ejbca.config.GlobalConfiguration;
+import org.ejbca.core.EjbcaException;
+import org.ejbca.core.ejb.dto.CertRevocationDto;
 import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.ejbca.ui.web.rest.api.InMemoryRestServer;
 import org.ejbca.ui.web.rest.api.config.JsonDateSerializer;
+import org.ejbca.ui.web.rest.api.config.ObjectMapperContextResolver;
+import org.ejbca.ui.web.rest.api.io.request.AddEndEntityRestRequest;
+import org.ejbca.ui.web.rest.api.io.request.EnrollCertificateWithEntityRestRequest;
 import org.ejbca.ui.web.rest.api.resource.swagger.CertificateRestResourceSwagger;
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
@@ -59,6 +81,8 @@ import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+
+import com.keyfactor.util.EJBTools;
 
 /**
  * A unit test class for CertificateRestResource to test its content.
@@ -70,9 +94,36 @@ import org.junit.runner.RunWith;
 @RunWith(EasyMockRunner.class)
 public class CertificateRestResourceUnitTest {
 
+    private static final Logger log = Logger.getLogger(CertificateRestResourceUnitTest.class);
     private static final DateFormat DATE_FORMAT_ISO8601 = JsonDateSerializer.DATE_FORMAT_ISO8601;
     private static final JSONParser jsonParser = new JSONParser();
+    private static final ObjectMapperContextResolver objectMapperContextResolver = new ObjectMapperContextResolver();
+
     private static final AuthenticationToken authenticationToken = new UsernameBasedAuthenticationToken(new UsernamePrincipal("TestRunner"));
+    private static final String testCertPem = "-----BEGIN CERTIFICATE-----\n"
+        + "MIID+zCCAuOgAwIBAgIULyZUBiXtcmi2U6C4maDQLnvei5swDQYJKoZIhvcNAQEL\n"
+        + "BQAwYDEVMBMGA1UEBhMMVVMgSXNzdWVyIEROMRIwEAYDVQQKDAlNYXJrIFRlc3Qx\n"
+        + "IjAgBgNVBAsMGUNlcnRpZmljYXRpb24gQXV0aG9yaXRpZXMxDzANBgNVBAMMBlN1\n"
+        + "YiBDQTAeFw0yMTA0MTMxNjMzMzlaFw0yMzA0MTMxNjMwMjRaMIGNMQswCQYDVQQG\n"
+        + "EwJVUzESMBAGA1UECgwJTWFyayBUZXN0MQ4wDAYDVQQLDAVVc2VyczEUMBIGA1UE\n"
+        + "AwwLTWFyayBXcmlnaHQxGzAZBgoJkiaJk/IsZAEBDAttYXJrLndyaWdodDEnMCUG\n"
+        + "CSqGSIb3DQEJARYYbWFyay53cmlnaHRAcHJpbWVrZXkuY29tMIIBIjANBgkqhkiG\n"
+        + "9w0BAQEFAAOCAQ8AMIIBCgKCAQEApsNL/Qu/aqJ0yd2rgByVap9rcwXrHZ/mCcgK\n"
+        + "KKyV66vhzrMD+coRtEWui5rllaTFI+xjLWDTAFb5JBvV+XOODoa1+uh7nuLSTBed\n"
+        + "VLuP6ob/THXh6HWyyh/wxrQPXg1XWJQn2aVE51aWuX8A7l6OSTjoDyYAZceExMEk\n"
+        + "UV2mHJzhMREnKg+f3kCciECvrybq7WCY1D+nS4ZjjBJw9fBGQ8Ro+VT8MbviRgR4\n"
+        + "TxXK/Y9SXBjJkTWnSmPA5WaBCzaBBXFWN8QIoJ7Sz6HggMgki0bk41Y1uDq36pdX\n"
+        + "bmlDBrluOH5/HtzYSKvq4uwof53CDpRGQ/Q9uwn4gmBRb/jS9QIDAQABo38wfTAM\n"
+        + "BgNVHRMBAf8EAjAAMB8GA1UdIwQYMBaAFPTX2DmjnQzcD6Ebs3tXG2aIxoohMB0G\n"
+        + "A1UdJQQWMBQGCCsGAQUFBwMCBggrBgEFBQcDBDAdBgNVHQ4EFgQUXqZ5qPc4trDJ\n"
+        + "s793/9j7ztJOzYEwDgYDVR0PAQH/BAQDAgXgMA0GCSqGSIb3DQEBCwUAA4IBAQCC\n"
+        + "+T1gklNgSMe7XutXvlz6/reCbr3oUviy/UkggySffqnodsCQGhq22TlUtrifU7MD\n"
+        + "Nv++8cl4PBpdzgom29rPE6JkkfKfpJkRX0LnXQvTQKqDQW/m8tLExRniJ9BlH47w\n"
+        + "8YCE5II3oazsl7cUqn6OZWjVxysiOVE34gzDusJFSXQpL6VDjtXL6lw9tmOgYOp7\n"
+        + "BI7RwzkzsIXinbvq3SloBcDEeXFeogJ43cdXn2rui6n/wdGBfJAnZKfOQFQcz9GY\n"
+        + "7rhOXJyrdmQ3FTgQobnP55mvMLdVFukRfHyHmwr01sKcA474AtpWgIY5TcVzCyUJ\n"
+        + "imu7R06cjtJpdhQBJHgF\n"
+        + "-----END CERTIFICATE-----\n";
     // Extend class to test without security
     private static class CertificateRestResourceWithoutSecurity extends CertificateRestResourceSwagger {
         @Override
@@ -123,13 +174,19 @@ public class CertificateRestResourceUnitTest {
         final String expectedMessage = "Successfully revoked";
         final boolean expectedRevoked = true;
         final String expectedSerialNumber = "1a2b3c";
-        final String expectedRevocationDateString = DATE_FORMAT_ISO8601.format(new Date());
+        final Date expectedRevocationDate = new Date();
+        final String expectedRevocationDateString = DATE_FORMAT_ISO8601.format(expectedRevocationDate);
+        final RevocationReasons revocationReason = RevocationReasons.KEYCOMPROMISE;
+        final CertificateStatus response = new CertificateStatus("REVOKED", expectedRevocationDate.getTime(), revocationReason.getDatabaseValue(), 123456);
         // when
-        raMasterApiProxy.revokeCert(anyObject(AuthenticationToken.class), anyObject(BigInteger.class), anyObject(Date.class), anyString(), anyInt(), anyBoolean());
+        final Capture<CertRevocationDto> capturedDto = EasyMock.newCapture();
+        raMasterApiProxy.revokeCertWithMetadata(anyObject(AuthenticationToken.class), capture(capturedDto));
+        EasyMock.expectLastCall().andVoid();
+        expect(raMasterApiProxy.getCertificateStatus(anyObject(AuthenticationToken.class), anyString(), anyObject(BigInteger.class))).andReturn(response);
         replay(raMasterApiProxy);
         final Invocation.Builder request = server
-                .newRequest("/v1/certificate/TestCa/1a2b3c/revoke")
-                .queryParam("reason", RevocationReasons.KEYCOMPROMISE.getStringValue())
+                .newRequest("/v1/certificate/CN=TestCa/1a2b3c/revoke")
+                .queryParam("reason", revocationReason.getStringValue())
                 .queryParam("date", expectedRevocationDateString)
                 .request();
         final Entity<String> entity = Entity.text("");
@@ -137,18 +194,65 @@ public class CertificateRestResourceUnitTest {
         final String actualJsonString = actualResponse.readEntity(String.class);
 
         final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(actualJsonString);
-        final Object actualMessage = actualJsonObject.get("message");
-        final Object actualStatus = actualJsonObject.get("revoked");
-        final Object actualSerialNumber = actualJsonObject.get("serial_number");
-        final Object actualRevocationDate = actualJsonObject.get("revocation_date");
-        // than
+        // then
         assertEquals(expectedCode, actualResponse.getStatus());
         assertJsonContentType(actualResponse);
-        assertEquals(expectedMessage, actualMessage);
-        assertEquals(expectedRevoked, actualStatus);
-        assertEquals(expectedSerialNumber, actualSerialNumber);
-        assertEquals(expectedRevocationDateString, actualRevocationDate);
+        assertEquals(expectedMessage, actualJsonObject.get("message"));
+        assertEquals(expectedRevoked, actualJsonObject.get("revoked"));
+        assertEquals(expectedSerialNumber, actualJsonObject.get("serial_number"));
+        assertEquals(expectedRevocationDateString, actualJsonObject.get("revocation_date"));
         verify(raMasterApiProxy);
+        assertTrue(capturedDto.hasCaptured());
+        final CertRevocationDto certRevocationMetadata = capturedDto.getValue();
+        assertEquals("CN=TestCa", certRevocationMetadata.getIssuerDN());
+        assertEquals(expectedSerialNumber, certRevocationMetadata.getCertificateSN());
+        assertEquals(Integer.valueOf(revocationReason.getDatabaseValue()), certRevocationMetadata.getReason());
+    }
+
+    /** Tests a change of invalidity date of an already revoked certificate */
+    @Test
+    public void shouldReturnProperStatusOnCertificateInvalidityDateChange() throws Exception {
+        // given
+        final int expectedCode = Status.OK.getStatusCode();
+        final String expectedMessage = "Successfully revoked";
+        final boolean expectedRevoked = true;
+        final String expectedSerialNumber = "1a2b3c";
+        final Date expectedRevocationDate = new Date();
+        final String expectedInvalidityDateString = "2023-01-02T12:34:56Z";
+        final String expectedRevocationDateString = DATE_FORMAT_ISO8601.format(expectedRevocationDate);
+        final RevocationReasons revocationReason = RevocationReasons.KEYCOMPROMISE;
+        final CertificateStatus response = new CertificateStatus("REVOKED", expectedRevocationDate.getTime(), revocationReason.getDatabaseValue(), 123456);
+        // when
+        expect(raMasterApiProxy.getCertificateStatus(anyObject(AuthenticationToken.class), anyString(), anyObject(BigInteger.class))).andReturn(response);
+        final Capture<CertRevocationDto> capturedDto = EasyMock.newCapture();
+        raMasterApiProxy.revokeCertWithMetadata(anyObject(AuthenticationToken.class), capture(capturedDto));
+        EasyMock.expectLastCall().andVoid();
+        expect(raMasterApiProxy.getCertificateStatus(anyObject(AuthenticationToken.class), anyString(), anyObject(BigInteger.class))).andReturn(response);
+        replay(raMasterApiProxy);
+        final Invocation.Builder request = server
+                .newRequest("/v1/certificate/CN=TestCa/1a2b3c/revoke")
+                .queryParam("invalidity_date", expectedInvalidityDateString)
+                .queryParam("date", expectedRevocationDateString)
+                .request();
+        final Entity<String> entity = Entity.text("");
+        final Response actualResponse = request.put(entity);
+        final String actualJsonString = actualResponse.readEntity(String.class);
+
+        final JSONObject actualJsonObject = (JSONObject) jsonParser.parse(actualJsonString);
+        // then
+        assertEquals(expectedCode, actualResponse.getStatus());
+        assertJsonContentType(actualResponse);
+        assertEquals(expectedMessage, actualJsonObject.get("message"));
+        assertEquals(expectedRevoked, actualJsonObject.get("revoked"));
+        assertEquals(expectedSerialNumber, actualJsonObject.get("serial_number"));
+        assertEquals(expectedRevocationDateString, actualJsonObject.get("revocation_date"));
+        assertEquals(expectedInvalidityDateString, actualJsonObject.get("invalidity_date"));
+        verify(raMasterApiProxy);
+        assertTrue(capturedDto.hasCaptured());
+        final CertRevocationDto certRevocationMetadata = capturedDto.getValue();
+        assertEquals("CN=TestCa", certRevocationMetadata.getIssuerDN());
+        assertEquals(expectedSerialNumber, certRevocationMetadata.getCertificateSN());
+        assertEquals(Integer.valueOf(revocationReason.getDatabaseValue()), certRevocationMetadata.getReason());
     }
 
     @Test
@@ -190,9 +294,14 @@ public class CertificateRestResourceUnitTest {
         final long expectedNextOffset = 4L;
         final long expectedNumberOfResults = 6L;
         expect(raMasterApiProxy.getCountOfCertificatesByExpirationTime(anyObject(AuthenticationToken.class), anyInt())).andReturn(10).times(1);
+
+        final Certificate testCertificate = CertTools.getCertsFromPEM(new ByteArrayInputStream(testCertPem.getBytes()), X509Certificate.class).get(0);
+        Collection<Certificate> certificates = List.of(testCertificate, testCertificate, testCertificate, testCertificate);
         expect(raMasterApiProxy.getCertificatesByExpirationTime(anyObject(AuthenticationToken.class), eq(days), eq(maxNumberOfResults), eq(offset)))
-                        .andReturn(EJBTools.wrapCertCollection(Collections.<Certificate> emptyList()));
+                        .andReturn(EJBTools.wrapCertCollection(certificates));
+
         replay(raMasterApiProxy);
+
         // when
         final Invocation.Builder request = server
                 .newRequest("/v1/certificate/expire")
@@ -226,8 +335,11 @@ public class CertificateRestResourceUnitTest {
         final long expectedNextOffset = 7L;
         final long expectedNumberOfResults = 3L;
         expect(raMasterApiProxy.getCountOfCertificatesByExpirationTime(anyObject(AuthenticationToken.class), anyInt())).andReturn(10).times(1);
+
+        final Certificate testCertificate = CertTools.getCertsFromPEM(new ByteArrayInputStream(testCertPem.getBytes()), X509Certificate.class).get(0);
+        Collection<Certificate> certificates = List.of(testCertificate, testCertificate, testCertificate, testCertificate);
         expect(raMasterApiProxy.getCertificatesByExpirationTime(anyObject(AuthenticationToken.class), eq(days), eq(maxNumberOfResults), eq(offset)))
-                        .andReturn(EJBTools.wrapCertCollection(Collections.<Certificate> emptyList()));
+                        .andReturn(EJBTools.wrapCertCollection(certificates));
         replay(raMasterApiProxy);
         // when
         final Invocation.Builder request = server
@@ -287,5 +399,68 @@ public class CertificateRestResourceUnitTest {
         final Response actualResponse = request.get();
         final int actualStatus = actualResponse.getStatus();
         assertEquals(Status.BAD_REQUEST.getStatusCode(), actualStatus);
+    }
+    
+    @Test
+    public void enrollCertificateEjbcaException() throws Exception {
+        // given
+        List<CAInfo> caInfos = new ArrayList<>();
+        caInfos.add(new X509CAInfoBuilder().setCaType(CAInfo.CATYPE_X509).setName("TestCa")
+                    .setSubjectDn("CN=TestCa").setCaId("CN=TestCa".hashCode()).build());
+        expect(raMasterApiProxy.getAuthorizedCas(anyObject(AuthenticationToken.class))).andReturn(caInfos);
+        
+        Map<Integer, String> eeProfileMap = new HashMap<>();
+        eeProfileMap.put(1, "EMPTY");
+        expect(raMasterApiProxy.getAuthorizedEndEntityProfileIdsToNameMap(anyObject(AuthenticationToken.class))).andReturn(eeProfileMap);
+        
+        Map<Integer, String> certProfileMap = new HashMap<>();
+        certProfileMap.put(1, "ENDUSER");
+        expect(raMasterApiProxy.getAuthorizedCertificateProfileIdsToNameMap(anyObject(AuthenticationToken.class))).andReturn(certProfileMap);
+        
+        expect(raMasterApiProxy.createCertificateWithEntity(anyObject(AuthenticationToken.class), anyObject(EndEntityInformation.class), 
+                                                    anyString(), anyInt(), anyInt())).andThrow(new EjbcaException("test error message"));
+        replay(raMasterApiProxy);
+        // when
+
+        enrollCertificateInvalid("test error message");
+        verify(raMasterApiProxy);
+    }
+    
+    private void enrollCertificateInvalid(String errorMessage) throws Exception {
+        try {
+            EnrollCertificateWithEntityRestRequest request = new EnrollCertificateWithEntityRestRequest();
+            request.setCertificateRequestType("PUBLICKEY");
+            request.setResponseFormat("PKCS7");
+            request.setIncludeChain(false);
+            request.setCertificateRequest(CertificateRestResourceSystemTest.PUBLIC_KEY);
+            AddEndEntityRestRequest eeRequest = new AddEndEntityRestRequest.Builder().
+                    caName("TestCa").
+                    certificateProfileName("ENDUSER").
+                    endEntityProfileName("EMPTY").
+                    username("dummy").
+                    password("foo123").
+                    subjectDn("O=NoResponseFormat,CN=dummy").
+                    token("USERGENERATED").build();
+            request.setEndEntity(eeRequest);
+
+            // Construct POST  request
+            final ObjectMapper objectMapper = objectMapperContextResolver.getContext(null);
+            final String requestBody = objectMapper.writeValueAsString(request);
+            final Entity<String> requestEntity = Entity.entity(requestBody, MediaType.APPLICATION_JSON);
+
+            // send request
+            final Invocation.Builder restRequest = server
+                    .newRequest("/v1/certificate/enroll")
+                    .request();
+            final Response actualResponse = restRequest.post(requestEntity);
+            final String actualJsonString = actualResponse.readEntity(String.class);
+            log.error(actualJsonString);
+            final int actualStatus = actualResponse.getStatus();
+            assertEquals(Status.BAD_REQUEST.getStatusCode(), actualStatus);
+            assertTrue(actualJsonString.contains(errorMessage));
+            
+        } catch (Exception e) {
+            fail("Exception while testing certificate creation from public key");
+        }
     }
 }

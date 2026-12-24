@@ -19,9 +19,9 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 
 import org.cesecore.util.Base64GetHashMap;
-
 
 
 /**
@@ -47,6 +47,8 @@ public abstract class UpgradeableDataHashMap implements IUpgradeableData, Serial
     protected LinkedHashMap<Object, Object> data;
     private boolean upgraded = false;
     public static final String VERSION = "version";
+
+    protected static final float MAP_LOAD_FACTOR = 0.75f; // expected initial capacity/loadFactor, avoiding the unnecessary resize while copy
 
 	/**
      * Creates a new UpgradeableDataHashMap object.
@@ -222,10 +224,26 @@ public abstract class UpgradeableDataHashMap implements IUpgradeableData, Serial
      */
     protected boolean getBoolean(final String key, final boolean defaultValue) {
         final Object object = data.get(key);
-        if (object == null || !(object instanceof Boolean)) {
+        if (!(object instanceof Boolean)) {
             return defaultValue;
         }
         return (Boolean) object;
+    }
+
+    protected long getLong(final String key, final long defaultValue) {
+        final Object object = data.get(key);
+        if (!(object instanceof Long)) {
+            return defaultValue;
+        }
+        return (Long) object;
+    }
+
+    protected int getInt(final String key, final int defaultValue) {
+        final Object object = data.get(key);
+        if (!(object instanceof Integer)) {
+            return defaultValue;
+        }
+        return (Integer) object;
     }
 
     /**
@@ -238,7 +256,7 @@ public abstract class UpgradeableDataHashMap implements IUpgradeableData, Serial
      */
     protected String getString(final String key, final String defaultValue) {
         final Object object = data.get(key);
-        if (object == null || !(object instanceof String)) {
+        if (!(object instanceof String)) {
             return defaultValue;
         }
         return (String) object;
@@ -254,7 +272,7 @@ public abstract class UpgradeableDataHashMap implements IUpgradeableData, Serial
      */
     protected LinkedHashMap<Object, Object> getClonedData() {
         // We need to make a deep copy of the hashmap here
-        LinkedHashMap<Object, Object> clonedData = new LinkedHashMap<>(data.size());
+        LinkedHashMap<Object, Object> clonedData = new LinkedHashMap<>((int)Math.ceil(data.size()/MAP_LOAD_FACTOR));
         for (final Entry<Object,Object> entry : data.entrySet()) {
                 Object value = entry.getValue();
                 if (value instanceof ArrayList<?>) {
@@ -266,5 +284,20 @@ public abstract class UpgradeableDataHashMap implements IUpgradeableData, Serial
         return clonedData;
     }
 
+    @Override
+    public boolean equals(Object o) {
+        if (o == null || getClass() != o.getClass()) {
+            return false;
+        }
 
+        UpgradeableDataHashMap that = (UpgradeableDataHashMap) o;
+        return upgraded == that.upgraded && Objects.equals(data, that.data);
+    }
+
+    @Override
+    public int hashCode() {
+        int result = Objects.hashCode(data);
+        result = 31 * result + Boolean.hashCode(upgraded);
+        return result;
+    }
 }

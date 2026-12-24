@@ -14,16 +14,17 @@ package org.ejbca.ui.web.admin;
 
 import java.io.IOException;
 
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.servlet.ServletException;
-import javax.servlet.http.Cookie;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.ws.rs.core.UriBuilder;
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.faces.context.FacesContext;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.ws.rs.core.UriBuilder;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.oauth.OAuthKeyInfo;
 import org.cesecore.authentication.oauth.TokenExpiredException;
@@ -35,6 +36,7 @@ import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.config.WebConfiguration;
 import org.ejbca.core.ejb.authentication.web.WebAuthenticationProviderSessionLocal;
 import org.ejbca.util.HttpTools;
+import org.ejbca.util.oauth.OAuthTools;
 
 /**
  * Servlet for invalidation of the current HTTP session.
@@ -47,19 +49,19 @@ public class LogOutServlet extends HttpServlet {
     private GlobalConfigurationSessionLocal globalConfigurationSession;
     @EJB
     private WebAuthenticationProviderSessionLocal authenticationSession;
-    
+
     private static final long serialVersionUID = 1L;
-    
+
     // JavaServlet Specification 2.5 Section 7.1.1: "...The name of the session tracking cookie must be JSESSIONID".
     private static final String SESSIONCOOKIENAME = "JSESSIONID";
     private GlobalConfiguration globalConfiguration;
-    
+
     @PostConstruct
     public void initialize() {
         globalConfiguration = (GlobalConfiguration) globalConfigurationSession
                 .getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
     }
-    
+
     @Override
     public void doPost(final HttpServletRequest request, final HttpServletResponse response) throws IOException, ServletException {
     	doGet(request, response);
@@ -73,7 +75,8 @@ public class LogOutServlet extends HttpServlet {
             OAuthConfiguration oAuthConfiguration = (OAuthConfiguration) globalConfigurationSession
                     .getCachedConfiguration(OAuthConfiguration.OAUTH_CONFIGURATION_ID);
             try {
-                AuthenticationToken authenticationToken = authenticationSession.authenticateUsingOAuthBearerToken(oAuthConfiguration, bearerToken);
+                AuthenticationToken authenticationToken = authenticationSession.authenticateUsingOAuthBearerToken(oAuthConfiguration, bearerToken,
+                        getOauthIdToken(request));
                 if (authenticationToken == null) {
                     logger.debug("Bearer token authentication failed in logout.");
                 } else {
@@ -121,12 +124,32 @@ public class LogOutServlet extends HttpServlet {
         return oauthBearerToken;
     }
 
+    private String getOauthIdToken(final HttpServletRequest httpServletRequest) {
+        final String oauthBearerToken = HttpTools.extractBearerAuthorization(httpServletRequest.getHeader(HttpTools.AUTHORIZATION_HEADER));
+        if (oauthBearerToken != null) {
+            // Can't mix an ID Token with an access token from an HTTP header (it would be insecure)
+            return null;
+        }
+        return (String) httpServletRequest.getSession(true).getAttribute("ejbca.id.token");
+    }
+
     private String getRedirectUri() {
-        String baseUrl = globalConfiguration.getBaseUrl(
-                "https",
-                WebConfiguration.getHostName(),
-                WebConfiguration.getPublicHttpsPort()
-        ) + "ra/";
-        return baseUrl + "logout.xhtml";
+        HttpServletRequest request = (HttpServletRequest) FacesContext.getCurrentInstance()
+                .getExternalContext().getRequest();
+        String redirectUri = request.getRequestURL().toString();
+
+        OAuthConfiguration oAuthConfiguration = (OAuthConfiguration) globalConfigurationSession
+                .getCachedConfiguration(OAuthConfiguration.OAUTH_CONFIGURATION_ID);
+        if (!OAuthTools.isHostnameAllowed(redirectUri, oAuthConfiguration)) {
+            logger.info("Hostname in redirect URI is not in the allowed hostname list: " + redirectUri);
+            String baseUrl = globalConfiguration.getBaseUrl(
+                    "https",
+                    WebConfiguration.getHostName(),
+                    WebConfiguration.getPublicHttpsPort()
+            ) + "ra/";
+            return baseUrl + "logout.xhtml";
+        }
+
+        return redirectUri;
     }
 }

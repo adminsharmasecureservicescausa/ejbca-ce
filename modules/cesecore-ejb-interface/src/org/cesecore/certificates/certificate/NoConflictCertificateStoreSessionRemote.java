@@ -12,12 +12,10 @@
  *************************************************************************/
 package org.cesecore.certificates.certificate;
 
-import javax.ejb.Remote;
+import jakarta.ejb.Remote;
 
 /**
  * Remote interface for {@link NoConflictCertificateStoreSession}.
- * 
- * @version $Id$
  */
 @Remote
 public interface NoConflictCertificateStoreSessionRemote extends NoConflictCertificateStoreSession {

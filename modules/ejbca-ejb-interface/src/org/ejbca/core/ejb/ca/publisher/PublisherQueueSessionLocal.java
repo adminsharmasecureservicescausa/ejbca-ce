@@ -15,8 +15,8 @@ package org.ejbca.core.ejb.ca.publisher;
 import java.util.Collection;
 import java.util.List;
 
-import javax.ejb.CreateException;
-import javax.ejb.Local;
+import jakarta.ejb.CreateException;
+import jakarta.ejb.Local;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
@@ -50,6 +50,12 @@ public interface PublisherQueueSessionLocal {
 
     /** Removes an entry from the publisher queue. */
     void removeQueueData(String pk);
+
+	/** Removes all entries with given publisherId from the queue. */
+	void removeQueueDataByPublisherId(int publisherId);
+
+	/** Publishes an entry from the publisher queue. */
+	PublishingResult publishQueueData(AuthenticationToken authenticationToken, String pk, BasePublisher publisher);
 
     /**
      * Finds all entries with status PublisherQueueData.STATUS_PENDING for a
@@ -126,9 +132,10 @@ public interface PublisherQueueSessionLocal {
      * 
      * @param admin the administrator that must be authorized for publishing
      * @param publisher the publisher to publish to
+     * @param maxNumberOfJobs a long value describing how many jobs to do as max. Hard capped at 200 000.
      * @return how many publishing operations that succeeded and failed 
      */
-    PublishingResult plainFifoTryAlwaysLimit100EntriesOrderByTimeCreated(AuthenticationToken admin, BasePublisher publisher);
+    PublishingResult plainFifoTryAlwaysLimit100EntriesOrderByTimeCreated(AuthenticationToken admin, BasePublisher publisher, final long maxNumberOfJobs);
 
     
     /** Publishers do not run a part of regular transactions and expect to run in auto-commit mode. */

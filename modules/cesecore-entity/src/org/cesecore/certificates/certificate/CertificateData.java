@@ -17,30 +17,32 @@ import java.security.PublicKey;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.util.Date;
-import java.util.List;
 
-import javax.persistence.ColumnResult;
-import javax.persistence.Entity;
-import javax.persistence.EntityManager;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Query;
-import javax.persistence.SqlResultSetMapping;
-import javax.persistence.SqlResultSetMappings;
-import javax.persistence.Table;
-import javax.persistence.Transient;
+import jakarta.persistence.ColumnResult;
+import jakarta.persistence.Entity;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.SqlResultSetMapping;
+import jakarta.persistence.SqlResultSetMappings;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
-import org.apache.commons.lang.ObjectUtils;
-import org.apache.commons.lang.StringUtils;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.KeyTools;
+
+import org.apache.commons.lang3.ObjectUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
+import org.cesecore.certificates.certificate.ssh.SshCertificate;
 import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.dbprotection.DatabaseProtectionException;
 import org.cesecore.dbprotection.ProtectionStringBuilder;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+import org.cesecore.util.LogRedactionUtils;
+import org.cesecore.util.SshCertificateUtils;
 
 /**
  * Representation of a certificate and related information.
@@ -53,8 +55,10 @@ import org.cesecore.util.StringTools;
                 @ColumnResult(name = "serialNumber"),
                 @ColumnResult(name = "expireDate"),
                 @ColumnResult(name = "revocationDate"),
-                @ColumnResult(name = "revocationReason") }),
+                @ColumnResult(name = "revocationReason"),
+                @ColumnResult(name = "invalidityDate")}),
         @SqlResultSetMapping(name = "CertificateInfoSubset", columns = {
+                @ColumnResult(name = "fingerprint"),
                 @ColumnResult(name = "issuerDN"),
                 @ColumnResult(name = "subjectDN"),
                 @ColumnResult(name = "cAFingerprint"),
@@ -100,8 +104,12 @@ public class CertificateData extends BaseCertificateData implements Serializable
 
     private static final Logger log = Logger.getLogger(CertificateData.class);
 
-    private static final int LATEST_PROTECT_VERSON = 6;
+    private static final int LATEST_PROTECT_VERSON = 7;
 
+    // These are data fields that map to columns in the database
+    // Note that getters and setters for these must return/set the exact column value and not do modifications, otherwise it may lead to 
+    // org.hibernate.StaleObjectStateException
+    // If a get-value need to be modified another Transient method should be added, setters must be "pure" due to how hibernate works
     private String issuerDN;
     private String subjectDN;
     private String subjectAltName = null;  // @since EJBCA 6.6.0
@@ -112,6 +120,7 @@ public class CertificateData extends BaseCertificateData implements Serializable
     private String serialNumber;
     private Long notBefore = null;  // @since EJBCA 6.6.0
     private long expireDate = 0;
+    private Long invalidityDate = -1L; // @since EJBCA 7.12.0
     private long revocationDate = 0;
     private int revocationReason = 0;
     private String base64Cert;
@@ -129,17 +138,18 @@ public class CertificateData extends BaseCertificateData implements Serializable
     
     /**
      * Entity holding info about a certificate. Create by sending in the certificate, which extracts (from the cert) fingerprint (primary key),
-     * subjectDN, issuerDN, serial number, expiration date. Status, Type, CAFingerprint, revocationDate and revocationReason are set to default values
-     * (CERT_UNASSIGNED, USER_INVALID, null, null and REVOCATION_REASON_UNSPECIFIED) and should be set using the respective set-methods.
+     * subjectDN, issuerDN, serial number, expiration date. Status, Type, CAFingerprint, invalidityDate, revocationDate and revocationReason are set to default values
+     * (CERT_UNASSIGNED, USER_INVALID, null, null, null and REVOCATION_REASON_UNSPECIFIED) and should be set using the respective set-methods.
      *
      * NOTE! Never use this constructor without considering the useBase64CertTable below!
      *
      * @param certificate the (X509)Certificate to be stored in the database. If the property "database.useSeparateCertificateTable" is true then it should be null.
      * @param enrichedpubkey possibly an EC public key enriched with the full set of parameters, if the public key in the certificate does not have
-     *            parameters. Can be null if RSA or certificate public key contains all parameters.
+     *            parameters. Can be null if RSA or PQC or certificate public key contains all parameters. Only used for generating Subject Key ID,
+     *            so the alternative public key is not needed here.
      * @param username the username in UserData to map the certificate to
      * @param cafp CA certificate fingerprint, can be null
-     * @param certificateRequest the certificate request used to issue this certificate, or null, as Base64 encoded string, with line breaks, like org.cesecore.util.Base64.encode(csr.getEncoded()), StandardCharsets.UTF_8)
+     * @param certificateRequest the certificate request used to issue this certificate, or null, as Base64 encoded string, with line breaks, like com.keyfactor.util.Base64.encode(csr.getEncoded()), StandardCharsets.UTF_8)
      * @param status status of the certificate, active, revoked etcc, i.e. CertificateConstants.CERT_ACTIVE etc
      * @param type the user type the certificate belongs to, i.e. EndEntityTypes.USER_ENDUSER etc
      * @param certprofileid certificate profile id, can be 0 for "no profile"
@@ -162,13 +172,13 @@ public class CertificateData extends BaseCertificateData implements Serializable
             setFingerprint(fp);
 
             // Make sure names are always looking the same
+            // TODO: ECA-9184
             setSubjectDN(CertTools.getSubjectDN(certificate));
             setIssuerDN(CertTools.getIssuerDN(certificate));
-            if (storeSubjectAltName) {
-                setSubjectAltName(CertTools.getSubjectAlternativeName(certificate));
-            }
-            if (log.isDebugEnabled()) {
-                log.debug("Creating CertificateData, subjectDN=" + getSubjectDnNeverNull() + ", subjectAltName=" + getSubjectAltNameNeverNull() + ", issuer=" + getIssuerDN() + ", fingerprint=" + fp+", storeSubjectAltName="+storeSubjectAltName);
+            if (storeSubjectAltName && !certificate.getType().equalsIgnoreCase(SshCertificate.CERTIFICATE_TYPE) ) {
+                setSubjectAltName(DnComponents.getSubjectAlternativeName(certificate));
+            } else if (certificate.getType().equalsIgnoreCase(SshCertificate.CERTIFICATE_TYPE)) {
+                setSubjectAltName(SshCertificateUtils.createSanForStorage((SshCertificate) certificate));
             }
             setSerialNumber(CertTools.getSerialNumber(certificate).toString());
 
@@ -184,12 +194,16 @@ public class CertificateData extends BaseCertificateData implements Serializable
                 setNotBefore(notBefore.getTime());
             }
             setExpireDate(CertTools.getNotAfter(certificate));
+            setInvalidityDate(-1L);
             setRevocationDate(-1L);
             setRevocationReason(RevokedCertInfo.NOT_REVOKED);
             setUpdateTime(updatetime); // (new Date().getTime());
             setCertificateProfileId(certprofileid);
             setEndEntityProfileId(endEntityProfileId);
             setCrlPartitionIndex(crlPartitionIndex);
+            if (log.isDebugEnabled()) {
+                log.debug("Creating CertificateData, subjectDN=" + getLogSafeSubjectDn()  + ", subjectAltName=" + getLogSafeSubjectAltName() + ", issuer=" + getIssuerDN() + ", fingerprint=" + fp+", storeSubjectAltName="+storeSubjectAltName);
+            }
             // Create a key identifier
             PublicKey pubk = certificate.getPublicKey();
             if (enrichedpubkey != null) {
@@ -238,6 +252,7 @@ public class CertificateData extends BaseCertificateData implements Serializable
         setCaFingerprint(copy.getCaFingerprint());
         setNotBefore(copy.getNotBefore());
         setExpireDate(copy.getExpireDate());
+        setInvalidityDate(copy.getInvalidityDate());
         setRevocationDate(copy.getRevocationDate());
         setRevocationReason(copy.getRevocationReason());
         setUpdateTime(copy.getUpdateTime());
@@ -296,6 +311,15 @@ public class CertificateData extends BaseCertificateData implements Serializable
     public String getSubjectAltNameNeverNull() {
         final String subjectAltName = getSubjectAltName();
         return subjectAltName == null ? "" : subjectAltName;
+    }
+    
+    @Transient
+    public String getLogSafeSubjectAltName() {
+        if (endEntityProfileId != null) {
+            return LogRedactionUtils.getSubjectAltNameLogSafe(getSubjectAltNameNeverNull(), endEntityProfileId);
+        } else {
+            return LogRedactionUtils.getSubjectAltNameLogSafe(getSubjectAltNameNeverNull());
+        }
     }
 
     @Override
@@ -364,6 +388,24 @@ public class CertificateData extends BaseCertificateData implements Serializable
     @Override
     public void setExpireDate(long expireDate) {
         this.expireDate = expireDate;
+    }
+
+    /** This method is needed because the invalidityDate column was added in EJBCA 7.12 and the column value will be null
+     * for existing certificates. 
+     * @return Invalidity date if it was saved or -1 of not set. */
+    @Transient
+    public Long getInvalidityDateNeverNull() {
+        return invalidityDate == null ? -1L : invalidityDate;
+    }
+
+    @Override
+    public Long getInvalidityDate() {
+        return invalidityDate;
+    }
+
+    @Override
+    public void setInvalidityDate(Long invalidityDate) {
+        this.invalidityDate = invalidityDate;
     }
 
     @Override
@@ -531,12 +573,12 @@ public class CertificateData extends BaseCertificateData implements Serializable
     
     @Override
     public void setIssuer(String dn) {
-        setIssuerDN(CertTools.stringToBCDNString(dn));
+        setIssuerDN(DnComponents.stringToBCDNString(dn));
     }
 
     @Override
     public void setSubject(String dn) {
-        setSubjectDN(CertTools.stringToBCDNString(dn));
+        setSubjectDN(DnComponents.stringToBCDNString(dn));
     }
 
     @Override
@@ -631,7 +673,7 @@ public class CertificateData extends BaseCertificateData implements Serializable
         if (!fingerprint.equals(certificateData.fingerprint)) {
             return false;
         }
-        if (!StringUtils.equals(cAFingerprint, certificateData.cAFingerprint)) {
+        if (!Strings.CS.equals(cAFingerprint, certificateData.cAFingerprint)) {
             return false;
         }
         if (!equalsStatus(certificateData, strictStatus)) {
@@ -655,16 +697,19 @@ public class CertificateData extends BaseCertificateData implements Serializable
         if (expireDate != certificateData.expireDate) {
             return false;
         }
+        if (!ObjectUtils.getIfNull(invalidityDate, -1L).equals(ObjectUtils.getIfNull(certificateData.invalidityDate, -1L))) {
+            return false;
+        }
         if (revocationDate != certificateData.revocationDate) {
             return false;
         }
         if (revocationReason != certificateData.revocationReason) {
             return false;
         }
-        if (!StringUtils.equals(username, certificateData.username)) {
+        if (!Strings.CS.equals(username, certificateData.username)) {
             return false;
         }
-        if (!StringUtils.equals(tag, certificateData.tag)) {
+        if (!Strings.CS.equals(tag, certificateData.tag)) {
             return false;
         }
         if (certificateProfileId == null && certificateData.certificateProfileId != null) {
@@ -682,19 +727,19 @@ public class CertificateData extends BaseCertificateData implements Serializable
                 return false;
             }
         }
-        if (!ObjectUtils.defaultIfNull(crlPartitionIndex, 0).equals(ObjectUtils.defaultIfNull(certificateData.crlPartitionIndex, 0))) {
+        if (!ObjectUtils.getIfNull(crlPartitionIndex, 0).equals(ObjectUtils.getIfNull(certificateData.crlPartitionIndex, 0))) {
             return false;
         }
         if (updateTime != certificateData.updateTime) {
             return false;
         }
-        if (!StringUtils.equals(subjectAltName, certificateData.subjectAltName)) {
+        if (!Strings.CS.equals(subjectAltName, certificateData.subjectAltName)) {
             return false;
         }
-        if (!StringUtils.equals(certificateRequest, certificateData.certificateRequest)) {
+        if (!Strings.CS.equals(certificateRequest, certificateData.certificateRequest)) {
             return false;
         }
-        if (!StringUtils.equals(accountBindingId, certificateData.accountBindingId)) {
+        if (!Strings.CS.equals(accountBindingId, certificateData.accountBindingId)) {
             return false;
         }
         return true;
@@ -706,49 +751,6 @@ public class CertificateData extends BaseCertificateData implements Serializable
     }
 
     //
-    // Search functions (deprecated, use methods in CertificateDataSession instead)
-    //
-
-    /** @deprecated Since 6.13.0. Use method in CertificateDataSession instead */
-    @Deprecated
-    public static CertificateData findByFingerprint(EntityManager entityManager, String fingerprint) {
-        return entityManager.find(CertificateData.class, fingerprint);
-    }
-
-    /**
-     * Get next batchSize row ordered by fingerprint. Used by OcspMonitoringTool.
-     *
-     * @param certificateProfileId
-     * @param currentFingerprint
-     * @param batchSize
-     * @return List of certificates
-     */
-    @SuppressWarnings("unchecked")
-    public static List<CertificateData> getNextBatch(EntityManager entityManager, int certificateProfileId, String currentFingerprint, int batchSize) {
-        final Query query = entityManager
-                .createQuery("SELECT a FROM CertificateData a WHERE a.fingerprint>:currentFingerprint AND a.certificateProfileId=:certificateProfileId ORDER BY a.fingerprint ASC");
-        query.setParameter("certificateProfileId", certificateProfileId);
-        query.setParameter("currentFingerprint", currentFingerprint);
-        query.setMaxResults(batchSize);
-        return query.getResultList();
-    }
-
-    /** Returns the number of entries with the given certificate profile. Used by OcspMonitoringTool. */
-    public static long getCount(EntityManager entityManager, int certificateProfileId) {
-        final Query countQuery = entityManager
-                .createQuery("SELECT COUNT(a) FROM CertificateData a WHERE a.certificateProfileId=:certificateProfileId");
-        countQuery.setParameter("certificateProfileId", certificateProfileId);
-        return ((Long) countQuery.getSingleResult()).longValue(); // Always returns a result
-    }
-
-    /** Returns a list of Certificate Profile IDs that are used in certificates. Used by OcspMonitoringTool. */
-    @SuppressWarnings("unchecked")
-    public static List<Integer> getUsedCertificateProfileIds(EntityManager entityManager) {
-        final Query query = entityManager.createQuery("SELECT DISTINCT a.certificateProfileId FROM CertificateData a ORDER BY a.certificateProfileId");
-        return query.getResultList();
-    }
-    
-    //
     // Start Database integrity protection methods
     //
 
@@ -759,6 +761,10 @@ public class CertificateData extends BaseCertificateData implements Serializable
         // What is important to protect here is the data that we define, id, name and certificate profile data
         // rowVersion is automatically updated by JPA, so it's not important, it is only used for optimistic locking
         protectionStringBuilder.append(getFingerprint()).append(getIssuerDN());
+        if (version >= 7 ) {
+            // In version 7 (EJBCA 7.12.0) the invalidityDate column is added
+            protectionStringBuilder.append(getInvalidityDateNeverNull());
+        }
         if (version > 6) {
         	// In version 6 (EJBCA 7.5.0) the accountBindingId column is added
             protectionStringBuilder.append(getAccountBindingId());

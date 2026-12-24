@@ -21,22 +21,22 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Properties;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
+import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CAInfo;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.util.CertTools;
 import org.ejbca.core.protocol.ws.client.gen.EjbcaException_Exception;
 import org.ejbca.core.protocol.ws.client.gen.KeyValuePair;
 import org.ejbca.ui.cli.ErrorAdminCommandException;
 import org.ejbca.ui.cli.IAdminCommand;
 import org.ejbca.ui.cli.IllegalAdminCommandException;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+
 
 /**
  * Creates new CA
- *
- * @version $Id$
  */
 public class CreateCACommand extends EJBCAWSRABaseCommand implements IAdminCommand{
 
@@ -78,7 +78,7 @@ public class CreateCACommand extends EJBCAWSRABaseCommand implements IAdminComma
             String cadn = args[ARG_CADN];
             String catype = args[ARG_CATYPE];
             String validityString = args[ARG_VALIDITY_IN_DAYS];
-            String certprofile = StringUtils.equalsIgnoreCase(args[ARG_CERT_PROFILE], "null")? null : args[ARG_CERT_PROFILE];
+            String certprofile = Strings.CI.equals(args[ARG_CERT_PROFILE], "null")? null : args[ARG_CERT_PROFILE];
             String signalg = args[ARG_SIGN_ALG];
             int signedByCAId = Integer.parseInt(args[ARG_SIGNED_BY_CAID]);
             String cryptotokenName = args[ARG_CRYPTOTOKEN_NAME];
@@ -151,8 +151,35 @@ public class CreateCACommand extends EJBCAWSRABaseCommand implements IAdminComma
         getPrintStream().println("The policy ID can be 'null' if no Certificate Policy extension should be present, or\nobjectID as '2.5.29.32.0' or objectID and cpsurl "
                 + "as \"2.5.29.32.0 http://foo.bar.com/mycps.txt\". You can add multiple policies such as "
                 + "\"2.5.29.32.0 http://foo.bar.com/mycps.txt 1.1.1.1.1 http://foo.bar.com/111cps.txt\".");
+        getPrintStream().println();
+        getPrintStream().println("The properties file should follow the java 'key=value' properties files format.  The following fields can be set:");
+        getPrintStream().println(sortAndWrap(CAConstants.CA_PROPERTY_FIELD_NAMES, 80, 2));
     }
     
+    static private String sortAndWrap(String[] words, int width, int leftPad) {
+        String[] sortedWords = words.clone();
+        java.util.Arrays.sort(sortedWords);
+        String out = "";
+        String line = "";
+        String padString = "";
+        for (int i = 0; i < leftPad; ++i)
+            padString += " ";
+        for (String word : sortedWords) {
+            if (line.equals("") || line.length() + word.length() < width - leftPad + 1)
+                if (line.equals(""))
+                    line += word;
+                else
+                    line += " " + word;
+            else {
+                out += padString + line + "\n";
+                line = word;
+            }
+        }
+        if (!line.equals(""))
+            out += padString + line + "\n";
+        return out;
+    }
+
     private ArrayList<KeyValuePair> getKeyValuePairListFromProperties(Properties properties) {
         ArrayList<KeyValuePair> kvlist = new ArrayList<KeyValuePair>();
         Iterator<Object> itr = properties.keySet().iterator();

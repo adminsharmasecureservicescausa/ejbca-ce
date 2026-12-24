@@ -15,19 +15,18 @@ package org.ejbca.ui.web.jsf.configuration;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 
-import javax.faces.application.Application;
-import javax.faces.context.FacesContext;
+import java.io.Serializable;
+
+import jakarta.faces.application.Application;
+import jakarta.faces.context.FacesContext;
 
 /**
  * Interface used to integrate the old jsp framework with the new JSF one.
  *
  * Contains methods for such things as language, themes ext
  *
- * @version $Id$
  */
-public interface EjbcaJSFHelper {
-
-    void setEjbcaWebBean(EjbcaWebBean ejbcawebbean);
+public interface EjbcaJSFHelper extends Serializable {
 
     /** Returns the EJBCA version */
     String getEjbcaVersion();
@@ -68,11 +67,14 @@ public interface EjbcaJSFHelper {
     static EjbcaJSFHelper getBean(){
         FacesContext context = FacesContext.getCurrentInstance();
         Application app = context.getApplication();
-        EjbcaJSFHelper value = app.evaluateExpressionGet(context, "#{web}", EjbcaJSFHelper.class);
-        return value;
+        return app.evaluateExpressionGet(context, "#{web}", EjbcaJSFHelper.class);
     }
 
     /** @return true if the client browser has identified itself as a legacy Internet Explorer 10 (or earlier) */
     boolean isLegacyInternetExplorer();
 
+    /**
+     * Returns the current year for the copyright notice.
+     */
+    int getCurrentYear();
 }

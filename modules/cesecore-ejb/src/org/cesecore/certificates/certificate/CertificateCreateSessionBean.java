@@ -12,36 +12,21 @@
  *************************************************************************/
 package org.cesecore.certificates.certificate;
 
-import java.io.IOException;
-import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
-import java.security.NoSuchProviderException;
-import java.security.PublicKey;
-import java.security.SignatureException;
-import java.security.cert.CRLException;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateEncodingException;
-import java.security.cert.X509Certificate;
-import java.util.Arrays;
-import java.util.Collection;
-import java.util.Date;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ExecutorService;
-
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.ejb.EJBException;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-
-import org.apache.commons.lang.StringUtils;
+import com.keyfactor.ErrorCode;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.ejb.EJBException;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.DERBitString;
 import org.bouncycastle.asn1.x509.Extensions;
@@ -53,7 +38,6 @@ import org.bouncycastle.oer.its.ieee1609dot2.basetypes.PublicVerificationKey;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.ErrorCode;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.enums.EventTypes;
 import org.cesecore.audit.enums.ModuleTypes;
@@ -71,6 +55,7 @@ import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CAOfflineException;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.ca.CertificateGenerationParams;
+import org.cesecore.certificates.ca.ChimeraCa;
 import org.cesecore.certificates.ca.IllegalNameException;
 import org.cesecore.certificates.ca.IllegalValidityException;
 import org.cesecore.certificates.ca.InvalidAlgorithmException;
@@ -90,6 +75,7 @@ import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
 import org.cesecore.certificates.certificate.request.ResponseMessageUtils;
 import org.cesecore.certificates.certificate.request.ResponseStatus;
+import org.cesecore.certificates.certificate.request.SimpleRequestMessage;
 import org.cesecore.certificates.certificateprofile.CertificateProfile;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.certificates.certificatetransparency.CTAuditLogCallback;
@@ -101,25 +87,44 @@ import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 import org.cesecore.certificates.endentity.ExtendedInformation;
+import org.cesecore.config.GlobalCtConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
+import org.cesecore.configuration.LogRedactionConfigurationCache;
 import org.cesecore.internal.InternalResources;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.keys.token.CryptoToken;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.util.KeyTools;
 import org.cesecore.keys.validation.IssuancePhase;
 import org.cesecore.keys.validation.KeyValidatorSessionLocal;
 import org.cesecore.keys.validation.ValidationException;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
-import org.cesecore.util.EJBTools;
+import org.cesecore.util.LogRedactionUtils;
+
+import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.InvalidKeyException;
+import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.SignatureException;
+import java.security.cert.CRLException;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateEncodingException;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
 
 /**
  * Session bean for creating certificates.
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CertificateCreateSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class CertificateCreateSessionBean implements CertificateCreateSessionLocal, CertificateCreateSessionRemote {
 
@@ -170,21 +175,66 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
             final CAToken catoken = ca.getCAToken();
             final CryptoToken cryptoToken = cryptoTokenManagementSession.getCryptoToken(catoken.getCryptoTokenId());
             final String alias;
-            final Collection<Certificate> cachain;
-            final Certificate cacert;
-            if (ca.getUseNextCACert(requestMessage)) {
-                alias = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT);
-                cachain = ca.getRolloverCertificateChain();
-                cacert = cachain.iterator().next();
-            } else {
-                alias = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN);
-                cachain = ca.getCertificateChain();
-                cacert = ca.getCACertificate();
+            Collection<Certificate> cachain = new ArrayList<>();
+            Certificate cacert = null;
+            PrivateKey signingKey = null;
+            if (ca.getCAType() != CAInfo.CATYPE_PROXY) {
+                if (ca.getUseNextCACert(requestMessage)) {
+                    alias = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN_NEXT);
+                    cachain = ca.getRolloverCertificateChain();
+                    cacert = cachain.iterator().next();
+                } else {
+                    alias = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN);
+                    cachain = ca.getCertificateChain();
+                    cacert = ca.getCACertificate();
+                }
+                signingKey = cryptoToken.getPrivateKey(alias);
             }
             // See if we need some key material to decrypt request
+            String signatureProviderName = cryptoToken == null ? null : cryptoToken.getEncProviderName();
+            String signatureAlgorithm = null;
+            if (ca != null && ca.getCAToken() != null) {
+                signatureAlgorithm = ca.getCAToken().getSignatureAlgorithm();
+            }
             if (requestMessage.requireKeyInfo()) {
-                // You go figure...scep encrypts message with the public CA-cert
-                requestMessage.setKeyInfo(cacert, cryptoToken.getPrivateKey(alias), cryptoToken.getEncProviderName());
+                if (requestMessage.getEncryptionCryptoTokenId() != null) {
+                    // SCEP message encrypted by dedicated encryption key
+                    int cryptoTokenId = requestMessage.getEncryptionCryptoTokenId();
+                    log.debug("decrypting scep message using token: " + cryptoTokenId);
+                    String encryptionKeyAlias = requestMessage.getEncryptionKeyAlias();
+                    log.debug("decrypting scep message using key: " + encryptionKeyAlias);
+                    var encryptionPrivateKey = cryptoTokenManagementSession.getCryptoToken(cryptoTokenId).getPrivateKey(encryptionKeyAlias);
+                    requestMessage.setKeyInfo(null, encryptionPrivateKey, encryptionKeyAlias);
+                } else {
+                    // You go figure...scep encrypts message with the public CA-cert
+                    requestMessage.setKeyInfo(cacert, signingKey, signatureProviderName);
+                }
+
+                Integer signingCryptoTokenId = requestMessage.getSigningCryptoTokenId();
+                if (signingCryptoTokenId != null) {
+                    // SCEP response should be signed by dedicated signing key.  Return it in the response's chain of trust
+                    var signingCertificate = requestMessage.getSigningCertificate();
+                    if (signingCertificate == null) {
+                        signingCertificate = requestMessage.getSigningCertificates().get(ca.getName());
+                    }
+                            
+                    if (signingCertificate != null) {
+                        log.debug("adding signing certificate to chain: " + ((X509Certificate) signingCertificate).getSubjectX500Principal());
+                        var caChainWithSigningCert = new java.util.ArrayList<Certificate>();
+                        caChainWithSigningCert.add(signingCertificate);
+                        caChainWithSigningCert.addAll(cachain);
+                        cachain = caChainWithSigningCert;
+                    }
+                    // set it as the signingKey instead of the CA's key set above
+                    CryptoToken signingCryptoToken = cryptoTokenManagementSession.getCryptoToken(signingCryptoTokenId);
+                    String signingKeyAlias = requestMessage.getSigningKeyAlias();
+                    if (log.isDebugEnabled()) {
+                        log.debug("Signing certificate response with token: " + signingCryptoTokenId + " key: " + signingKeyAlias);
+                    }
+                    signingKey = signingCryptoToken.getPrivateKey(signingKeyAlias);
+                    signatureProviderName = signingCryptoToken.getEncProviderName();
+                    signatureAlgorithm = "SHA256WithRSA";
+                }
             }
             // Verify the request
             final PublicKey reqpk;
@@ -221,19 +271,30 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                 }
             }
             String sequence = null;
-            byte[] ki = requestMessage.getRequestKeyInfo();
-            // CVC sequence is only 5 characters, don't fill with a lot of garbage here, it must be a readable string
-            if ((ki != null) && (ki.length > 0) && (ki.length < 10) ) {
-                final String str = new String(ki);
-                // A cvc sequence must be ascii printable, otherwise it's some binary data
-                if (StringUtils.isAsciiPrintable(str)) {
-                    sequence = new String(ki);                  
+
+            if (CAInfo.CATYPE_CVC == ca.getCAType() &&
+                    endEntityInformation.getExtendedInformation() != null &&
+                    endEntityInformation.getExtendedInformation().getSequenceNumber() != null &&
+                    requestMessage instanceof SimpleRequestMessage) {
+                sequence = endEntityInformation.getExtendedInformation().getSequenceNumber();
+                if (sequence.length() > 5) {
+                    throw new CertificateCreateException(ErrorCode.FIELD_VALUE_NOT_VALID, "Certificate serial number is too long for CVC type certificate.");
+                }
+            } else {
+                byte[] ki = requestMessage.getRequestKeyInfo();
+                // CVC sequence is only 5 characters, don't fill with a lot of garbage here, it must be a readable string
+                if ((ki != null) && (ki.length > 0) && (ki.length < 10)) {
+                    final String str = new String(ki);
+                    // A cvc sequence must be ascii printable, otherwise it's some binary data
+                    if (StringUtils.isAsciiPrintable(str)) {
+                        sequence = new String(ki);
+                    }
                 }
             }
-            
+
             CertificateDataWrapper certWrapper = createCertificate(admin, endEntityInformation, ca, requestMessage, reqpk, keyusage, notBefore, notAfter, exts, sequence, certGenParams, updateTime);
-            // Create the response message with all nonces and checks etc            
-            ret = ResponseMessageUtils.createResponseMessage(responseClass, requestMessage, cachain, cryptoToken.getPrivateKey(alias), cryptoToken.getEncProviderName());
+            // Create the response message with all nonces and checks etc
+            ret = ResponseMessageUtils.createResponseMessage(responseClass, requestMessage, cachain, signingKey, signatureAlgorithm, signatureProviderName);
             ResponseStatus status = ResponseStatus.SUCCESS;
             FailInfo failInfo = null;
             String failText = null;
@@ -255,7 +316,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                 ret.setFailInfo(failInfo);
                 ret.setFailText(failText);
             }
-            ret.create();          
+            ret.create();
         } catch (InvalidKeyException e) {
             throw new CertificateCreateException(ErrorCode.INVALID_KEY, e);
         } catch (NoSuchAlgorithmException e) {
@@ -311,7 +372,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
 
     /**
      * Help Method that extracts the CA specified in the request.
-     * 
+     *
      * @throws AuthorizationDeniedException
      * @throws CADoesntExistsException
      */
@@ -335,16 +396,16 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
         }
         return ca;
     }
-    
+
     @Override
     public ITSCertificate createItsCertificate(final AuthenticationToken admin, final EndEntityInformation endEntityInformation, final ECA ca,
             Builder certificateBuilder, CertificateId certifcateId, PublicVerificationKey verificationKey) throws AuthorizationDeniedException, CryptoTokenOfflineException, CertificateCreateException {
-        
+
         if (!authorizationSession.isAuthorized(admin, StandardRules.CREATECERT.resource(), StandardRules.CAACCESS.resource() + ca.getCAId())) {
             final String msg = intres.getLocalizedMessage("createcert.notauthorized", admin.toString(), ca.getCAId());
             throw new AuthorizationDeniedException(msg);
         }
-        
+
         try {
         // Audit log that we received the request
         final Map<String, Object> details = new LinkedHashMap<String, Object>();
@@ -367,14 +428,17 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
 
         final int certProfileId = endEntityInformation.getCertificateProfileId();
         final CertificateProfile certProfile = getCertificateProfile(certProfileId, ca.getCAId());
-        
-        ITSCertificate cert = ca.generateExplicitItsCertificate(cryptoToken, endEntityInformation, verificationKey, null, null, certProfile, certificateBuilder, certifcateId, null);        
+
+        ITSCertificate cert = ca.generateExplicitItsCertificate(cryptoToken, endEntityInformation, verificationKey, null, null, certProfile, certificateBuilder, certifcateId, null);
 
         // Audit log that we issued the certificate
         final Map<String, Object> issuedetails = new LinkedHashMap<String, Object>();
         issuedetails.put("certprofile", endEntityInformation.getCertificateProfileId());
         try {
-            issuedetails.put("cert", new String(Base64.encode(cert.getEncoded(), false)));
+            if (!LogRedactionConfigurationCache.INSTANCE.
+                getLogRedactionConfiguration(endEntityInformation.getEndEntityProfileId()).isRedactPii()) {
+                issuedetails.put("cert", new String(Base64.encode(cert.getEncoded(), false)));
+            }
         } catch (IOException e) {
             //Should not be able to happen at this point
             throw new IllegalStateException();
@@ -393,10 +457,33 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
             throws AuthorizationDeniedException, IllegalNameException, CustomCertificateSerialNumberException, CertificateCreateException,
             CertificateRevokeException, CertificateSerialNumberException, CryptoTokenOfflineException, IllegalKeyException,
             CertificateExtensionException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException, CTLogException {
-        if (log.isTraceEnabled()) {
-            log.trace(">createCertificate(EndEntityInformation, CA, X500Name, pk, ku, notBefore, notAfter, extesions, sequence)");
+
+        PublicKey altPk = null;
+        if (request != null){
+            if(request instanceof PKCS10RequestMessage) {
+                PKCS10RequestMessage pkcs10RequestMessage = (PKCS10RequestMessage) request;
+                altPk = pkcs10RequestMessage.getAlternativePublicKey();
+                if (altPk != null) {
+                    log.debug("Retrieved alternate public key from CSR.");
+                }
+            }
         }
-        
+
+        return createCertificate(admin, endEntityInformation, ca, request, pk, altPk, keyusage, notBefore, notAfter, extensions, sequence,
+                certGenParams, updateTime);
+    }
+
+    @Override
+    public CertificateDataWrapper createCertificate(final AuthenticationToken admin, final EndEntityInformation endEntityInformation, final CA ca,
+            final RequestMessage request, final PublicKey pk, PublicKey altPK, final int keyusage, final Date notBefore, final Date notAfter,
+            final Extensions extensions, final String sequence, CertificateGenerationParams certGenParams, final long updateTime)
+            throws AuthorizationDeniedException, IllegalNameException, CustomCertificateSerialNumberException, CertificateCreateException,
+            CertificateRevokeException, CertificateSerialNumberException, CryptoTokenOfflineException, IllegalKeyException,
+            CertificateExtensionException, IllegalValidityException, CAOfflineException, InvalidAlgorithmException, CTLogException {
+        if (log.isTraceEnabled()) {
+            log.trace(">createCertificate(EndEntityInformation, CA, X500Name, pk, altPK, ku, notBefore, notAfter, extesions, sequence)");
+        }
+
         // Even though CA is passed as an argument to this method, we do check authorization on that.
         // To make sure we properly log authorization checks needed to issue a cert.
         // We need to check that admin have rights to create certificates, and have access to the CA
@@ -407,11 +494,12 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
 
         // Audit log that we received the request
         final Map<String, Object> details = new LinkedHashMap<String, Object>();
-        details.put("subjectdn", endEntityInformation.getDN());
-        details.put("requestX500name", (request == null || request.getRequestX500Name() == null) ? "null" : request.getRequestX500Name().toString());
-        details.put("subjectaltname", endEntityInformation.getSubjectAltName());
+        details.put("subjectdn", endEntityInformation.getLogSafeSubjectDn());
+        details.put("requestX500name", (request == null || request.getRequestX500Name() == null) ? "null" :
+                        LogRedactionUtils.getSubjectDnLogSafe(request.getRequestX500Name().toString(), endEntityInformation.getEndEntityProfileId()));
+        details.put("subjectaltname", endEntityInformation.getLogSafeSubjectAltName());
         if (null != request) {
-            details.put("requestaltname", request.getRequestAltNames());
+            details.put("requestaltname", LogRedactionUtils.getSubjectAltNameLogSafe(request.getRequestAltNames(), endEntityInformation.getEndEntityProfileId()));
         }
         details.put("certprofile", endEntityInformation.getCertificateProfileId());
         details.put("keyusage", keyusage);
@@ -419,21 +507,28 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
         details.put("notafter", notAfter);
         details.put("sequence", sequence);
         details.put("publickey", new String(Base64.encode(pk.getEncoded(), false)));
+        if (altPK != null) {
+            details.put("altpublickey", new String(Base64.encode(altPK.getEncoded(), false)));
+        }
         logSession.log(EventTypes.CERT_REQUEST, EventStatus.SUCCESS, ModuleTypes.CERTIFICATE, ServiceTypes.CORE, admin.toString(),
                 String.valueOf(ca.getCAId()), null, endEntityInformation.getUsername(), details);
-        
+
         // Retrieve the certificate profile this user should have, checking for authorization to the profile
         final int certProfileId = endEntityInformation.getCertificateProfileId();
         final CertificateProfile certProfile = getCertificateProfile(certProfileId, ca.getCAId());
-        
+
         final ExtendedInformation ei = endEntityInformation.getExtendedInformation();
-        
+
         // Validate ValidatorPhase.DATA_VALIDATION
         try {
             // Which public key to validate follows the criteria established in RequestAndPublicKeySelector, which is the same as used in the CA.
-            final RequestAndPublicKeySelector pkSelector = new RequestAndPublicKeySelector(request, pk, ei);
+            final RequestAndPublicKeySelector pkSelector = new RequestAndPublicKeySelector(request, pk, altPK, ei);
             keyValidatorSession.validatePublicKey(admin, ca, endEntityInformation, certProfile, notBefore, notAfter,
                     pkSelector.getPublicKey());
+            if (pkSelector.getAlternativePublicKey() != null) {
+                keyValidatorSession.validatePublicKey(admin, ca, endEntityInformation, certProfile, notBefore, notAfter,
+                        pkSelector.getAlternativePublicKey());
+            }
         } catch(ValidationException e) {
             throw new CertificateCreateException(ErrorCode.ILLEGAL_KEY, e);
         }
@@ -442,7 +537,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
         } catch (ValidationException e) {
             throw new CertificateCreateException(e.getErrorCode(), e.getLocalizedMessage());
         }
-        
+
         // Set up audit logging of CT pre-certificate
         addCTLoggingCallback(certGenParams, admin.toString());
         certGenParams.setSctDataCallback(new SctDataCallback() {
@@ -467,6 +562,10 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                 return sctDataSession.getThreadPool();
             }
         });
+        final GlobalCtConfiguration globalCtConfiguration = (GlobalCtConfiguration) globalConfigurationSession
+                .getCachedConfiguration(GlobalCtConfiguration.CT_CONFIGURATION_ID);
+        certGenParams.setCtCacheFastFailEnabled(globalCtConfiguration.getCtCacheEnabled());
+        certGenParams.setCtCacheFastFailBackoff(globalCtConfiguration.getCtCacheFastFailBackoff());
         certGenParams.setIncompleteIssuanceJournalCallbacks(incompleteIssuanceJournalDataSession);
 
         try {
@@ -476,7 +575,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                 final String msg = intres.getLocalizedMessage("createcert.usertypeinvalid", endEntityInformation.getUsername());
                 throw new CertificateCreateException(ErrorCode.INTERNAL_ERROR, msg);
             }
-            
+
             assertSubjectEnforcements(ca.getCAInfo(), endEntityInformation);
             assertSubjectKeyIdEnforcements(ca.getCAInfo(), endEntityInformation, pk);
             assertSubjectKeyIdRenewalEnforcement(ca.getCAInfo(), endEntityInformation, pk);
@@ -499,8 +598,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                     throw new CustomCertificateSerialNumberException(msg);
                 }
                 if (!certProfile.getAllowCertSerialNumberOverride()) {
-                    final String msg = intres
-                            .getLocalizedMessage("createcert.certprof_not_allowing_cert_sn_override", certProfileId);
+                    final String msg = intres.getLocalizedMessage("createcert.certprof_not_allowing_cert_sn_override", certProfileId);
                     log.info(msg);
                     throw new CustomCertificateSerialNumberException(msg);
                 }
@@ -508,7 +606,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
             } else {
                 maxRetrys = 5;
             }
-            
+
             // Before storing the new certificate, check if single active certificate constraint is active, and if so let's revoke all active and unexpired certificates
             if (certProfile.isSingleActiveCertificateConstraint()) {
                 // Only get not yet expired certificates with status CERT_ACTIVE, CERT_NOTIFIEDABOUTEXPIRATION, CERT_REVOKED
@@ -522,45 +620,62 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                 for (final CertificateDataWrapper cdw : cdws) {
                     final CertificateData certificateData = cdw.getCertificateData();
                     if (certificateData.getStatus() == CertificateConstants.CERT_REVOKED && certificateData.getRevocationReason() != RevokedCertInfo.REVOCATION_REASON_CERTIFICATEHOLD) {
-                        // It's possible that revocation may have been already called from a higher level bean (such as SignSession) which had to 
-                        // perform operations (such as publishing) which are out of scope of this method. This check is performed twice in order 
-                        // to ensure that operations entirely contained within CESeCore follow this constraint as well. 
+                        // It's possible that revocation may have been already called from a higher level bean (such as SignSession) which had to
+                        // perform operations (such as publishing) which are out of scope of this method. This check is performed twice in order
+                        // to ensure that operations entirely contained within CESeCore follow this constraint as well.
                         continue;
-                    }                  
+                    }
                     // Authorization to the CA was already checked at the head of this method, so no need to do so now
-                    certificateStoreSession.setRevokeStatusNoAuth(admin, certificateData, new Date(), RevokedCertInfo.REVOCATION_REASON_SUPERSEDED);
+                    certificateStoreSession.setRevokeStatusNoAuth(admin, certificateData, new Date(), /*invalidityDate*/null, RevokedCertInfo.REVOCATION_REASON_SUPERSEDED);
                     revoked = true;
                 }
                 if (revoked && ca.getGenerateCrlUponRevocation()) {
                     // ECA-9716 Single active certificate constraint (SACC) functionality was processed before
-                    // in SignSessionBean.createCertificate. All other invocations of this method are caused by 
+                    // in SignSessionBean.createCertificate. All other invocations of this method are caused by
                     // InternalKeyBindingMgmtSessionBean.renewInternallyIssuedCertificate or test classes.
                     // The processing of SACC at this point should be verified with a separate ticket.
-                    log.warn("No CRL was generated upon revocation for CA '" + ca.getName() 
+                    log.warn("No CRL was generated upon revocation for CA '" + ca.getName()
                         + "' even though certificates had been revoked because of single active certificate constraint.");
                 }
             }
-            
+
             CTLogException ctLogException = null;
             CertificateSerialNumberException storeEx = null; // this will not be null if stored == false after the below passage
             String serialNo = "unknown";
             for (int retrycounter = 0; retrycounter < maxRetrys; retrycounter++) {
-                final CryptoToken cryptoToken = cryptoTokenManagementSession.getCryptoToken(ca.getCAToken().getCryptoTokenId());
-                if (cryptoToken==null) {
+                CryptoToken cryptoToken = cryptoTokenManagementSession.getCryptoToken(ca.getCAToken().getCryptoTokenId());
+                if (cryptoToken == null &&
+                        endEntityInformation != null &&
+                        endEntityInformation.getExtendedInformation() != null &&
+                        endEntityInformation.getExtendedInformation().getCryptoTokenId() != null) {
+                    cryptoToken = cryptoTokenManagementSession.getCryptoToken(endEntityInformation.getExtendedInformation().getCryptoTokenId());
+                }
+                if (cryptoToken==null && ca.getCAType() != CAInfo.CATYPE_PROXY) {
                     final String msg = intres.getLocalizedMessage("error.catokenoffline", ca.getCAId());
                     log.info(msg);
                     CryptoTokenOfflineException exception = new CryptoTokenOfflineException("CA's CryptoToken not found.");
-                    auditFailure(admin, exception, exception.getMessage(), "<createCertificate(EndEntityInformation, CA, X500Name, pk, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
+                    auditFailure(admin, exception, exception.getMessage(), "<createCertificate(EndEntityInformation, CA, X500Name, pk, altPK, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
                     throw exception;
                 }
-                final AvailableCustomCertificateExtensionsConfiguration cceConfig = (AvailableCustomCertificateExtensionsConfiguration) 
+                final AvailableCustomCertificateExtensionsConfiguration cceConfig = (AvailableCustomCertificateExtensionsConfiguration)
                         globalConfigurationSession.getCachedConfiguration(AvailableCustomCertificateExtensionsConfiguration.CONFIGURATION_ID);
                 certGenParams.setAuthenticationToken(admin);
                 certGenParams.setCertificateValidationDomainService(keyValidatorSession);
-                
+
                 // Validate ValidatorPhase.PRE_CERTIFICATE_VALIDATION (X.509 CA only)
                 try {
-                    cert = ca.generateCertificate(cryptoToken, endEntityInformation, request, pk, keyusage, notBefore, notAfter, certProfile, extensions, sequence, certGenParams, cceConfig);
+                    if (ca instanceof ChimeraCa) {
+                        cert = ((ChimeraCa) ca).generateCertificate(cryptoToken, endEntityInformation, request, pk, altPK, keyusage, notBefore, notAfter, certProfile,
+                                extensions, sequence, certGenParams, cceConfig);
+                    } else {
+                        if (altPK != null) {
+                            // Error
+                            throw new CertificateCreateException(ErrorCode.BAD_REQUEST, "Can't use alternative public key with this CA type");
+                        } else {
+                            cert = ca.generateCertificate(cryptoToken, endEntityInformation, request, pk, keyusage, notBefore, notAfter, certProfile,
+                                    extensions, sequence, certGenParams, cceConfig);
+                        }
+                    }
                 } catch (CertificateCreateException e) {
                     if (e.getCause() instanceof CTLogException) {
                         // Issuance will eventually be aborted but we have to store the pre-certificate.
@@ -571,7 +686,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                         }
                         cert = EJBTools.unwrap(ctException.getPreCertificate());
                         ctLogException = ctException;
-                        
+
                     } else {
                         // If not CTLogException --> business as usual.
                         throw e;
@@ -579,7 +694,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                 }
                 // Set null required here?
                 certGenParams.setCertificateValidationDomainService(null);
-                
+
                 // Validate ValidatorPhase.CERTIFICATE_VALIDATION (X.509 CA only)
                 if (CAInfo.CATYPE_X509 == ca.getCAType()) {
                     try {
@@ -588,10 +703,10 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                         throw new CertificateCreateException(ErrorCode.INVALID_CERTIFICATE, e);
                     }
                 }
-                
+
                 cafingerprint = CertTools.getFingerprintAsString(ca.getCACertificate());
                 serialNo = CertTools.getSerialNumberAsString(cert);
-                
+
                 String certificateRequest = getCsrFromExtendedInformation(ei);
                 if (StringUtils.isEmpty(certificateRequest)) {
                     certificateRequest = getCsrFromRequestMessage(request);
@@ -604,11 +719,11 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                 if (endEntityInformation != null && endEntityInformation.getExtendedInformation() != null) {
                     accountBindingId = endEntityInformation.getExtendedInformation().getAccountBindingId();
                 }
-                
+
                 // Store certificate in the database, if this CA is configured to do so.
                 if (!ca.isUseCertificateStorage() || !certProfile.getUseCertificateStorage()) {
                     // We still need to return a CertificateData object for publishers
-                    final CertificateData throwAwayCertData = new CertificateData(cert, cert.getPublicKey(), endEntityInformation.getUsername(), 
+                    final CertificateData throwAwayCertData = new CertificateData(cert, cert.getPublicKey(), endEntityInformation.getUsername(),
                             cafingerprint, null, CertificateConstants.CERT_ACTIVE, certProfile.getType(), certProfileId,
                             endEntityInformation.getEndEntityProfileId(), crlPartitionIndex,
                             null, updateTime, false, certProfile.getStoreSubjectAlternativeName(), accountBindingId);
@@ -623,19 +738,20 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                 try {
                     // Remember for CVC serialNo can be alphanumeric, so we can't just try to decode that using normal Java means (BigInteger.valueOf)...
                     assertSerialNumberForIssuerOk(ca, CertTools.getSerialNumber(cert));
+                    assertUniqueFingerprint(cert);
                     // Tag is reserved for future use, currently only null
                     String tag = null;
-                    
+
                     // Authorization was already checked by since this is a private method, the CA parameter should
                     // not be possible to get without authorization
                     if (ctLogException == null) {
-                        result = certificateStoreSession.storeCertificateNoAuth(admin, cert, endEntityInformation.getUsername(), cafingerprint, certificateRequest, 
+                        result = certificateStoreSession.storeCertificateNoAuth(admin, cert, endEntityInformation.getUsername(), cafingerprint, certificateRequest,
                                 CertificateConstants.CERT_ACTIVE, certProfile.getType(), certProfileId, endEntityInformation.getEndEntityProfileId(),
                                 crlPartitionIndex, tag, updateTime, accountBindingId);
                     } else {
                         tag = CertificateConstants.CERT_TAG_PRECERT;
                         // Store pre-certificate using a new transaction. We don't want CertificateData rolled back even though issuance failed.
-                        result = certificateStoreSession.storeCertificateNoAuthNewTransaction(admin, cert, endEntityInformation.getUsername(), cafingerprint, certificateRequest, 
+                        result = certificateStoreSession.storeCertificateNoAuthNewTransaction(admin, cert, endEntityInformation.getUsername(), cafingerprint, certificateRequest,
                                 CertificateConstants.CERT_ACTIVE, certProfile.getType(), certProfileId, endEntityInformation.getEndEntityProfileId(),
                                 crlPartitionIndex, tag, updateTime, accountBindingId);
                     }
@@ -645,11 +761,15 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                     // If we have created a unique index on (issuerDN,serialNumber) on table CertificateData we can
                     // get a CreateException here if we would happen to generate a certificate with the same serialNumber
                     // as one already existing certificate.
+
+                    final CertificateSerialNumberException redactedCSNException = LogRedactionUtils.getRedactedException(e, endEntityInformation.getEndEntityProfileId());
+
                     if (retrycounter + 1 < maxRetrys) {
-                        log.info("Can not store certificate with serNo (" + serialNo + "), will retry (retrycounter=" + retrycounter
-                                + ") with a new certificate with new serialNo: " + e.getMessage());
+                        log.info("Can not store certificate with serNo (" + serialNo + "), will retry (retrycounter=" + retrycounter +
+                                 ") with a new certificate with new serialNo: " + redactedCSNException.getMessage());
                     }
-                    storeEx = e;
+
+                    storeEx = redactedCSNException;
                 }
             }
             if (storeEx != null) {
@@ -658,28 +778,33 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                     log.info(msg);
                     throw new CustomCertificateSerialNumberException(msg);
                 }
-                log.error("Can not store certificate in database in 5 tries, aborting: ", storeEx);
-                throw storeEx;
+
+                final CertificateSerialNumberException redactedCSNException = LogRedactionUtils.getRedactedException(storeEx, endEntityInformation.getEndEntityProfileId());
+
+                log.error("Can not store certificate in database in 5 tries, aborting: ", redactedCSNException);
+                throw redactedCSNException;
             }
 
             if (ctLogException != null) {
                 // Keep the stored certificate data. We need it to publish the pre-certificate later on.
-                ctLogException.setPreCertificate(result);
-                log.info(ctLogException.getMessage());
-                auditFailure(admin, ctLogException, null, "<createCertificate(EndEntityInformation, CA, X500Name, pk, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
-                throw ctLogException;
+                final CTLogException redactedCTLogException = LogRedactionUtils.getRedactedException(ctLogException, endEntityInformation.getEndEntityProfileId());
+                redactedCTLogException.setPreCertificate(result);
+
+                log.info("CTlog Exception: " + redactedCTLogException.getMessage());
+                auditFailure(admin, redactedCTLogException, null, "<createCertificate(EndEntityInformation, CA, X500Name, pk, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
+                throw redactedCTLogException;
             }
-            
+
             // Finally we check if this certificate should not be issued as active, but revoked directly upon issuance
             int revreason = RevokedCertInfo.NOT_REVOKED;
-            
+
             if (ei != null) {
                 revreason = ei.getIssuanceRevocationReason();
                 if (revreason != RevokedCertInfo.NOT_REVOKED) {
                     // If we don't store the certificate in the database, we wont support revocation/reactivation so issuing revoked certificates would be
                     // really strange.
                     if (ca.isUseCertificateStorage() && certProfile.getUseCertificateStorage()) {
-                        certificateStoreSession.setRevokeStatus(admin, result, new Date(), revreason);
+                        certificateStoreSession.setRevokeStatus(admin, result, new Date(), /*invalidityDate*/null, revreason);
                     } else {
                         log.warn("CA configured to revoke issued certificates directly, but not to store issued the certificates. Revocation will be ignored. Please verify your configuration.");
                     }
@@ -688,22 +813,27 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
             if (log.isDebugEnabled()) {
                 log.debug("Generated certificate with SerialNumber '" + serialNo + "' for user '" + endEntityInformation.getUsername() + "', with revocation reason="
                         + revreason);
-                log.debug(cert.toString());
+
+                if (!LogRedactionUtils.isRedactPii(endEntityInformation.getEndEntityProfileId())) {
+                    log.debug(cert.toString());
+                }
             }
-            
+
             // Audit log that we issued the certificate
             final Map<String, Object> issuedetails = new LinkedHashMap<String, Object>();
-            issuedetails.put("subjectdn", endEntityInformation.getDN());
+            issuedetails.put("subjectdn", endEntityInformation.getLogSafeSubjectDn());
             issuedetails.put("certprofile", endEntityInformation.getCertificateProfileId());
             issuedetails.put("issuancerevocationreason", revreason);
             try {
-                issuedetails.put("cert", new String(Base64.encode(cert.getEncoded(), false)));
+                if (!LogRedactionUtils.isRedactPii(endEntityInformation.getEndEntityProfileId())) {
+                    issuedetails.put("cert", new String(Base64.encode(cert.getEncoded(), false)));
+                }
             } catch (CertificateEncodingException e) {
                 //Should not be able to happen at this point
                 throw new IllegalStateException();
             }
             logSession.log(EventTypes.CERT_CREATION, EventStatus.SUCCESS, ModuleTypes.CERTIFICATE, ServiceTypes.CORE, admin.toString(), String.valueOf(ca.getCAId()), serialNo, endEntityInformation.getUsername(),
-            		issuedetails);
+                    issuedetails);
 
             if (log.isTraceEnabled()) {
                 log.trace("<createCertificate(EndEntityInformation, CA, X500Name, pk, ku, notBefore, notAfter, extesions, sequence)");
@@ -711,23 +841,29 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
             return result;
             // We need to catch and re-throw all of these exception just because we need to audit log all failures
         } catch (CustomCertificateSerialNumberException | AuthorizationDeniedException | CertificateCreateException e) {
-            log.info(e.getMessage());
-            auditFailure(admin, e, null, "<createCertificate(EndEntityInformation, CA, X500Name, pk, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
+            log.info(LogRedactionUtils.getRedactedMessage(e.getMessage(), endEntityInformation.getEndEntityProfileId()));
+            auditFailure(admin, LogRedactionUtils.getRedactedException(e, endEntityInformation.getEndEntityProfileId()), null, "<createCertificate(EndEntityInformation, CA, X500Name, pk, altPK, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
             throw e;
         } catch(CryptoTokenOfflineException e) {
             final String msg = intres.getLocalizedMessage("error.catokenoffline", ca.getCAId());
             log.info(msg);
-            auditFailure(admin, e, e.getMessage(), "<createCertificate(EndEntityInformation, CA, X500Name, pk, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
+            auditFailure(admin, e, e.getMessage(), "<createCertificate(EndEntityInformation, CA, X500Name, pk, altPK, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
             throw e;
         } catch (CAOfflineException | InvalidAlgorithmException | IllegalValidityException e) {
-            log.error("Error creating certificate", e);
-            auditFailure(admin, e, null, "<createCertificate(EndEntityInformation, CA, X500Name, pk, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
+            log.error("Error creating certificate", LogRedactionUtils.getRedactedException(e, endEntityInformation.getEndEntityProfileId()));
+            auditFailure(admin, LogRedactionUtils.getRedactedException(e, endEntityInformation.getEndEntityProfileId()), null, "<createCertificate(EndEntityInformation, CA, X500Name, pk, altPK, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
             throw e;
-        } catch (OperatorCreationException | IOException | SignatureException | CertificateExtensionException e) {
-            log.error("Error creating certificate", e);
-            auditFailure(admin, e, null, "<createCertificate(EndEntityInformation, CA, X500Name, pk, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
+        } catch (CertificateExtensionException e) {
+            final CertificateExtensionException redactedCEException = LogRedactionUtils.getRedactedException(e, endEntityInformation.getEndEntityProfileId());
+            log.error("Error creating certificate", redactedCEException);
+            auditFailure(admin, redactedCEException, null, "<createCertificate(EndEntityInformation, CA, X500Name, pk, altPK, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
             // Rollback
-            throw new CertificateCreateException(e);
+            throw new CertificateCreateException(ErrorCode.CUSTOM_CERTIFICATE_EXTENSION_ERROR, redactedCEException);
+        } catch (OperatorCreationException | IOException | SignatureException e) {
+            log.error("Error creating certificate", LogRedactionUtils.getRedactedException(e, endEntityInformation.getEndEntityProfileId()));
+            auditFailure(admin, LogRedactionUtils.getRedactedException(e, endEntityInformation.getEndEntityProfileId()), null, "<createCertificate(EndEntityInformation, CA, X500Name, pk, altPK, ku, notBefore, notAfter, extesions, sequence)", ca.getCAId(), endEntityInformation.getUsername());
+            // Rollback
+            throw new CertificateCreateException(LogRedactionUtils.getRedactedException(e, endEntityInformation.getEndEntityProfileId()));
         }
     }
 
@@ -743,7 +879,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
         }
         return certificateRequest;
     }
-    
+
     private void addCTLoggingCallback(CertificateGenerationParams certGenParams, final String authTokenName) {
         if (certGenParams != null) {
             certGenParams.setCTAuditLogCallback(new CTAuditLogCallback() {
@@ -753,12 +889,13 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
                     final Map<String, Object> issuedetails = new LinkedHashMap<String, Object>();
                     issuedetails.put("ctprecert", true);
                     issuedetails.put("msg", intres.getLocalizedMessage(success ? "createcert.ctlogsubmissionsuccessful" : "createcert.ctlogsubmissionfailed"));
+                    // Precertificate submission can not be used with log redaction as pre-certificate can always be used to get subjectDn or SAN
                     issuedetails.put("subjectdn", CertTools.getSubjectDN(precert));
                     issuedetails.put("certprofile", subject.getCertificateProfileId());
                     try {
                         issuedetails.put("cert", new String(Base64.encode(precert.getEncoded(), false)));
                     } catch (CertificateEncodingException e) {
-                        log.warn("Could not encode cert", e);
+                        log.warn("Could not encode cert", LogRedactionUtils.getRedactedThrowable(e, subject.getEndEntityProfileId()));
                     }
                     logSession.log(EventTypes.CERT_CTPRECERT_SUBMISSION, success ? EventStatus.SUCCESS : EventStatus.FAILURE,
                             ModuleTypes.CERTIFICATE, ServiceTypes.CORE, authTokenName, String.valueOf(issuer.getCAId()),
@@ -784,28 +921,34 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
         if (enforceUniqueDistinguishedName) {
             subjectDN = endEntityInformation.getCertificateDN();
         }
-        //boolean multipleCheckOk = false;
-        
-        // The below combined query is commented out because there is a bug in MySQL 5.5 that causes it to 
-        // select bad indexes making the query slow. In MariaDB 5.5 and MySQL 5.6 it works well, so it is MySQL 5.5 specific.
-        // See ECA-3309
-        //
-        // Some time in the future, when we want to use multiple checks on the database, a separate method should be added to execute this commented out code.
-//        if (enforceUniqueDistinguishedName && enforceUniquePublicKeys) {
-//            multipleCheckOk = certificateStoreSession.isOnlyUsernameForSubjectKeyIdOrDnAndIssuerDN(issuerDN, subjectKeyId, subjectDN, username);
-//        }
-        
-        // If one of the checks failed, we need to investigate further what went wrong
-        if (/*!multipleCheckOk && */enforceUniqueDistinguishedName) {
-            final Set<String> users = certificateStoreSession.findUsernamesByIssuerDNAndSubjectDN(ca.getSubjectDN(), subjectDN);
+        if(StringUtils.isBlank(subjectDN)) {
+            return;
+        }
+
+        // If this check failed, we need to investigate further what went wrong
+        if (enforceUniqueDistinguishedName) {
+            final String issuerDn = ca.getSubjectDN();
+            final Set<String> users = certificateStoreSession.findUsernamesByIssuerDNAndSubjectDN(issuerDn, subjectDN);
+            //See if any certificates exist for another user
             if (!users.isEmpty() && !users.contains(username)) {
-                final String msg = intres.getLocalizedMessage("createcert.subjectdn_exists_for_another_user", username,
-                        listUsers(users));
-                throw new CertificateCreateException(ErrorCode.CERTIFICATE_WITH_THIS_SUBJECTDN_ALREADY_EXISTS_FOR_ANOTHER_USER, msg);
+                //Check that not all of the certificates are Certificate Transparency pre-certificates.
+                for (Certificate certificate : certificateStoreSession.findCertificatesBySubjectAndIssuer(subjectDN, issuerDn, false)) {
+                    if (CertTools.getSubjectDN(certificate).equals(subjectDN)) {
+                        if (certificate instanceof X509Certificate) {
+                            X509Certificate x509Certificate = (X509Certificate) certificate;
+                            if (x509Certificate.getExtensionValue(CertTools.PRECERT_POISON_EXTENSION_OID) == null) {
+                                //We found a cert that didn't contain the poison extension, i.e. not a pre-cert.
+                                final String msg = intres.getLocalizedMessage("createcert.subjectdn_exists_for_another_user", username,
+                                        listUsers(users));
+                                throw new CertificateCreateException(ErrorCode.CERTIFICATE_WITH_THIS_SUBJECTDN_ALREADY_EXISTS_FOR_ANOTHER_USER, LogRedactionUtils.getRedactedMessage(msg));
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    
+
     @Override
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     public void assertSubjectKeyIdEnforcements(final CAInfo ca, final EndEntityInformation endEntityInformation, final PublicKey publicKey) throws CertificateCreateException {
@@ -822,21 +965,13 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
         if (enforceUniquePublicKeys) {
             subjectKeyId = KeyTools.createSubjectKeyId(publicKey).getKeyIdentifier();
         }
-        //boolean multipleCheckOk = false;
-        
-        // The below combined query is commented out because there is a bug in MySQL 5.5 that causes it to 
-        // select bad indexes making the query slow. In MariaDB 5.5 and MySQL 5.6 it works well, so it is MySQL 5.5 specific.
-        // See ECA-3309
-//        if (enforceUniqueDistinguishedName && enforceUniquePublicKeys) {
-//            multipleCheckOk = certificateStoreSession.isOnlyUsernameForSubjectKeyIdOrDnAndIssuerDN(issuerDN, subjectKeyId, subjectDN, username);
-//        }
-        
-        if (/*!multipleCheckOk && */enforceUniquePublicKeys) {
+
+        if (enforceUniquePublicKeys) {
             final Set<String> users = certificateStoreSession.findUsernamesByIssuerDNAndSubjectKeyId(ca.getSubjectDN(), subjectKeyId);
             if (!users.isEmpty() && !users.contains(username)) {
                 final String msg = intres.getLocalizedMessage("createcert.key_exists_for_another_user", username);
                 log.info(msg+listUsers(users));
-                throw new CertificateCreateException(ErrorCode.CERTIFICATE_FOR_THIS_KEY_ALLREADY_EXISTS_FOR_ANOTHER_USER, msg);
+                throw new CertificateCreateException(ErrorCode.CERTIFICATE_FOR_THIS_KEY_ALREADY_EXISTS_FOR_ANOTHER_USER, msg);
             }
         }
     }
@@ -859,7 +994,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
             if (!certificates.isEmpty()) {
                 final String msg = intres.getLocalizedMessage("createcert.enforce_key_renewal", username);
                 log.info(msg);
-                throw new CertificateCreateException(ErrorCode.CERTIFICATE_FOR_THIS_KEY_ALLREADY_EXISTS, msg);
+                throw new CertificateCreateException(ErrorCode.CERTIFICATE_FOR_THIS_KEY_ALREADY_EXISTS, msg);
             }
         }
     }
@@ -869,12 +1004,20 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
      */
     private void assertSerialNumberForIssuerOk(final CA ca, final BigInteger serialNumber) throws CertificateSerialNumberException {
         if (ca.getCAType()==CAInfo.CATYPE_X509 && !isUniqueCertificateSerialNumberIndex()) {
-            final String caSubjectDN = CertTools.getSubjectDN(ca.getCACertificate());       
+            final String caSubjectDN = CertTools.getSubjectDN(ca.getCACertificate());
             if (certificateStoreSession.existsByIssuerAndSerno(caSubjectDN, serialNumber)) {
                 final String msg = intres.getLocalizedMessage("createcert.cert_serial_number_already_in_database", serialNumber.toString());
                 log.info(msg);
                 throw new CertificateSerialNumberException(msg);
             }
+        }
+    }
+
+    private void assertUniqueFingerprint(Certificate cert) throws CertificateCreateException {
+        String fingerprint = CertTools.getFingerprintAsString(cert);
+        CertificateDataWrapper certificateData = certificateStoreSession.getCertificateData(fingerprint);
+        if (certificateData != null) {
+            throw new CertificateCreateException(ErrorCode.CERTIFICATE_FOR_THIS_KEY_ALREADY_EXISTS, "Duplicate certificate");
         }
     }
 
@@ -908,7 +1051,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
 
     /**
      * FIXME: Documentation
-     * 
+     *
      * @param admin
      * @param e
      */
@@ -929,7 +1072,7 @@ public class CertificateCreateSessionBean implements CertificateCreateSessionLoc
     /**
      * Small function that makes a list of users, space separated. Used for logging. Only actually displays the first 10 records, then a notice how
      * many records were not displayed
-     * 
+     *
      * @param users a set of usernames to create a string of
      * @return space separated list of usernames, i.e. "'user1' 'user2' 'user3'", max 10 users
      */

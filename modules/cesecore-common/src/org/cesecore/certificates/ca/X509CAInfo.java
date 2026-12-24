@@ -12,29 +12,52 @@
  *************************************************************************/
 package org.cesecore.certificates.ca;
 
+import java.security.InvalidAlgorithmParameterException;
+import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
+import java.security.cert.CertPath;
+import java.security.cert.CertPathBuilder;
+import java.security.cert.CertPathBuilderException;
+import java.security.cert.CertPathValidator;
+import java.security.cert.CertPathValidatorException;
+import java.security.cert.CertStore;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
+import java.security.cert.CollectionCertStoreParameters;
+import java.security.cert.PKIXBuilderParameters;
+import java.security.cert.PKIXCertPathBuilderResult;
+import java.security.cert.PKIXCertPathValidatorResult;
+import java.security.cert.PKIXParameters;
+import java.security.cert.TrustAnchor;
 import java.security.cert.X509CRL;
+import java.security.cert.X509CertSelector;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.math.IntRange;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+
+import org.apache.commons.lang3.IntegerRange;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.cesecore.certificates.KeyEncryptionPaddingAlgorithm;
 import org.cesecore.certificates.ca.catoken.CAToken;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
 import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.certificateprofile.CertificatePolicy;
+import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
 import org.cesecore.config.CesecoreConfiguration;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.SimpleTime;
 
 
@@ -44,7 +67,7 @@ import org.cesecore.util.SimpleTime;
 public class X509CAInfo extends CAInfo {
 
     private static final Logger log = Logger.getLogger(X509CAInfo.class);
-    
+
 	private static final long serialVersionUID = 2L;
 	private List<CertificatePolicy> policies;
 	private boolean msCaCompatible;
@@ -72,14 +95,29 @@ public class X509CAInfo extends CAInfo {
 	private int caSerialNumberOctetSize;
 	private boolean doPreProduceOcspResponses;
 	private boolean doStoreOcspResponsesOnDemand;
+    private boolean doPreProduceOcspResponseUponIssuanceAndRevocation;
 	private boolean usePartitionedCrl;
 	private int crlPartitions;
 	private int suspendedCrlPartitions;
 	private String requestPreProcessor;
+    private int keepExpiredCertsOnCrlFormat = KeepExpiredCertsOnCrlFormat.CA_DATE.getValue();
+    private long keepExpiredCertsOnCrlDate = 0L;
+
+    // Key: Root CA subjectDn, Value: fingerprint in reverse order, root CA at end
+	private Map<String, List<String>> alternateCertificateChains;
 
     /**
      * This constructor can be used when creating a CA.
      * This constructor uses defaults for the fields that are not specified.
+     *
+     * @param subjectdn the Subject DN of the CA certificate
+     * @param name the name of the CA
+     * @param status a value from {@link CAConstants}
+     * @param certificateProfileId the certificate profile for the CA's certificate. May be a value from {@link CertificateProfileConstants}
+     * @param The validity, expressed in y, d, m, e.g: "365d"
+     * @param the ID of the CA signing this CA. CAInfo.SELFSIGNED for Root CAs.
+     * @param certificatechain the chain of CA certificates. May be null for a Root CA.
+     * @param catoken the CAToken of this CA
      */
     public static X509CAInfo getDefaultX509CAInfo(final String subjectdn, final String name, final int status,
             final int certificateProfileId, final String encodedValidity, int signedby, final Collection<Certificate> certificatechain, final CAToken catoken) {
@@ -108,6 +146,7 @@ public class X509CAInfo extends CAInfo {
                 .setCrlOverlapTime(10 * SimpleTime.MILLISECONDS_PER_MINUTE)
                 .setDeltaCrlPeriod(0L)
                 .setGenerateCrlUponRevocation(false)
+                .setAllowChangingRevocationReason(false)
                 .setCrlPublishers(new ArrayList<>())
                 .setValidators(new ArrayList<>())
                 .setMsCaCompatible(false)
@@ -135,26 +174,32 @@ public class X509CAInfo extends CAInfo {
                 .setDoEnforceKeyRenewal(false)
                 .setDoEnforceUniqueDistinguishedName(true)
                 .setDoEnforceUniqueSubjectDNSerialnumber(false)
+                .setDoEnforceNameConstraints(true)
                 .setUseCertReqHistory(false)
                 .setUseUserStorage(true)
                 .setUseCertificateStorage(true)
                 .setDoPreProduceOcspResponses(false)
+                .setAddCompromisedKeysToBlockList(false)
                 .setDoStoreOcspResponsesOnDemand(false)
+                .setDoPreProduceIndividualOcspResponses(false)
                 .setAcceptRevocationNonExistingEntry(false)
                 .setCmpRaAuthSecret(null)
-                .setKeepExpiredCertsOnCRL(false)
+                .setKeepExpiredCertsOnCrl(false)
+                .setKeepExpiredCertsOnCrlFormat(KeepExpiredCertsOnCrlFormat.CA_DATE.getValue())
+                .setKeepExpiredCertsOnCrlDate(0L)
                 .setUsePartitionedCrl(false)
                 .setCrlPartitions(0)
                 .setSuspendedCrlPartitions(0)
                 .setRequestPreProcessor(null)
-                ;
+                .setKeyEncryptionPaddingAlgorithm(KeyEncryptionPaddingAlgorithm.RSA_OAEP)
+                .setExternalCrlDistPoint(null);
          return caInfoBuilder.build();
     }
 
     /** Constructor that should be used when updating CA data. */
     private X509CAInfo(final String encodedValidity, final CAToken catoken, final String description, final int caSerialNumberOctetSize,
-                      final long crlperiod, final long crlIssueInterval, final long crlOverlapTime, final long deltacrlperiod, 
-                      final boolean generateCrlUponRevocation, final Collection<Integer> crlpublishers,
+                      final long crlperiod, final long crlIssueInterval, final long crlOverlapTime, final long deltacrlperiod,
+                      final boolean generateCrlUponRevocation, final boolean allowChangingRevocationReason, final boolean allowInvalidityDate, final Collection<Integer> crlpublishers,
                       final Collection<Integer> keyValidators, final boolean useauthoritykeyidentifier, final boolean authoritykeyidentifiercritical,
                       final boolean usecrlnumber, final boolean crlnumbercritical, final String defaultcrldistpoint, final String defaultcrlissuer,
                       final String defaultocspservicelocator, final List<String> crlAuthorityInformationAccess,
@@ -165,9 +210,12 @@ public class X509CAInfo extends CAInfo {
                       final boolean useCrlDistributionPointOnCrl, final boolean crlDistributionPointOnCrlCritical, final boolean includeInHealthCheck,
                       final boolean doEnforceUniquePublicKeys, final boolean doEnforceKeyRenewal, final boolean doEnforceUniqueDistinguishedName,
                       final boolean doEnforceUniqueSubjectDNSerialnumber, final boolean useCertReqHistory, final boolean useUserStorage,
-                      final boolean useCertificateStorage, final boolean doPreProduceOcspResponses, final boolean doStoreOcspResponsesOnDemand, final boolean acceptRevocationNonExistingEntry, 
-                      final String cmpRaAuthSecret, final boolean keepExpiredCertsOnCRL, final int defaultCertprofileId, 
-                      final boolean useNoConflictCertificateData, final boolean usePartitionedCrl, final int crlPartitions, final int suspendedCrlPartitions, final String requestPreProcessor, final boolean msCaCompatible) {
+                      final boolean useCertificateStorage, final boolean addCompromisedKeysToBlockList, final boolean doPreProduceOcspResponses, final boolean doStoreOcspResponsesOnDemand,
+                      final boolean doPreProduceOcspResponseUponIssuanceAndRevocation, final boolean acceptRevocationNonExistingEntry,
+                      final String cmpRaAuthSecret, final boolean keepExpiredCertsOnCrl, final int keepExpiredCertsOnCrlFormat, final long keepExpiredCertsOnCrlDate, final int defaultCertprofileId,
+                      final boolean useNoConflictCertificateData, final boolean usePartitionedCrl, final int crlPartitions, final int suspendedCrlPartitions,
+                      final String requestPreProcessor, final boolean msCaCompatible, final Map<String, List<String>> alternateCertificateChains,
+                      final String externalCDP, final KeyEncryptionPaddingAlgorithm keyEncryptionPaddingAlgorithm) {
         this.encodedValidity = encodedValidity;
         this.catoken = catoken;
         this.description = description;
@@ -177,6 +225,8 @@ public class X509CAInfo extends CAInfo {
         this.crlOverlapTime = crlOverlapTime;
         this.deltacrlperiod = deltacrlperiod;
         this.generateCrlUponRevocation = generateCrlUponRevocation;
+        this.allowChangingRevocationReason = allowChangingRevocationReason;
+        this.allowInvalidityDate = allowInvalidityDate;
         this.crlpublishers = crlpublishers;
         this.validators = keyValidators;
         this.msCaCompatible = msCaCompatible;
@@ -184,6 +234,7 @@ public class X509CAInfo extends CAInfo {
         this.authoritykeyidentifiercritical = authoritykeyidentifiercritical;
         this.usecrlnumber = usecrlnumber;
         this.crlnumbercritical = crlnumbercritical;
+        this.externalCdp = externalCDP;
         this.defaultcrldistpoint = defaultcrldistpoint;
         this.defaultcrlissuer = defaultcrlissuer;
         this.defaultocsplocator = defaultocspservicelocator;
@@ -205,10 +256,14 @@ public class X509CAInfo extends CAInfo {
         this.useUserStorage = useUserStorage;
         this.useCertificateStorage = useCertificateStorage;
         this.doPreProduceOcspResponses = doPreProduceOcspResponses;
+        this.addCompromisedKeysToBlockList = addCompromisedKeysToBlockList;
         this.doStoreOcspResponsesOnDemand = doStoreOcspResponsesOnDemand;
+        this.doPreProduceOcspResponseUponIssuanceAndRevocation = doPreProduceOcspResponseUponIssuanceAndRevocation;
         this.acceptRevocationNonExistingEntry = acceptRevocationNonExistingEntry;
         setCmpRaAuthSecret(cmpRaAuthSecret);
-        this.keepExpiredCertsOnCRL = keepExpiredCertsOnCRL;
+        this.keepExpiredCertsOnCrl = keepExpiredCertsOnCrl;
+        this.keepExpiredCertsOnCrlFormat = keepExpiredCertsOnCrlFormat;
+        this.keepExpiredCertsOnCrlDate = keepExpiredCertsOnCrlDate;
         this.authorityInformationAccess = crlAuthorityInformationAccess;
         this.certificateAiaDefaultCaIssuerUri = certificateAiaDefaultCaIssuerUri;
         this.nameConstraintsPermitted = nameConstraintsPermitted;
@@ -218,6 +273,8 @@ public class X509CAInfo extends CAInfo {
         this.usePartitionedCrl = usePartitionedCrl;
         this.crlPartitions = crlPartitions;
         this.suspendedCrlPartitions = suspendedCrlPartitions;
+        this.alternateCertificateChains = alternateCertificateChains;
+        this.keyEncryptionPaddingAlgorithm = keyEncryptionPaddingAlgorithm;
         setRequestPreProcessor(requestPreProcessor);
     }
 
@@ -251,19 +308,19 @@ public class X509CAInfo extends CAInfo {
   public void setDefaultCRLDistPoint(String defaultCRLDistPoint) {
       this.defaultcrldistpoint = defaultCRLDistPoint;
   }
- 
+
   /**
-   * A method returning all CDP URLs to currently used CRL partitions for this CA  
-   * @param crlUrl is the URL to the CRL CDP for this CA, in the format "http://example.com/CA*.crl", 
+   * A method returning all CDP URLs to currently used CRL partitions for this CA
+   * @param crlUrl is the URL to the CRL CDP for this CA, in the format "http://example.com/CA*.crl",
    * where any '*' will be replaced by an index number (or removed for the first partition)
-   * @return a list of CDP URLs with index numbers for currently used CRL partitions for this CA 
+   * @return a list of CDP URLs with index numbers for currently used CRL partitions for this CA
    */
   public List<String> getAllCrlPartitionUrls(final String crlUrl) {
       List<String> crlUrlsReturned = new ArrayList<>();
       if (getUsePartitionedCrl()) {
           int partitionUrlsToGenerate = (getCrlPartitions() - getSuspendedCrlPartitions());
           crlUrlsReturned.add(crlUrl.replace("*", ""));
-          Integer partitionIndex = getSuspendedCrlPartitions() < 1 ? 1 : 1 + getSuspendedCrlPartitions();  
+          Integer partitionIndex = getSuspendedCrlPartitions() < 1 ? 1 : 1 + getSuspendedCrlPartitions();
           for (int generatedUrls = 0; generatedUrls < partitionUrlsToGenerate; generatedUrls++) {
               crlUrlsReturned.add(crlUrl.replace("*", partitionIndex.toString()));
               partitionIndex++;
@@ -275,11 +332,11 @@ public class X509CAInfo extends CAInfo {
   }
 
   /**
-   * A method returning a CDP URL with the given CRL partition index number for this CA 
-   * @param crlUrl is the URL to the CRL CDP for this CA, in the format "http://example.com/CA*.crl", 
+   * A method returning a CDP URL with the given CRL partition index number for this CA
+   * @param crlUrl is the URL to the CRL CDP for this CA, in the format "http://example.com/CA*.crl",
    * where any '*' will be replaced by given index number (or removed for the first partition)
    * @param index is the index of the CRL partition asked for
-   * @return the URL for the specific CRL partition CDP with the given index number 
+   * @return the URL for the specific CRL partition CDP with the given index number
    */
   public String getCrlPartitionUrl(final String crlUrl, final int index) {
       Integer partitionIndex = index;
@@ -329,10 +386,23 @@ public class X509CAInfo extends CAInfo {
 
   /** Creates a regex that matches all Default CRL Distribution Points. Partition numbers (if any) are matched in groups. */
   private String getRegexForCrlDistPoints() {
-      // \E and \Q are "end quote" and "start quote", see the javadoc of Pattern
-      return Pattern.quote(StringUtils.trim(defaultcrldistpoint))
-              .replace("*", "\\E(\\d+)\\Q") // match digits where there is a "*"
-              .replaceAll("\\s*;\\s*", "\\\\E|\\\\Q"); // match multiple different URIs separated with ";"
+      String def = StringUtils.trim(defaultcrldistpoint);
+
+      // Split on semicolon outside quotes only
+      String[] parts = def.split(";(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)");
+
+      StringBuilder regex = new StringBuilder();
+      for (String part : parts) {
+          part = part.trim();
+          // Remove any leftover leading/trailing double quotes
+          part = part.replaceAll("^\"+|\"+$", "");
+
+          if (!regex.isEmpty()) {
+              regex.append("|");
+          }
+          regex.append(Pattern.quote(part).replace("*", "\\E(\\d+)\\Q"));
+      }
+      return regex.toString();
   }
 
   /**
@@ -376,9 +446,9 @@ public class X509CAInfo extends CAInfo {
   }
 
   @Override
-  public IntRange getAllCrlPartitionIndexes() {
+  public IntegerRange getAllCrlPartitionIndexes() {
       if (getUsePartitionedCrl()) {
-          return new IntRange(1, getCrlPartitions());
+          return IntegerRange.of(1, getCrlPartitions());
       }
       return null;
   }
@@ -507,12 +577,12 @@ public class X509CAInfo extends CAInfo {
     public void setCaSerialNumberOctetSize(int caSerialNumberOctetSize) {
         this.caSerialNumberOctetSize = caSerialNumberOctetSize;
     }
-    
+
     /** @return true if CA should pre-produce OCSP responses, otherwise false. */
     public boolean isDoPreProduceOcspResponses() {
         return doPreProduceOcspResponses;
     }
-    
+
     /** Set whether the CA should pre-produce OCSP responses. */
     public void setDoPreProduceOcspResponses(boolean doPreProduceOcspResponses) {
         this.doPreProduceOcspResponses = doPreProduceOcspResponses;
@@ -528,63 +598,97 @@ public class X509CAInfo extends CAInfo {
         this.doStoreOcspResponsesOnDemand = doStoreOcspResponsesOnDemand;
     }
 
-    /** 
-     * Partitioned crls are used by CAs with very large crls.  
-     * It is CA specific configuration using multiple partitions to which certificates randomly are assigned. 
-     * @return true if a partitioned crl is used 
+    /** @return indicates whether an OCSP response has to be generated during the certificate issuance/revocation */
+    public boolean isDoPreProduceOcspResponseUponIssuanceAndRevocation() {
+        return doPreProduceOcspResponseUponIssuanceAndRevocation;
+    }
+
+    /** Set whether OCSP responses should be stored upon request for each certificate or not */
+    public void setDoPreProduceOcspResponseUponIssuanceAndRevocation(boolean doPreProduceOcspResponseUponIssuanceAndRevocation) {
+        this.doPreProduceOcspResponseUponIssuanceAndRevocation = doPreProduceOcspResponseUponIssuanceAndRevocation;
+    }
+
+    /**
+     * Partitioned crls are used by CAs with very large crls.
+     * It is CA specific configuration using multiple partitions to which certificates randomly are assigned.
+     * @return true if a partitioned crl is used
      */
     public boolean getUsePartitionedCrl() {
         return this.usePartitionedCrl;
     }
-    
-    /** 
+
+    /**
      *  Set use partitioned crl for this ca.
-     *  @see #getUsePartitionedCrl() 
+     *  @see #getUsePartitionedCrl()
      */
     public void setUsePartitionedCrl(final boolean usePartitionedCrl) {
-        this.usePartitionedCrl = usePartitionedCrl;  
+        this.usePartitionedCrl = usePartitionedCrl;
     }
-    
-    /** 
-     * @return how many crl partitions are being used in total by this ca 
-     *  @see #getUsePartitionedCrl() 
+
+    /**
+     * @return how many crl partitions are being used in total by this ca
+     *  @see #getUsePartitionedCrl()
      */
     public int getCrlPartitions() {
         return crlPartitions;
     }
-    
-    /** 
-     * Set the number of crl partitions that should be used by this ca. 
-     * @see #getUsePartitionedCrl() 
+
+    /**
+     * Set the number of crl partitions that should be used by this ca.
+     * @see #getUsePartitionedCrl()
      */
     public void setCrlPartitions(final int crlPartitions) {
-        this.crlPartitions = crlPartitions;  
+        this.crlPartitions = crlPartitions;
     }
-    
-    /** 
+
+    /**
      * New certificates will not be assigned to suspended partitions. This can be used to balance the partitions
-     * if the low numbered partitions have too many certificates (for example after increasing the number of partitions).  
+     * if the low numbered partitions have too many certificates (for example after increasing the number of partitions).
      * @return the number of suspended CRL partitions for this CA.
-     * @see #getUsePartitionedCrl() 
+     * @see #getUsePartitionedCrl()
      */
     public int getSuspendedCrlPartitions() {
         return suspendedCrlPartitions;
     }
-    
-    /** 
+
+    /**
      * Set the number of suspended CRL partitions for this CA.
-     * @see #getUsePartitionedCrl() 
+     * @see #getUsePartitionedCrl()
      */
     public void setSuspendedCrlPartitions(final int suspendedCrlPartitions) {
-        this.suspendedCrlPartitions = suspendedCrlPartitions;  
+        this.suspendedCrlPartitions = suspendedCrlPartitions;
     }
-    
+
     public String getRequestPreProcessor() {
         return requestPreProcessor;
     }
 
     public void setRequestPreProcessor(String requestPreProcessor) {
         this.requestPreProcessor = requestPreProcessor;
+    }
+
+    public int getKeepExpiredCertsOnCrlFormat() {
+        return this.keepExpiredCertsOnCrlFormat;
+    }
+
+    public void setKeepExpiredCertsOnCrlFormat(final int keepExpiredCertsOnCrlFormat) {
+        this.keepExpiredCertsOnCrlFormat = keepExpiredCertsOnCrlFormat;
+    }
+
+    public long getKeepExpiredCertsOnCrlDate() {
+        return this.keepExpiredCertsOnCrlDate;
+    }
+
+    public void setKeepExpiredCertsOnCrlDate(final long keepExpiredCertsOnCrlDate) {
+        this.keepExpiredCertsOnCrlDate = keepExpiredCertsOnCrlDate;
+    }
+
+    public Map<String, List<String>> getAlternateCertificateChains() {
+        return alternateCertificateChains;
+    }
+
+    public void setAlternateCertificateChains(Map<String, List<String>> alternateCertificateChains) {
+        this.alternateCertificateChains = alternateCertificateChains;
     }
 
     public static class X509CAInfoBuilder {
@@ -613,6 +717,8 @@ public class X509CAInfo extends CAInfo {
         private long crlOverlapTime = 10 * SimpleTime.MILLISECONDS_PER_MINUTE;
         private long deltaCrlPeriod = 0L;
         private boolean generateCrlUponRevocation = false;
+        private boolean allowChangingRevocationReason = false;
+        private boolean allowInvalidityDate = false;
         private Collection<Integer> crlPublishers = new ArrayList<>();
         private Collection<Integer> validators = new ArrayList<>();
         private boolean msCaCompatible = false;
@@ -620,6 +726,7 @@ public class X509CAInfo extends CAInfo {
         private boolean authorityKeyIdentifierCritical = false;
         private boolean useCrlNumber = true;
         private boolean crlNumberCritical = false;
+        private String externalCrlDistPoint = null;
         private String defaultCrlDistPoint = null;
         private String defaultCrlIssuer = null;
         private String defaultOcspCerviceLocator = null;
@@ -641,18 +748,25 @@ public class X509CAInfo extends CAInfo {
         private boolean doEnforceKeyRenewal = true;
         private boolean doEnforceUniqueDistinguishedName = true;
         private boolean doEnforceUniqueSubjectDNSerialnumber = false;
+        private boolean doEnforceNameConstraints = true;
         private boolean useCertReqHistory = false;
         private boolean useUserStorage = true;
         private boolean useCertificateStorage = true;
         private boolean doPreProduceOcspResponses = false;
+        private boolean addCompromisedKeysToBlockList = false;
         private boolean doStoreOcspResponsesOnDemand = false;
+        private boolean doPreProduceIndividualOcspResponse = false;
         private boolean acceptRevocationNonExistingEntry = false;
         private String cmpRaAuthSecret = null;
-        private boolean keepExpiredCertsOnCRL = false;
+        private boolean keepExpiredCertsOnCrl = false;
+        private int keepExpiredCertsOnCrlFormat = KeepExpiredCertsOnCrlFormat.CA_DATE.getValue();
+        private long keepExpiredCertsOnCrlDate = 0L;
         private boolean usePartitionedCrl = false;
         private int crlPartitions;
         private int suspendedCrlPartitions;
         private String requestPreProcessor;
+        private KeyEncryptionPaddingAlgorithm keyEncryptionPaddingAlgorithm = KeyEncryptionPaddingAlgorithm.RSA_OAEP;
+        private Map<String, List<String>> alternateCertificateChains;
 
         public X509CAInfoBuilder  setCaId(int caId) {
             this.caId = caId;
@@ -834,12 +948,25 @@ public class X509CAInfo extends CAInfo {
             this.deltaCrlPeriod = deltaCrlPeriod;
             return this;
         }
-        
+
         /**
          * @param generate generate a new CRL if a certificate is revoked.
          */
         public X509CAInfoBuilder setGenerateCrlUponRevocation(boolean generate) {
             generateCrlUponRevocation = generate;
+            return this;
+        }
+
+        /**
+         * @param allow changing revocation reason if a certificate is revoked.
+         */
+        public X509CAInfoBuilder setAllowChangingRevocationReason(boolean allow) {
+            allowChangingRevocationReason = allow;
+            return this;
+        }
+
+        public X509CAInfoBuilder setAllowInvalidityDate(boolean allowInvalidityDate) {
+            this.allowInvalidityDate = allowInvalidityDate;
             return this;
         }
 
@@ -881,6 +1008,11 @@ public class X509CAInfo extends CAInfo {
 
         public X509CAInfoBuilder setCrlNumberCritical(boolean crlNumberCritical) {
             this.crlNumberCritical = crlNumberCritical;
+            return this;
+        }
+
+        public X509CAInfoBuilder setExternalCrlDistPoint(String externalCrlDistPoint) {
+            this.externalCrlDistPoint = externalCrlDistPoint;
             return this;
         }
 
@@ -1002,6 +1134,11 @@ public class X509CAInfo extends CAInfo {
             return this;
         }
 
+        public X509CAInfoBuilder setDoEnforceNameConstraints(boolean doEnforceNameConstraints) {
+            this.doEnforceNameConstraints = doEnforceNameConstraints;
+            return this;
+        }
+
         public X509CAInfoBuilder setUseCertReqHistory(boolean useCertReqHistory) {
             this.useCertReqHistory = useCertReqHistory;
             return this;
@@ -1016,12 +1153,22 @@ public class X509CAInfo extends CAInfo {
             this.useCertificateStorage = useCertificateStorage;
             return this;
         }
-        
+
         public X509CAInfoBuilder setDoPreProduceOcspResponses(boolean doPreProduceOcspResponses) {
             this.doPreProduceOcspResponses = doPreProduceOcspResponses;
             return this;
         }
-        
+
+        public X509CAInfoBuilder setAddCompromisedKeysToBlockList(boolean addCompromisedKeysToBlockList) {
+            this.addCompromisedKeysToBlockList = addCompromisedKeysToBlockList;
+            return this;
+        }
+
+        public X509CAInfoBuilder setDoPreProduceIndividualOcspResponses(boolean doPreProduceIndividualOcspResponse) {
+            this.doPreProduceIndividualOcspResponse = doPreProduceIndividualOcspResponse;
+            return this;
+        }
+
         public X509CAInfoBuilder setDoStoreOcspResponsesOnDemand(boolean doStoreOcspResponsesOnDemand) {
             this.doStoreOcspResponsesOnDemand = doStoreOcspResponsesOnDemand;
             return this;
@@ -1037,8 +1184,18 @@ public class X509CAInfo extends CAInfo {
             return this;
         }
 
-        public X509CAInfoBuilder setKeepExpiredCertsOnCRL(boolean keepExpiredCertsOnCRL) {
-            this.keepExpiredCertsOnCRL = keepExpiredCertsOnCRL;
+        public X509CAInfoBuilder setKeepExpiredCertsOnCrl(boolean keepExpiredCertsOnCrl) {
+            this.keepExpiredCertsOnCrl = keepExpiredCertsOnCrl;
+            return this;
+        }
+
+        public X509CAInfoBuilder setKeepExpiredCertsOnCrlFormat(int keepExpiredCertsOnCrlFormat) {
+            this.keepExpiredCertsOnCrlFormat = keepExpiredCertsOnCrlFormat;
+            return this;
+        }
+
+        public X509CAInfoBuilder setKeepExpiredCertsOnCrlDate(long keepExpiredCertsOnCrlDate) {
+            this.keepExpiredCertsOnCrlDate = keepExpiredCertsOnCrlDate;
             return this;
         }
 
@@ -1047,6 +1204,11 @@ public class X509CAInfo extends CAInfo {
          */
         public X509CAInfoBuilder setCaSerialNumberOctetSize(int caSerialNumberOctetSize) {
             this.caSerialNumberOctetSize = caSerialNumberOctetSize;
+            return this;
+        }
+
+        public X509CAInfoBuilder setKeyEncryptionPaddingAlgorithm(KeyEncryptionPaddingAlgorithm keyEncryptionPaddingAlgorithm) {
+            this.keyEncryptionPaddingAlgorithm = keyEncryptionPaddingAlgorithm;
             return this;
         }
 
@@ -1083,21 +1245,34 @@ public class X509CAInfo extends CAInfo {
             return this;
         }
 
+        public Map<String, List<String>> getAlternateCertificateChains() {
+            return alternateCertificateChains;
+        }
+
+        public X509CAInfoBuilder setAlternateCertificateChains(Map<String, List<String>> alternateCertificateChains) {
+            this.alternateCertificateChains = alternateCertificateChains;
+            return this;
+        }
+
         public X509CAInfo build() {
-            X509CAInfo caInfo = new X509CAInfo(encodedValidity, caToken, description, caSerialNumberOctetSize, crlPeriod, crlIssueInterval, crlOverlapTime, deltaCrlPeriod, generateCrlUponRevocation, crlPublishers, validators,
+            X509CAInfo caInfo = new X509CAInfo(encodedValidity, caToken, description, caSerialNumberOctetSize, crlPeriod, crlIssueInterval, crlOverlapTime, deltaCrlPeriod, generateCrlUponRevocation, allowChangingRevocationReason, allowInvalidityDate, crlPublishers, validators,
                                                useAuthorityKeyIdentifier, authorityKeyIdentifierCritical, useCrlNumber, crlNumberCritical, defaultCrlDistPoint, defaultCrlIssuer, defaultOcspCerviceLocator, authorityInformationAccess,
                                                certificateAiaDefaultCaIssuerUri, nameConstraintsPermitted, nameConstraintsExcluded, caDefinedFreshestCrl, finishUser, extendedCaServiceInfos, useUtf8PolicyText, approvals,
                                                usePrintableStringSubjectDN, useLdapDnOrder, useCrlDistributionPointOnCrl, crlDistributionPointOnCrlCritical, includeInHealthCheck, doEnforceUniquePublicKeys, doEnforceKeyRenewal,
-                                               doEnforceUniqueDistinguishedName, doEnforceUniqueSubjectDNSerialnumber, useCertReqHistory, useUserStorage, useCertificateStorage, doPreProduceOcspResponses, doStoreOcspResponsesOnDemand,
-                                               acceptRevocationNonExistingEntry, cmpRaAuthSecret, keepExpiredCertsOnCRL, defaultCertProfileId, useNoConflictCertificateData, usePartitionedCrl, crlPartitions, suspendedCrlPartitions, requestPreProcessor, msCaCompatible);
+                                               doEnforceUniqueDistinguishedName, doEnforceUniqueSubjectDNSerialnumber, useCertReqHistory, useUserStorage, useCertificateStorage, addCompromisedKeysToBlockList, doPreProduceOcspResponses, doStoreOcspResponsesOnDemand,
+                                               doPreProduceIndividualOcspResponse, acceptRevocationNonExistingEntry, cmpRaAuthSecret, keepExpiredCertsOnCrl, keepExpiredCertsOnCrlFormat, keepExpiredCertsOnCrlDate, defaultCertProfileId, useNoConflictCertificateData, usePartitionedCrl, crlPartitions, suspendedCrlPartitions,
+                                               requestPreProcessor, msCaCompatible, alternateCertificateChains, externalCrlDistPoint, keyEncryptionPaddingAlgorithm);
             caInfo.setSubjectDN(subjectDn);
-            caInfo.setCAId(CertTools.stringToBCDNString(caInfo.getSubjectDN()).hashCode());
+            caInfo.setCAId(DnComponents.stringToBCDNString(caInfo.getSubjectDN()).hashCode());
             caInfo.setName(name);
             caInfo.setStatus(status);
             caInfo.setUpdateTime(updateTime);
             caInfo.setExpireTime(expireTime);
             caInfo.setCAType(caType);
             caInfo.setSignedBy(signedBy);
+            caInfo.setKeepExpiredCertsOnCrl(keepExpiredCertsOnCrl);
+            caInfo.setKeepExpiredCertsOnCrlFormat(keepExpiredCertsOnCrlFormat);
+            caInfo.setKeepExpiredCertsOnCrlDate(keepExpiredCertsOnCrlDate);
             // Due to a bug in Glassfish v1 (fixed in v2), we used to have to make sure all certificates in this
             // Array were of Oracle's own provider, using CertTools.SYSTEM_SECURITY_PROVIDER.
             // As of EJBCA 3.9.3 we decided that we don't have to support Glassfish v1 anymore.
@@ -1118,22 +1293,105 @@ public class X509CAInfo extends CAInfo {
             caInfo.setSubjectAltName(subjectAltName);
             caInfo.setCertificateProfileId(certificateProfileId);
             caInfo.setRequestPreProcessor(requestPreProcessor);
+            caInfo.setDoEnforceNameConstraints(doEnforceNameConstraints);
             return caInfo;
         }
 
         public X509CAInfo buildForUpdate() {
-            X509CAInfo caInfo = new X509CAInfo(encodedValidity, caToken, description, caSerialNumberOctetSize, crlPeriod, crlIssueInterval, crlOverlapTime, deltaCrlPeriod, generateCrlUponRevocation, crlPublishers, validators,
+            X509CAInfo caInfo = new X509CAInfo(encodedValidity, caToken, description, caSerialNumberOctetSize, crlPeriod, crlIssueInterval, crlOverlapTime, deltaCrlPeriod, generateCrlUponRevocation, allowChangingRevocationReason, allowInvalidityDate, crlPublishers, validators,
                                                useAuthorityKeyIdentifier, authorityKeyIdentifierCritical, useCrlNumber, crlNumberCritical, defaultCrlDistPoint, defaultCrlIssuer, defaultOcspCerviceLocator, authorityInformationAccess,
                                                certificateAiaDefaultCaIssuerUri, nameConstraintsPermitted, nameConstraintsExcluded, caDefinedFreshestCrl, finishUser, extendedCaServiceInfos, useUtf8PolicyText, approvals,
                                                usePrintableStringSubjectDN, useLdapDnOrder, useCrlDistributionPointOnCrl, crlDistributionPointOnCrlCritical, includeInHealthCheck, doEnforceUniquePublicKeys, doEnforceKeyRenewal,
-                                               doEnforceUniqueDistinguishedName, doEnforceUniqueSubjectDNSerialnumber, useCertReqHistory, useUserStorage, useCertificateStorage, doPreProduceOcspResponses, doStoreOcspResponsesOnDemand,
-                                               acceptRevocationNonExistingEntry, cmpRaAuthSecret, keepExpiredCertsOnCRL, defaultCertProfileId, useNoConflictCertificateData, usePartitionedCrl, crlPartitions, suspendedCrlPartitions, requestPreProcessor, msCaCompatible);
+                                               doEnforceUniqueDistinguishedName, doEnforceUniqueSubjectDNSerialnumber, useCertReqHistory, useUserStorage, useCertificateStorage, addCompromisedKeysToBlockList, doPreProduceOcspResponses, doStoreOcspResponsesOnDemand,
+                                               doPreProduceIndividualOcspResponse, acceptRevocationNonExistingEntry, cmpRaAuthSecret, keepExpiredCertsOnCrl, keepExpiredCertsOnCrlFormat, keepExpiredCertsOnCrlDate, defaultCertProfileId, useNoConflictCertificateData, usePartitionedCrl, crlPartitions, suspendedCrlPartitions,
+                                               requestPreProcessor, msCaCompatible, alternateCertificateChains, externalCrlDistPoint, keyEncryptionPaddingAlgorithm);
             caInfo.setCAId(caId);
             caInfo.setPolicies(policies);
             caInfo.setSubjectAltName(subjectAltName);
+            caInfo.setKeepExpiredCertsOnCrl(keepExpiredCertsOnCrl);
+            caInfo.setKeepExpiredCertsOnCrlFormat(keepExpiredCertsOnCrlFormat);
+            caInfo.setKeepExpiredCertsOnCrlDate(keepExpiredCertsOnCrlDate);
+            caInfo.setDoEnforceNameConstraints(doEnforceNameConstraints);
             return caInfo;
         }
 
         public X509CAInfo buildDefault () { return null;}
+
+
+
+        public long getKeepExpiredCertsOnCrlDate() {
+            return keepExpiredCertsOnCrlDate;
+        }
     }
+
+    public static boolean isCertListValidAndIssuedByCA(List<X509Certificate> certs, Collection<Certificate> trustedCertificates) throws InvalidAlgorithmParameterException,
+            NoSuchAlgorithmException, NoSuchProviderException, CertPathBuilderException, CertPathValidatorException {
+        if (certs == null || certs.isEmpty()) {
+            throw new IllegalArgumentException("extraCerts must contain at least one certificate.");
+        }
+        // What we got in extraCerts can be different things
+        // - An end entity certificate only, signed by a SubCA or a RootCA
+        // -- We need to find both SubCA and RootCA here, should be in cainfo?
+        // - An end entity certificate and a SubCA certificate
+        // -- We need to find the RootCA certificate only, should be in cainfo?
+        // - An end entity certificate a SubCA certificate and a RootCA certificate
+        // -- We need to remove the CA certificates that are not part of cainfo
+        // Create CertPath
+        List<Certificate> certlist = new ArrayList<>(certs);
+        // Move CA certificates into cert path, except root certificate which is the trust anchor
+        X509Certificate rootcert = null;
+        final Iterator<Certificate> itr = trustedCertificates.iterator();
+        while (itr.hasNext()) {
+            // Trust anchor is last, so if this is the last element, don't add it
+            Certificate crt = itr.next();
+            if (itr.hasNext()) {
+                if (!certlist.contains(crt)) {
+                    certlist.add(crt);
+                } else {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Certlist already contains certificate with subject " + LogRedactionUtils.getSubjectDnLogSafe(crt) + ", not adding to list");
+                    }
+                }
+            } else {
+                rootcert = (X509Certificate)crt;
+                if (log.isDebugEnabled()) {
+                    log.debug("Using certificate with subject " + LogRedactionUtils.getSubjectDnLogSafe(crt) + ", as trust anchor, removing from certlist if it is there");
+                }
+                // Don't have the trust anchor in the cert path, remove doesn't do anything if rootcert doesn't exist in certlist
+                certlist.remove(rootcert);
+            }
+        }
+        // Get a CertPath that can order certificate chains well...
+        CollectionCertStoreParameters storeParams = new CollectionCertStoreParameters(certlist);
+        CertStore store = CertStore.getInstance("Collection", storeParams, BouncyCastleProvider.PROVIDER_NAME);
+        // build the path
+        CertPathBuilder  builder = CertPathBuilder.getInstance("PKIX", BouncyCastleProvider.PROVIDER_NAME);
+        X509CertSelector pathConstraints = new X509CertSelector();
+        //pathConstraints.setCertificate(endCert);
+        TrustAnchor anchor = new TrustAnchor(rootcert, null);
+        PKIXBuilderParameters buildParams = new PKIXBuilderParameters(Collections.singleton(anchor), pathConstraints);
+        buildParams.addCertStore(store);
+        buildParams.setDate(new Date());
+        buildParams.setRevocationEnabled(false);
+        PKIXCertPathBuilderResult pathresult = (PKIXCertPathBuilderResult)builder.build(buildParams);
+        CertPath cp = pathresult.getCertPath();
+
+        // The end entity cert is the first one in the CertPath according to javadoc
+        // - "By convention, X.509 CertPaths (consisting of X509Certificates), are ordered starting with the target
+        //    certificate and ending with a certificate issued by the trust anchor.
+        //    That is, the issuer of one certificate is the subject of the following one."
+        // Note: CertPath above will most likely not sort the path, at least if there is a root cert in certlist
+        // the cp will fail verification if it was not in the right order in certlist to start with
+        PKIXParameters params = new PKIXParameters(Collections.singleton(anchor));
+        params.setRevocationEnabled(false);
+        params.setSigProvider(BouncyCastleProvider.PROVIDER_NAME);
+        CertPathValidator cpv = CertPathValidator.getInstance("PKIX", BouncyCastleProvider.PROVIDER_NAME);
+        PKIXCertPathValidatorResult result = (PKIXCertPathValidatorResult) cpv.validate(cp, params);
+        if (log.isDebugEnabled()) {
+            log.debug("Certificate verify result: " + result.toString());
+        }
+        // No CertPathValidatorException thrown means it passed
+        return true;
+    }
+
 }

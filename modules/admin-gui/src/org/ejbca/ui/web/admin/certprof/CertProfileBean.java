@@ -12,47 +12,6 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin.certprof;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
-import org.apache.log4j.Logger;
-import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.authorization.control.StandardRules;
-import org.cesecore.certificate.ca.its.ECA;
-import org.cesecore.certificate.ca.its.ITSApplicationIds;
-import org.cesecore.certificate.ca.its.ITSCertificateType;
-import org.cesecore.certificates.ca.ApprovalRequestType;
-import org.cesecore.certificates.ca.CAFactory;
-import org.cesecore.certificates.ca.CvcCABase;
-import org.cesecore.certificates.ca.ssh.SshCa;
-import org.cesecore.certificates.certificate.CertificateConstants;
-import org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration;
-import org.cesecore.certificates.certificate.certextensions.CertificateExtension;
-import org.cesecore.certificates.certificate.ssh.SshCertificateType;
-import org.cesecore.certificates.certificate.ssh.SshExtension;
-import org.cesecore.certificates.certificateprofile.CertificatePolicy;
-import org.cesecore.certificates.certificateprofile.CertificateProfile;
-import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
-import org.cesecore.certificates.certificateprofile.PKIDisclosureStatement;
-import org.cesecore.certificates.certificatetransparency.CTLogInfo;
-import org.cesecore.certificates.certificatetransparency.CertificateTransparencyFactory;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.certificates.util.DNFieldExtractor;
-import org.cesecore.certificates.util.DnComponents;
-import org.cesecore.config.AvailableExtendedKeyUsagesConfiguration;
-import org.cesecore.util.SimpleTime;
-import org.cesecore.util.StringTools;
-import org.cesecore.util.ValidityDate;
-import org.ejbca.config.GlobalConfiguration;
-import org.ejbca.core.model.authorization.AccessRulesConstants;
-import org.ejbca.cvc.AccessRightAuthTerm;
-import org.ejbca.ui.web.admin.BaseManagedBean;
-import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
-
-import javax.annotation.PostConstruct;
-import javax.faces.context.FacesContext;
-import javax.faces.model.ListDataModel;
-import javax.faces.model.SelectItem;
 import java.io.IOException;
 import java.io.Serializable;
 import java.text.ParseException;
@@ -67,33 +26,88 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.stream.Collectors;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
+
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.log4j.Logger;
+import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.authorization.control.StandardRules;
+import org.cesecore.certificate.ca.its.ECA;
+import org.cesecore.certificate.ca.its.ITSApplicationIds;
+import org.cesecore.certificate.ca.its.ITSCertificateType;
+import org.cesecore.certificates.ca.ApprovalRequestType;
+import org.cesecore.certificates.ca.CAFactory;
+import org.cesecore.certificates.ca.CaSessionLocal;
+import org.cesecore.certificates.ca.CvcCABase;
+import org.cesecore.certificates.ca.ssh.SshCa;
+import org.cesecore.certificates.certificate.CertificateConstants;
+import org.cesecore.certificates.certificate.certextensions.AvailableCustomCertificateExtensionsConfiguration;
+import org.cesecore.certificates.certificate.certextensions.CertificateExtension;
+import org.cesecore.certificates.certificate.ssh.SshCertificateType;
+import org.cesecore.certificates.certificate.ssh.SshExtension;
+import org.cesecore.certificates.certificateprofile.CertificatePolicy;
+import org.cesecore.certificates.certificateprofile.CertificateProfile;
+import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
+import org.cesecore.certificates.certificateprofile.CertificateProfileExistsException;
+import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
+import org.cesecore.certificates.certificateprofile.PKIDisclosureStatement;
+import org.cesecore.certificates.certificatetransparency.CTLogInfo;
+import org.cesecore.certificates.certificatetransparency.CertificateTransparencyFactory;
+import org.cesecore.certificates.util.DNFieldExtractor;
+import org.cesecore.config.AvailableExtendedKeyUsagesConfiguration;
+import org.cesecore.util.OidUtils;
+import org.cesecore.util.SimpleTime;
+import org.cesecore.util.ValidityDate;
+import org.ejbca.config.GlobalConfiguration;
+import org.ejbca.config.WebConfiguration;
+import org.ejbca.core.model.authorization.AccessRulesConstants;
+import org.ejbca.cvc.AccessRightAuthTerm;
+import org.ejbca.ui.web.admin.BaseManagedBean;
+import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.model.ListDataModel;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
 
 /**
  * JSF MBean backing the certificate profile pages.
  *
  */
-// Declarations in faces-config.xml
-//@javax.faces.bean.ViewScoped
-//@javax.faces.bean.ManagedBean(name="certProfileBean")
+@Named("certProfileBean")
+@ViewScoped
 public class CertProfileBean extends BaseManagedBean implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Logger log = Logger.getLogger(CertProfileBean.class);
+    
+    @EJB
+    private CaSessionLocal caSession;
 
     private int currentCertProfileId = -1;
     private int certificateProfileId;
     private boolean isViewOnly;
     private CertificateProfile certificateProfile = null;
-    private ListDataModel<CertificatePolicy> certificatePoliciesModel = null;
+    private transient ListDataModel<CertificatePolicy> certificatePoliciesModel = null;
     private CertificatePolicy newCertificatePolicy = null;
-    private ListDataModel<String> caIssuersModel = null;
+    private transient ListDataModel<String> caIssuersModel = null;
     private String newCaIssuer = "";
-    private ListDataModel<String> documentTypeList = null;
+    private transient ListDataModel<String> documentTypeList = null;
     private String documentTypeListNew = "";
-    private ListDataModel<PKIDisclosureStatement> pdsListModel = null;
+    private transient ListDataModel<PKIDisclosureStatement> pdsListModel = null;
     private List<ApprovalRequestItem> approvalRequestItems = null;
+    private String profileName = "";
 
     public CertProfileBean( ) {
         super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.CERTIFICATEPROFILEVIEW.resource());
@@ -111,6 +125,7 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         documentTypeListNew = "";
         pdsListModel = null;
         approvalRequestItems = null;
+        profileName = "";
     }
 
     @PostConstruct
@@ -119,6 +134,7 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
             final Map<String, String> requestParameterMap = FacesContext.getCurrentInstance().getExternalContext().getRequestParameterMap();
             certificateProfileId = Integer.parseInt(requestParameterMap.get("id"));
             isViewOnly = requestParameterMap.containsKey("viewOnly");
+            profileName = certificateProfileId == 0 ? "" : getSelectedCertProfileName();
         } catch (final NumberFormatException e) {
             addNonTranslatedErrorMessage("The GET parameter 'id' must contain the ID of the certificate profile to load.");
         }
@@ -144,20 +160,34 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         return getEjbcaWebBean().getEjb().getCertificateProfileSession().getCertificateProfileName(getCertificateProfileId());
     }
 
+    public String getProfileName() {
+        return profileName;
+    }
+
+    public void setProfileName(String profileName) {
+        this.profileName = profileName;
+    }
+
     public CertificateProfile getCertificateProfile() {
         if (currentCertProfileId != -1 && certificateProfile != null && getCertificateProfileId() != currentCertProfileId) {
             reset();
         }
         if (certificateProfile==null) {
             currentCertProfileId = getCertificateProfileId();
-            final CertificateProfile certificateProfile = getEjbcaWebBean().getEjb().getCertificateProfileSession().getCertificateProfile(currentCertProfileId);
+            final CertificateProfile certificateProfile;
+            if (certificateProfileId == 0) {
+                certificateProfile = new CertificateProfile(CertificateProfileConstants.CERTPROFILE_FIXED_ENDUSER);
+                certificateProfile.setAvailableCAs(caSession.getAuthorizedCaIds(getAdmin()));
+            } else {
+                certificateProfile = getEjbcaWebBean().getEjb().getCertificateProfileSession().getCertificateProfile(currentCertProfileId);
+            }
+
             try {
                 this.certificateProfile = certificateProfile.clone();
-                // Add some defaults
+                // Add some sensible defaults
                 final GlobalConfiguration globalConfiguration = getEjbcaWebBean().getGlobalConfiguration();
                 if (StringUtils.isBlank(this.certificateProfile.getCRLDistributionPointURI())) {
                     this.certificateProfile.setCRLDistributionPointURI(globalConfiguration.getStandardCRLDistributionPointURI());
-                    this.certificateProfile.setCRLIssuer(globalConfiguration.getStandardCRLIssuer());
                 }
                 if (StringUtils.isBlank(this.certificateProfile.getFreshestCRLURI())) {
                     this.certificateProfile.setFreshestCRLURI(globalConfiguration.getStandardDeltaCRLDistributionPointURI());
@@ -178,6 +208,14 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         boolean success = true;
         try {
             // Perform last minute validations before saving
+            if (StringUtils.isBlank(profileName)) {
+                addNonTranslatedErrorMessage("Error: Certificate profile name cannot be empty.");
+                success = false;
+            } else if (!StringTools.checkFieldForLegalChars(profileName)) {
+                addErrorMessage("ONLYCHARACTERS");
+                success = false;
+            }
+
             CertificateProfile prof = getCertificateProfile();
             if (prof.getAvailableKeyAlgorithmsAsList().isEmpty()) {
                 addErrorMessage("ONEAVAILABLEKEYALGORITHM");
@@ -192,6 +230,14 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
                 addErrorMessage("ONEAVAILABLEBITLENGTH");
                 success = false;
             }
+
+            if (prof.getUseAlternativeSignature()) {
+                if(prof.getAvailableKeyAlgorithmsAsList().stream().anyMatch(AlgorithmTools::isComposite)) {
+                    addErrorMessage("ALTERNATIVEANDHYBRIDALGORITHM");
+                    success = false;
+                };
+            }
+
             if (isCtEnabled()) {
                 final int numEnabledLabels = prof.getEnabledCtLabels().size();
                 final boolean isNumOfSctsCustom = prof.isNumberOfSctByCustom();
@@ -297,15 +343,26 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
                 certificateProfile.setApprovals(approvals);
 
                 // Modify the profile
-                getEjbcaWebBean().getEjb().getCertificateProfileSession().changeCertificateProfile(getAdmin(), getSelectedCertProfileName(), certificateProfile);
-                addInfoMessage("CERTIFICATEPROFILESAVED", getSelectedCertProfileName());
+                CertificateProfileSessionLocal certificateProfileSession = getEjbcaWebBean().getEjb().getCertificateProfileSession();
+                if (certificateProfileId == 0) {
+                        certificateProfileSession.addCertificateProfile(getAdmin(), profileName, certificateProfile);
+                } else {
+                    if (!profileName.equals(getSelectedCertProfileName())){
+                        certificateProfileSession.renameCertificateProfile(getAdmin(), getSelectedCertProfileName(), profileName);
+                    }
+
+                    certificateProfileSession.changeCertificateProfile(getAdmin(), getSelectedCertProfileName(), certificateProfile);
+                }
+                addInfoMessage("CERTIFICATEPROFILESAVED", profileName);
                 reset();
                 return "done";  // Outcome defined in faces-config.xml
             }
         } catch (AuthorizationDeniedException e) {
             addNonTranslatedErrorMessage("Not authorized to edit certificate profile.");
-        }
-        return "";
+        } catch (CertificateProfileExistsException e) {
+            addErrorMessage("CERTIFICATEPROFILEALREADY");
+		}
+		return "";
     }
 
     private void applyExpirationRestrictionForValidityWithFixedDate(final CertificateProfile profile) {
@@ -398,13 +455,32 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
     public List<SelectItem> getAvailableKeyAlgorithmsAvailable() {
         final List<SelectItem> ret = new ArrayList<>();
         for (final String current : AlgorithmTools.getAvailableKeyAlgorithms()) {
-            ret.add(new SelectItem(current));
+            if (!WebConfiguration.isPQCEnabled() && AlgorithmTools.isPQC(current)) {
+                // Don't show this algorithm in the UI
+            } else {
+                ret.add(new SelectItem(current));
+            }
+        }
+        return ret;
+    }
+
+    // SelectItem<String, String>
+    public List<SelectItem> getAvailableAlternativeKeyAlgorithmsAvailable() {
+        final List<SelectItem> ret = new ArrayList<>();
+        for (final String current : AlgorithmTools.getAvailableKeyAlgorithms()) {
+            if (AlgorithmTools.isPQC(current) && !AlgorithmTools.isComposite(current)) {
+                ret.add(new SelectItem(current));
+            }
         }
         return ret;
     }
 
     public int getAvailableKeyAlgorithmsSize() {
-        return AlgorithmTools.getAvailableKeyAlgorithms().size();
+        return getAvailableKeyAlgorithmsAvailable().size();
+    }
+
+    public int getAvailableAlternativeKeyAlgorithmsSize() {
+        return getAvailableAlternativeKeyAlgorithmsAvailable().size();
     }
 
     // SelectItem<String,String>
@@ -415,10 +491,7 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
             if(certificateProfile.getAvailableKeyAlgorithmsAsList().contains(AlgorithmConstants.KEYALGORITHM_EC) ||
                     certificateProfile.getAvailableKeyAlgorithmsAsList().contains(AlgorithmConstants.KEYALGORITHM_ECDSA)    ) {
                 ret.add(new SelectItem(CertificateProfile.ANY_EC_CURVE, getEjbcaWebBean().getText("AVAILABLEECDSABYBITS")));
-                namedEcCurvesMap.putAll(AlgorithmTools.getOnlyNamedEcCurvesMap(false));
-            }
-            if(certificateProfile.getAvailableKeyAlgorithmsAsList().contains(AlgorithmConstants.KEYALGORITHM_ECGOST3410)) {
-                namedEcCurvesMap.putAll(AlgorithmTools.getNamedGostCurvesMap(false));
+                namedEcCurvesMap.putAll(AlgorithmTools.getOnlyNamedEcCurvesMap());
             }
             final String[] keys = namedEcCurvesMap.keySet().toArray(new String[0]);
             Arrays.sort(keys);
@@ -438,14 +511,8 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
                 certificateProfile.getAvailableKeyAlgorithmsAsList().contains(AlgorithmConstants.KEYALGORITHM_ECDSA)    ) {
             availableBitLengths.addAll(AlgorithmTools.DEFAULTBITLENGTHS_EC);
         }
-        if(certificateProfile.getAvailableKeyAlgorithmsAsList().contains(AlgorithmConstants.KEYALGORITHM_DSA)) {
-            availableBitLengths.addAll(AlgorithmTools.DEFAULTBITLENGTHS_DSA);
-        }
         if(certificateProfile.getAvailableKeyAlgorithmsAsList().contains(AlgorithmConstants.KEYALGORITHM_RSA)) {
             availableBitLengths.addAll(AlgorithmTools.DEFAULTBITLENGTHS_RSA);
-        }
-        if(certificateProfile.getAvailableKeyAlgorithmsAsList().contains(AlgorithmConstants.KEYALGORITHM_DSTU4145)) {
-            availableBitLengths.addAll(AlgorithmTools.DEFAULTBITLENGTHS_DSTU);
         }
         final List<SelectItem> ret = new ArrayList<>();
         if (availableBitLengths.size() > 0 && certificateProfile.isKeyAlgorithmsRequireKeySizes()) {
@@ -481,6 +548,22 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         if (certificateProfile.getType() != CertificateConstants.CERTTYPE_SSH) {
             for (final String current : AlgorithmConstants.AVAILABLE_SIGALGS) {
                 ret.add(new SelectItem(current, current));
+            }
+        }
+        return ret;
+    }
+
+    // SelectItem<String, String>
+    public List<SelectItem> getSignatureAlgorithmAvailableAlternative() {
+        final List<SelectItem> ret = new ArrayList<>();
+        // null becomes ""-value.
+        ret.add(new SelectItem(null, getEjbcaWebBean().getText("INHERITFROMCA")));
+        if (certificateProfile.getType() != CertificateConstants.CERTTYPE_SSH) {
+            for (final String sigAlg : AlgorithmConstants.AVAILABLE_SIGALGS) {
+                final String keyAlg = AlgorithmTools.getKeyAlgorithmFromSigAlg(sigAlg);
+                if (AlgorithmTools.isPQC(keyAlg) && !AlgorithmTools.isComposite(keyAlg)) {
+                    ret.add(new SelectItem(sigAlg, sigAlg));
+                }
             }
         }
         return ret;
@@ -532,10 +615,28 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         return getCertificateProfile().getSignatureAlgorithm();
     }
 
+    public String getAlternativeSignatureAlgorithm() {
+        return getCertificateProfile().getAlternativeSignatureAlgorithm();
+    }
+
     public void setSignatureAlgorithm(final String signatureAlgorithm) {
         // Inherit signature algorithm from issuing CA is signaled by null, but is rendered as "".
-        final String sigAlg = StringUtils.isBlank(signatureAlgorithm) ? null : signatureAlgorithm;
+        final String sigAlg = StringUtils.defaultIfEmpty(signatureAlgorithm, null);
         getCertificateProfile().setSignatureAlgorithm(sigAlg);
+    }
+
+    public void setAlternativeSignatureAlgorithm(final String signatureAlgorithm) {
+        // Inherit signature algorithm from issuing CA is signaled by null, but is rendered as "".
+        final String sigAlg = StringUtils.defaultIfEmpty(signatureAlgorithm, null);
+        getCertificateProfile().setAlternativeSignatureAlgorithm(sigAlg);
+    }
+
+    public boolean isUseSignatureVerification() {
+        return getCertificateProfile().getUseSignatureVerification();
+    }
+
+    public void setUseSignatureVerification(final boolean useSignatureVerification) {
+        getCertificateProfile().setUseSignatureVerification(useSignatureVerification);
     }
 
     /**
@@ -644,6 +745,8 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         getCertificateProfile().setUseKeyUsage(!getCertificateProfile().getUseKeyUsage());
     }
 
+    public boolean isKeyUsageForbidEncryptionUsageForECC() { return getCertificateProfile().getKeyUsageForbidEncryptionUsageForECC(); }
+
     public boolean isKeyUsageDigitalSignature() { return getCertificateProfile().getKeyUsage(CertificateConstants.DIGITALSIGNATURE); }
 
     public boolean isKeyUsageNonRepudiation() { return getCertificateProfile().getKeyUsage(CertificateConstants.NONREPUDIATION); }
@@ -679,6 +782,8 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
     public void setKeyUsageEncipherOnly(final boolean enabled) { getCertificateProfile().setKeyUsage(CertificateConstants.ENCIPHERONLY, enabled); }
 
     public void setKeyUsageDecipherOnly(final boolean enabled) { getCertificateProfile().setKeyUsage(CertificateConstants.DECIPHERONLY, enabled); }
+
+    public void setKeyUsageForbidEncryptionUsageForECC(final boolean enabled) { getCertificateProfile().setKeyUsageForbidEncryptionUsageForECC(enabled); }
 
     public boolean isNonOverridableExtensionOIDs() { return !getCertificateProfile().getNonOverridableExtensionOIDs().isEmpty(); }
 
@@ -727,7 +832,8 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         final List<SelectItem> ret = new ArrayList<>();
         AvailableExtendedKeyUsagesConfiguration ekuConfig = getEjbcaWebBean().getAvailableExtendedKeyUsagesConfiguration();
         Map<String, String> ekus = ekuConfig.getAllEKUOidsAndNames();
-        ArrayList<String> usedEKUs = getCertificateProfile().getExtendedKeyUsageOids();
+        //Clean list to only valid eku OIDs
+        List<String> usedEKUs = getCertificateProfile().getExtendedKeyUsageOids().stream().filter(oid -> OidUtils.isOidNumericalOnly(oid)).collect(Collectors.toList());        
         //If in view only mode, display only used EKU's
         if (isViewOnly()) {
             for(String oid : usedEKUs) {
@@ -738,7 +844,8 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
                 }
             }
         } else {
-            for (Entry<String, String> eku : ekus.entrySet()) {
+            //Clean list to only valid eku OIDs
+            for (Entry<String, String> eku : ekus.entrySet().stream().filter(eku -> OidUtils.isOidNumericalOnly(eku.getKey())).collect(Collectors.toSet())) {
                 ret.add(new SelectItem(eku.getKey(), getEjbcaWebBean().getText(eku.getValue())));
             }
             for (String oid : usedEKUs) {
@@ -891,7 +998,6 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         getCertificateProfile().addCaIssuer(newCaIssuer);
         newCaIssuer = "";
         caIssuersModel = null;
-     //   redirectToComponent("header_x509v3extensions_valdata");
         return "";
     }
 
@@ -900,7 +1006,6 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         getCertificateProfile().removeCaIssuer(caIssuer);
         newCaIssuer = caIssuer;
         caIssuersModel = null;
-    //    redirectToComponent("header_x509v3extensions_valdata");
         return "";
     }
 
@@ -1025,7 +1130,7 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
     public void toggleUseQCCountriesString() throws IOException {
         getCertificateProfile().setUseQCCountries(!getCertificateProfile().getUseQCCountries());
     }
-    
+
     public void toggleUseQCCustomString() throws IOException {
         getCertificateProfile().setUseQCCustomString(!getCertificateProfile().getUseQCCustomString());
     }
@@ -1279,7 +1384,7 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         ret.add(new SelectItem(String.valueOf(5), getEjbcaWebBean().getText("CVCACCESSPINMANAGEMENT")));
         ret.add(new SelectItem(String.valueOf(6), getEjbcaWebBean().getText("CVCACCESSINSTALLCERT")));
         ret.add(new SelectItem(String.valueOf(7), getEjbcaWebBean().getText("CVCACCESSINSTALLQUALIFIEDCERT")));
-        for (int i=8; i<=28; i++) {
+        for (int i=8; i<=29; i++) {
             ret.add(new SelectItem(String.valueOf(i), getEjbcaWebBean().getText("CVCACCESSREADDG", false, i-8+1)));
         }
         ret.add(new SelectItem(String.valueOf(37), getEjbcaWebBean().getText("CVCACCESSWRITEDG", false, 17)));
@@ -1287,6 +1392,7 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         ret.add(new SelectItem(String.valueOf(35), getEjbcaWebBean().getText("CVCACCESSWRITEDG", false, 19)));
         ret.add(new SelectItem(String.valueOf(34), getEjbcaWebBean().getText("CVCACCESSWRITEDG", false, 20)));
         ret.add(new SelectItem(String.valueOf(33), getEjbcaWebBean().getText("CVCACCESSWRITEDG", false, 21)));
+        ret.add(new SelectItem(String.valueOf(32), getEjbcaWebBean().getText("CVCACCESSWRITEDG", false, 22)));
         return ret;
     }
 
@@ -1361,7 +1467,9 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
         return ret;
     }
 
-    public static class ApprovalRequestItem {
+    public static class ApprovalRequestItem implements Serializable {
+        private static final long serialVersionUID = 1487649698300582095L;
+
         private final ApprovalRequestType requestType;
         private int approvalProfileId;
 
@@ -1394,7 +1502,7 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
             for (ApprovalRequestType approvalRequestType : ApprovalRequestType.values()) {
                 int approvalProfileId = approvals.getOrDefault(approvalRequestType, -1);
                 // Hide ACME approval types.
-                if (ApprovalRequestType.ACMEACCOUNTREGISTRATION.equals(approvalRequestType) 
+                if (ApprovalRequestType.ACMEACCOUNTREGISTRATION.equals(approvalRequestType)
                  || ApprovalRequestType.ACMEACCOUNTKEYCHANGE.equals(approvalRequestType)) {
                     continue;
                 }
@@ -1463,11 +1571,11 @@ public class CertProfileBean extends BaseManagedBean implements Serializable {
     public String getQcEtsiTypeWebauth() {
         return CertificateProfileConstants.QC_ETSI_TYPE_WEBAUTH;
     }
-  
+
     public String getQCSemanticsOids() {
         return certificateProfile.getQCSemanticsIds();
     }
-    
+
     public void setQCSemanticsOids(final String oids) {
         final SortedSet<String> filteredOids = new TreeSet<>(Arrays.asList(oids.split(",")));
         certificateProfile.setQCSemanticsIds(String.join(",", filteredOids));

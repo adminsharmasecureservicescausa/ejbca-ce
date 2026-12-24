@@ -15,7 +15,7 @@ package org.cesecore.certificates.ca;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 import java.util.List;
 import java.util.Map;
 
@@ -61,20 +61,20 @@ public interface CaSessionLocal extends CaSession {
     CAData findByIdOrThrow(final Integer cAId) throws CADoesntExistsException;
     
     /**
-     * @throws javax.persistence.NonUniqueResultException if more than one entity with the name exists
+     * @throws jakarta.persistence.NonUniqueResultException if more than one entity with the name exists
      * @return the found entity instance or null if the entity does not exist
      */
     CAData findByName(final String name);
 
     /**
      * @throws CADoesntExistsException if the entity does not exist
-     * @throws javax.persistence.NonUniqueResultException if more than one entity with the name exists
+     * @throws jakarta.persistence.NonUniqueResultException if more than one entity with the name exists
      * @return the found entity instance
      */
     CAData findByNameOrThrow(final String name) throws CADoesntExistsException;
     
     /**
-     * @throws javax.persistence.NonUniqueResultException if more than one entity with the subjectDN exists
+     * @throws jakarta.persistence.NonUniqueResultException if more than one entity with the subjectDN exists
      * @return the found entity instance or null if the entity does not exist
      */
     CAData findBySubjectDN(String subjectDN);
@@ -96,7 +96,7 @@ public interface CaSessionLocal extends CaSession {
      * @see #getCAForEdit(AuthenticationToken, String)
      * 
      * @param admin AuthenticationToken of admin
-     * @param caid identifies the CA (CertTools.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode())
+     * @param caid identifies the CA (DnComponents.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode())
      * @return the CA object, or null if it doesn't exist.
      * @throws AuthorizationDeniedException if not authorized to get CA
      */
@@ -113,7 +113,7 @@ public interface CaSessionLocal extends CaSession {
      * @see #getCAForEdit(AuthenticationToken, String)
      * 
      * @param admin AuthenticationToken of admin
-     * @param caid identifies the CA (CertTools.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode())
+     * @param caid identifies the CA (DnComponents.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode())
      * @param keySequence identifies additionally a specific (CVC) CA certificate by it's key sequence, can be null as it is not relevant for most certificate types (i.e. X.509 does not have this)
      * @return the CA object, or null if it doesn't exist.
      * @throws AuthorizationDeniedException if not authorized to get CA
@@ -148,7 +148,7 @@ public interface CaSessionLocal extends CaSession {
      * @see #getCA(AuthenticationToken, String)
      * 
      * @param admin AuthenticationToken of admin
-     * @param caid identifies the CA (CertTools.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode())
+     * @param caid identifies the CA (DnComponents.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode())
      * @return CA value object, or null if it doesn't exist.
      * @throws AuthorizationDeniedException if not authorized to get CA
      */
@@ -185,7 +185,7 @@ public interface CaSessionLocal extends CaSession {
     /**
      * Verify that a CA exists.
      * 
-     * @param caid is the id of the CA (CertTools.stringToBCDNString(StringTools.strip(caSubjectDN))
+     * @param caid is the id of the CA (DnComponents.stringToBCDNString(StringTools.strip(caSubjectDN))
      * @throws CADoesntExistsException if the CA is not found
      */
     void verifyExistenceOfCA(int caid) throws CADoesntExistsException;
@@ -214,7 +214,7 @@ public interface CaSessionLocal extends CaSession {
      * Note! No authorization checks performed in this internal method
      * 
      * @param caid
-     *            numerical id of CA (CertTools.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode()) that we search for, or -1 if a name is to be used instead
+     *            numerical id of CA (DnComponents.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode()) that we search for, or -1 if a name is to be used instead
      * @param name
      *            human readable name of CA, used instead of caid if caid == -1, can be null if caid != -1
      * @param fromCache if we should use the CA cache or return a new, decoupled, instance from the database, to be used when you need
@@ -228,7 +228,7 @@ public interface CaSessionLocal extends CaSession {
      * 
      * Note! No authorization checks performed in this internal method
      * 
-     * @param caid numerical id of CA (CertTools.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode()) that we search for
+     * @param caid numerical id of CA (DnComponents.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode()) that we search for
      * @return CA value object, or null if it doesn't exist.
      */
     CAInfo getCAInfoInternal(final int caid);
@@ -251,7 +251,7 @@ public interface CaSessionLocal extends CaSession {
      * @see #getCAForEdit(AuthenticationToken, String)
      * 
      * @param admin AuthenticationToken of admin
-     * @param caid identifies the CA (CertTools.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode())
+     * @param caid identifies the CA (DnComponents.stringToBCDNString(StringTools.strip(caSubjectDN)).hashCode())
      * @param keySequence identifies additionally a specific (CVC) CA certificate by it's key sequence, can be null as it is not relevant for most certificate types (i.e. X.509 does not have this)
      * @return the CA object, or null if it doesn't exist.
      * @throws AuthorizationDeniedException if not authorized to get CA

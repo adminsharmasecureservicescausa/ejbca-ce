@@ -15,26 +15,24 @@ package org.ejbca.core.ejb.ocsp;
 import java.util.List;
 import java.util.stream.Collectors;
 
-import javax.ejb.Asynchronous;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
-import javax.persistence.EntityManager;
-import javax.persistence.PersistenceContext;
-import javax.persistence.TypedQuery;
-import javax.persistence.Query;
+import jakarta.ejb.Asynchronous;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.TypedQuery;
+import jakarta.persistence.Query;
 
 import org.apache.log4j.Logger;
 import org.cesecore.config.CesecoreConfiguration;
-import org.cesecore.jndi.JndiConstants;
 import org.cesecore.oscp.OcspResponseData;
 
 /**
  * 
- * @version $Id$
  *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "OcspDataSessionRemote") // Do we need remote interface?
+@Stateless // Do we need remote interface?
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class OcspDataSessionBean implements OcspDataSessionLocal, OcspDataSessionRemote {
 
@@ -161,6 +159,7 @@ public class OcspDataSessionBean implements OcspDataSessionLocal, OcspDataSessio
 
         final Query query = this.entityManager.createNamedQuery(OcspResponseData.DELETE_OLD_OCSP_DATA_BY_CAID);
         query.setParameter("caId", caId);
+        query.setParameter("cutoffTime", getCleanupCutoffTime());
 
         final int rowsDeleted = query.executeUpdate();
         if (log.isTraceEnabled()) {
@@ -176,6 +175,7 @@ public class OcspDataSessionBean implements OcspDataSessionLocal, OcspDataSessio
         log.trace(">deleteOldOcspData");
 
         final Query query = this.entityManager.createNamedQuery(OcspResponseData.DELETE_OLD_OCSP_DATA);
+        query.setParameter("cutoffTime", getCleanupCutoffTime());
 
         final int rowsDeleted = query.executeUpdate();
         if (log.isTraceEnabled()) {
@@ -194,4 +194,15 @@ public class OcspDataSessionBean implements OcspDataSessionLocal, OcspDataSessio
         return query.getResultList().isEmpty() ? null : query.getResultList().get(0);
     }
 
+    /**
+     * Cutoff time for old OCSP response data cleanup.
+     *
+     * @return the difference in milliseconds, between time at beginning of current second and midnight, January 1, 1970 UTC.
+    */
+    private long getCleanupCutoffTime() {
+        long currentTimeMillis = System.currentTimeMillis();
+        // OCSP response data is stored without millisecond values, therefore to avoid deletion of responses generated
+        // after start of the cleanup job, we need to process records that were saved till beginning of current second.
+        return currentTimeMillis - currentTimeMillis % 1000;
+    }
 }

@@ -16,10 +16,15 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
-import org.cesecore.util.CeSecoreNameStyle;
+import org.cesecore.util.LogRedactionUtils;
+
+import com.keyfactor.util.CeSecoreNameStyle;
 
 /**
  * DN string utilities.
@@ -29,7 +34,6 @@ import org.cesecore.util.CeSecoreNameStyle;
  * Not built to handle '+' char separators or take special consideration to Unicode.
  * Current implementation will treat unescaped '=' in values as ok (backwards compatible).
  * 
- * @version $Id$
  */
 public abstract class DNFieldsUtil {
 
@@ -96,11 +100,11 @@ public abstract class DNFieldsUtil {
             value1 = entry.getValue();
             value2 = map2.get(key);
             if (snAttributeKey.equals( key)) { // check that serial numbers are not blank and not equal. 
-                if (StringUtils.isBlank(value1) || StringUtils.isBlank(value2) || StringUtils.equals(value1, value2)) {
+                if (StringUtils.isBlank(value1) || StringUtils.isBlank(value2) || Strings.CS.equals(value1, value2)) {
                     result = false;
                 }
             } else { // All other DN attributes must be equal.
-                if (!StringUtils.equals(value1, value2)) {
+                if (!Strings.CS.equals(value1, value2)) {
                 	result = false;
                 }
             }
@@ -292,4 +296,22 @@ public abstract class DNFieldsUtil {
     	}
     	return false;
     }
+
+	/**
+	 * Extracts the CN part of the subject DN field.
+	 *
+	 * @param 		fullSubjectDn (Might contain O, OU etc)
+	 * @return 		extracted CN part of full Subject DN
+	 */
+	public static String extractCommonName(String fullSubjectDn) {
+		LOG.debug("Extracting common name from CA's full Subject DN: " + LogRedactionUtils.getRedactedMessage(fullSubjectDn));
+
+		Pattern pattern = Pattern.compile("CN=(.*?)(,|$)");
+		Matcher matcher = pattern.matcher(fullSubjectDn);
+
+		if (matcher.find()) {
+			return matcher.group(1).trim();
+		}
+		return null;
+	}
 }

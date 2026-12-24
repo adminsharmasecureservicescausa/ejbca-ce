@@ -1,10 +1,26 @@
+/*************************************************************************
+ *                                                                       *
+ *  EJBCA Community: The OpenSource Certificate Authority                *
+ *                                                                       *
+ *  This software is free software; you can redistribute it and/or       *
+ *  modify it under the terms of the GNU Lesser General Public           *
+ *  License as published by the Free Software Foundation; either         *
+ *  version 2.1 of the License, or any later version.                    *
+ *                                                                       *
+ *  See terms of license at gnu.org.                                     *
+ *                                                                       *
+ *************************************************************************/
+ 
+ 
 package org.ejbca.core.model.ra;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.util.Date;
+
 import org.cesecore.CaTestUtils;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.certificates.ca.CAConstants;
@@ -16,18 +32,19 @@ import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
-import org.cesecore.keys.util.KeyTools;
 import org.cesecore.keys.util.PublicKeyWrapper;
 import org.cesecore.mock.authentication.tokens.TestAlwaysAllowLocalAuthenticationToken;
-import org.cesecore.util.CryptoProviderTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.core.ejb.ca.sign.SignSessionRemote;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionRemote;
-import org.ejbca.core.model.SecConst;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.keys.KeyTools;
 
 /** Tests variables for user notifications
  * @version $Id$
@@ -84,7 +101,7 @@ public class UserNotificationParamGenSystemTest {
                                          new EndEntityType(EndEntityTypes.ENDUSER), 
                                          EndEntityConstants.EMPTY_END_ENTITY_PROFILE, 
                                          CertificateProfileConstants.CERTPROFILE_FIXED_ENDUSER, 
-                                         now, null, SecConst.TOKEN_SOFT_P12, null);
+                                         now, null, EndEntityConstants.TOKEN_SOFT_P12, null);
         userdata.setPassword("foo123");
         userkeys = KeyTools.genKeys("1024", "RSA");
         endEntityManagementSession.addUser(TOKEN, userdata, true);
@@ -92,9 +109,10 @@ public class UserNotificationParamGenSystemTest {
         final UserNotificationParamGen paramGen = new UserNotificationParamGen(userdata, X_509_CERTIFICATE);
         assertNotNull("paramGen is null", paramGen);
         //when
-        final String msg = paramGen.interpolate("${USERNAME} ${user.USERNAME} ${user.EE.EMAIL} ${user.SAN.EMAIL} ${expiringCert.CERTSUBJECTDN}");
+        final String msg = paramGen.interpolate("${USERNAME} ${user.USERNAME} ${user.EE.EMAIL} ${user.SAN.EMAIL} ${expiringCert.CERTSUBJECTDN} ${expiringCert.CERTSERIAL} ${expiringCert.CERTSERIALDECIMAL}");
         //then
         assertFalse("Interpolate message failed", (msg==null || msg.length()==0));
-        assertEquals("UserNotificationCertExpirationEmailTestUser UserNotificationCertExpirationEmailTestUser fooee@foo.se fooalt@foo.se CN=cnfoo,O=orgfoo,C=SE", msg);
+        assertEquals("UserNotificationCertExpirationEmailTestUser UserNotificationCertExpirationEmailTestUser fooee@foo.se fooalt@foo.se CN=cnfoo,O=orgfoo,C=SE " 
+                + CertTools.getSerialNumberAsString(X_509_CERTIFICATE).toUpperCase() + " " + CertTools.getSerialNumber(X_509_CERTIFICATE).toString(10), msg);
     }
 }

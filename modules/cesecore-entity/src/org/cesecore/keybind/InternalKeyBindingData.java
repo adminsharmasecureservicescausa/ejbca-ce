@@ -22,12 +22,12 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 
-import javax.persistence.Entity;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Table;
-import javax.persistence.Transient;
+import jakarta.persistence.Entity;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 import org.apache.log4j.Logger;
 import org.cesecore.dbprotection.DatabaseProtectionException;
@@ -36,6 +36,8 @@ import org.cesecore.dbprotection.ProtectionStringBuilder;
 import org.cesecore.util.Base64GetHashMap;
 import org.cesecore.util.Base64PutHashMap;
 import org.cesecore.util.SecureXMLDecoder;
+
+import com.keyfactor.util.StringTools;
 
 /**
  * Database representation of an InternalKeyBinding.
@@ -86,7 +88,9 @@ public class InternalKeyBindingData extends ProtectedData implements Serializabl
 
     // @Column
     public String getName() { return name; }
-    public void setName(String name) { this.name = name; }
+    public void setName(String name) {
+        this.name = StringTools.trim(name);
+    }
 
     // @Column
     /** Use getStatusEnum() instead */
@@ -220,5 +224,11 @@ public class InternalKeyBindingData extends ProtectedData implements Serializabl
     @Transient
     public void setStatusEnum(InternalKeyBindingStatus status) {
         setStatus(status.name());
+    }
+    
+    @Transient
+    public String getNextKeyPairAlias() {
+        return (String) getDataMap().getOrDefault(InternalKeyBindingBase.SUBCLASS_PREFIX + InternalKeyBindingBase.PROP_NEXT_KEY_PAIR_ALIAS,
+                (String) null);
     }
 }

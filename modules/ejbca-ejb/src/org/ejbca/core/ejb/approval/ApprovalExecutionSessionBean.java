@@ -18,13 +18,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 import org.apache.log4j.Logger;
-import org.cesecore.ErrorCode;
 import org.cesecore.audit.enums.EventStatus;
 import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
 import org.cesecore.authentication.AuthenticationFailedException;
@@ -32,13 +31,17 @@ import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.authorization.control.StandardRules;
+import org.cesecore.certificates.ca.CAConstants;
+import org.cesecore.config.GlobalEndEntityProfileConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
-import org.ejbca.config.GlobalConfiguration;
+import org.cesecore.dto.RoleDataDto;
+import org.cesecore.roles.management.RoleSessionLocal;
+import org.cesecore.util.LogRedactionUtils;
 import org.ejbca.core.ejb.audit.enums.EjbcaEventTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaModuleTypes;
 import org.ejbca.core.ejb.audit.enums.EjbcaServiceTypes;
 import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionLocal;
+import org.ejbca.core.ejb.ra.EndEntityExistsException;
 import org.ejbca.core.ejb.ra.EndEntityManagementSessionLocal;
 import org.ejbca.core.model.InternalEjbcaResources;
 import org.ejbca.core.model.approval.AdminAlreadyApprovedRequestException;
@@ -61,15 +64,15 @@ import org.ejbca.core.model.approval.profile.ApprovalProfile;
 import org.ejbca.core.model.approval.profile.ApprovalStep;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 
+import com.keyfactor.ErrorCode;
+import org.ejbca.util.approval.ApprovalUtil;
+
 /**
  * Handles execution of approved tasks. Separated from ApprovealSessionBean to avoid
  * circular dependencies, since execution will require SSBs that originally created the
  * approval request.
- * 
- * @version $Id$
  */
-@SuppressWarnings("deprecation")
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "ApprovalExecutionSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLocal, ApprovalExecutionSessionRemote {
 
@@ -87,6 +90,8 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
     @EJB
     private EndEntityManagementSessionLocal endEntityManagementSession;
     @EJB
+    private RoleSessionLocal roleSession;
+    @EJB
     private GlobalConfigurationSessionLocal globalConfigurationSession;
     @EJB
     private SecurityEventsLoggerSessionLocal auditSession;
@@ -94,13 +99,13 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
     @Override
     public void approve(AuthenticationToken admin, int approvalId, Approval approval) throws ApprovalRequestExpiredException,
             ApprovalRequestExecutionException, AuthorizationDeniedException, AdminAlreadyApprovedRequestException, 
-            ApprovalException, SelfApprovalException, AuthenticationFailedException {
+            ApprovalException, SelfApprovalException, AuthenticationFailedException, EndEntityExistsException {
         if (log.isTraceEnabled()) {
             log.trace(">approve: hash="+approvalId);
         }
         final ApprovalData approvalData = approvalSession.findNonExpiredApprovalDataLocal(approvalId);
         if (approvalData == null) {
-            String msg = intres.getLocalizedMessage("approval.notexist", approvalId);
+            String msg = "Approval request with requestID " + approvalId + " does not exist.";
             log.info(msg);
             throw new ApprovalException(ErrorCode.APPROVAL_REQUEST_ID_NOT_EXIST, msg);
         }
@@ -121,8 +126,9 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
             if (approvalData.getStatus() != ApprovalDataVO.STATUS_WAITINGFORAPPROVAL) {
                 throw new ApprovalException("Wrong status of approval request, expected STATUS_WAITINGFORAPPROVAL(-1): "+approvalData.getStatus());
             }
+            final List<RoleDataDto> rolesWhichApprovalAuthTokenIsMemberOf = roleSession.getRolesAuthenticationTokenIsMemberOf(approval.getAdmin());
             // Check if the approval is applicable, i.e belongs to and satisfies a certain partition, as well as that all previous steps have been satisfied
-            if (!approvalProfile.isApprovalAuthorized(approvalsPerformed, approval)) {
+            if (!approvalProfile.isApprovalAuthorized(approvalsPerformed, approval, rolesWhichApprovalAuthTokenIsMemberOf)) {
                 throw new AuthorizationDeniedException("Administrator " + approval.getAdmin().toString() + " was not authorized to partition " + approval.getPartitionId()
                                 + " in step " + approval.getStepId() + " of approval profile " + approvalProfile.getProfileName());
             }
@@ -134,8 +140,6 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
             final boolean readyToCheckExecution = approvalProfile.canApprovalExecute(approvalsPerformed);
             approvalSession.setApprovals(approvalData, approvalsPerformed);
             if (readyToCheckExecution) {
-                //Kept for legacy reasons to allow for 100% uptime, can be removed once upgrading from 6.6.0 is no longer supported. 
-                approvalData.setRemainingapprovals(0);
                 final ApprovalRequest approvalRequest = approvalData.getApprovalRequest();
                 if (approvalRequest.isExecutable()) {
                     try {
@@ -159,7 +163,7 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
                             approvalRequest.execute();
                         }
                         approvalData.setStatus(ApprovalDataVO.STATUS_EXECUTED);
-                    } catch (ApprovalRequestExecutionException e) {
+                    } catch (ApprovalRequestExecutionException | EndEntityExistsException e) {
                         approvalData.setStatus(ApprovalDataVO.STATUS_EXECUTIONFAILED);
                         throw e;
                     }
@@ -172,12 +176,12 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
             }
             // Notify all administrators affected by the work flow update
             approvalSession.sendApprovalNotifications(approvalData.getApprovalRequest(), approvalProfile, approvalData, false);
-            final Map<String, Object> details = new LinkedHashMap<String, Object>();
+            Map<String, Object> details = new LinkedHashMap<String, Object>();
             details.put("msg", intres.getLocalizedMessage("approval.approved", approvalData.getId()));
+
             List<ApprovalDataText> texts = approvalData.getApprovalRequest().getNewRequestDataAsText(admin);
-            for (ApprovalDataText text : texts) {
-                details.put(text.getHeader(), text.getData());                    
-            }
+            details = ApprovalUtil.updateWithApprovalDataText(details, texts);
+
             auditSession.log(EjbcaEventTypes.APPROVAL_APPROVE, EventStatus.SUCCESS, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
                     admin.toString(), String.valueOf(approvalData.getCaid()), null, null, details);
         } catch (ApprovalRequestExpiredException e) {
@@ -189,7 +193,16 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
         } catch (ApprovalRequestExecutionException e) {
             final Map<String, Object> details = new LinkedHashMap<String, Object>();
             details.put("msg", intres.getLocalizedMessage("approval.errorexecuting", approvalData.getId()));
-            details.put("error", e.getMessage());
+            details.put("error", LogRedactionUtils.getRedactedMessage(e.getMessage()));
+
+            auditSession.log(EjbcaEventTypes.APPROVAL_APPROVE, EventStatus.FAILURE, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
+                    admin.toString(), String.valueOf(approvalData.getCaid()), null, null, details);
+            throw e;
+        } catch (EndEntityExistsException e) {
+            final Map<String, Object> details = new LinkedHashMap<String, Object>();
+            details.put("msg", intres.getLocalizedMessage("approval.duplicateusername", approvalData.getId()));
+            details.put("error", LogRedactionUtils.getRedactedMessage(e.getMessage()));
+
             auditSession.log(EjbcaEventTypes.APPROVAL_APPROVE, EventStatus.FAILURE, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
                     admin.toString(), String.valueOf(approvalData.getCaid()), null, null, details);
             throw e;
@@ -206,7 +219,7 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
         log.trace(">reject: hash="+approvalId);
         final ApprovalData approvalData = approvalSession.findNonExpiredApprovalDataLocal(approvalId);
         if (approvalData == null) {
-            String msg = intres.getLocalizedMessage("approval.notexist", approvalId);
+            String msg =  "Approval request with requestID " + approvalId + " does not exist.";
             log.info(msg);
             throw new ApprovalException(ErrorCode.APPROVAL_REQUEST_ID_NOT_EXIST, msg);
         }
@@ -221,8 +234,9 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
                 approvalProfile = approvalData.getApprovalDataVO().getApprovalRequest().getApprovalProfile();
             }
             final List<Approval> approvalsPerformed = approvalData.getApprovals();
+            final List<RoleDataDto> rolesWhichApprovalAuthTokenIsMemberOf = roleSession.getRolesAuthenticationTokenIsMemberOf(approval.getAdmin());
             // Check if the approval is applicable, i.e belongs to and satisfies a certain partition, as well as that all previous steps have been satisfied
-            if (!approvalProfile.isApprovalAuthorized(approvalsPerformed, approval)) {
+            if (!approvalProfile.isApprovalAuthorized(approvalsPerformed, approval, rolesWhichApprovalAuthTokenIsMemberOf)) {
                 throw new AuthorizationDeniedException("Administrator " + approval.getAdmin().toString() + " was not authorized to partition " + approval.getPartitionId()
                                 + " in step " + approval.getStepId() + " of approval profile " + approvalProfile.getProfileName());
             }
@@ -236,8 +250,6 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
             }
             approvalSession.setApprovals(approvalData, approvalsPerformed);
             //Retrieve the approval profile just to make sure that the state is still valid
-            //Kept for legacy reasons
-            approvalData.setRemainingapprovals(0);
             if (approvalData.getApprovalRequest().isExecutable()) {
                 approvalData.setStatus(ApprovalDataVO.STATUS_EXECUTIONDENIED);
                 approvalData.setExpireDate(new Date());
@@ -246,12 +258,12 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
                 approvalData.setExpiredate((new Date()).getTime() + approvalData.getApprovalRequest().getApprovalValidity());
             }
             approvalSession.sendApprovalNotifications(approvalData.getApprovalRequest(), approvalProfile, approvalData, false);
-            final Map<String, Object> details = new LinkedHashMap<String, Object>();
+            Map<String, Object> details = new LinkedHashMap<String, Object>();
             details.put("msg", intres.getLocalizedMessage("approval.rejected", approvalData.getId()));
+
             List<ApprovalDataText> texts = approvalData.getApprovalRequest().getNewRequestDataAsText(admin);
-            for (ApprovalDataText text : texts) {
-                details.put(text.getHeader(), text.getData());                    
-            }
+            details = ApprovalUtil.updateWithApprovalDataText(details, texts);
+
             auditSession.log(EjbcaEventTypes.APPROVAL_REJECT, EventStatus.SUCCESS, EjbcaModuleTypes.APPROVAL, EjbcaServiceTypes.EJBCA,
                     admin.toString(), String.valueOf(approvalData.getCaid()), null, null, details);
         } catch (ApprovalRequestExpiredException e) {
@@ -286,7 +298,7 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
                 throw new AdminAlreadyApprovedRequestException(msg);
             }
         }
-        // Check that his admin has not approved this partition before
+        // Check that this admin has not approved this partition before
         for (Approval existingApproval : approvalInformation.getApprovals()) {
             if (existingApproval.getStepId() == approval.getStepId() 
                     && existingApproval.getPartitionId() == approval.getPartitionId()
@@ -300,8 +312,6 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
         if (approvalInformation.getApprovalRequest().isEditedByMe(admin) && !approvalData.getApprovalDataVO().getApprovalProfile().getAllowSelfEdit()) {
             throw new SelfApprovalException("Can not approve a request that was last edited by oneself");
         }
-       
-
     }
     
     @Override
@@ -318,9 +328,9 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
                         null);
                 throw new AuthorizationDeniedException(msg);
             }
-            GlobalConfiguration globalConfiguration = (GlobalConfiguration) globalConfigurationSession
-                    .getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
-            if (globalConfiguration.getEnableEndEntityProfileLimitations()) {
+
+            final GlobalEndEntityProfileConfiguration globalEEPConfiguration = (GlobalEndEntityProfileConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalEndEntityProfileConfiguration.EEP_CONFIGURATION_ID);
+            if (globalEEPConfiguration.getEnableEndEntityProfileLimitations()) {
                 if (!authorizationSession.isAuthorized(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + approvalData.getEndEntityProfileId()
                         + AccessRulesConstants.APPROVE_END_ENTITY)) {
                     final String msg = intres.getLocalizedMessage("authorization.notauthorizedtoresource", AccessRulesConstants.ENDENTITYPROFILEPREFIX
@@ -329,7 +339,7 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
                 }
             }
         }
-        if (approvalData.getCAId() != ApprovalDataVO.ANY_CA) {
+        if (approvalData.getCAId() != CAConstants.ALLCAS) {
             if (!authorizationSession.isAuthorized(admin, StandardRules.CAACCESS.resource() + approvalData.getCAId())) {
                 final String msg = intres.getLocalizedMessage("authorization.notauthorizedtoresource",
                         StandardRules.CAACCESS.resource() + approvalData.getCAId(), null);
@@ -341,6 +351,7 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
         boolean allowed = false;
         final ApprovalStep nextStep;
         final ApprovalProfile approvalProfile = approvalData.getApprovalProfile();
+
         try {
             nextStep = approvalProfile.getStepBeingEvaluated(approvalData.getApprovals());
         } catch (AuthenticationFailedException e) {
@@ -349,14 +360,11 @@ public class ApprovalExecutionSessionBean implements ApprovalExecutionSessionLoc
         
         if (nextStep != null) {
             final Map<Integer, ApprovalPartition> partitions = nextStep.getPartitions();
+            List<RoleDataDto> roles = roleSession.getRolesAuthenticationTokenIsMemberOf(admin);
             for (ApprovalPartition partition : partitions.values()) {
-                try {
-                    if (approvalProfile.canApprovePartition(admin, partition)) {
-                        allowed = true;
-                        break;
-                    }
-                } catch (AuthenticationFailedException e) {
-                    // If this admin cannot approve this partition, check the next partition
+                if (approvalProfile.canApprove(roles, partition)) {
+                    allowed = true;
+                    break;
                 }
             }
         }

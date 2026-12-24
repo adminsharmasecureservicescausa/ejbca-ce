@@ -34,14 +34,23 @@ import java.util.List;
 
 import javax.security.auth.x500.X500Principal;
 
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.DERNull;
 import org.bouncycastle.asn1.DEROctetString;
 import org.bouncycastle.asn1.DERPrintableString;
 import org.bouncycastle.asn1.DERSet;
 import org.bouncycastle.asn1.cms.Attribute;
 import org.bouncycastle.asn1.cms.AttributeTable;
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
+import org.bouncycastle.asn1.pkcs.RSAESOAEPparams;
 import org.bouncycastle.asn1.smime.SMIMECapability;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.cert.jcajce.JcaX509CRLHolder;
 import org.bouncycastle.cms.CMSAbsentContent;
 import org.bouncycastle.cms.CMSEnvelopedData;
@@ -67,14 +76,9 @@ import org.cesecore.certificates.certificate.request.CertificateResponseMessage;
 import org.cesecore.certificates.certificate.request.FailInfo;
 import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificate.request.ResponseStatus;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
 
 /**
- * A response message for scep (pkcs7).
- *
- * @version $Id$
+ * A response message for SCEP (pkcs7).
  */
 public class ScepResponseMessage implements CertificateResponseMessage {
     /**
@@ -138,13 +142,16 @@ public class ScepResponseMessage implements CertificateResponseMessage {
     private transient Certificate caCert = null;
     /** Private key used to sign the response message */
     private transient PrivateKey signKey = null;
+
     /** If the CA certificate should be included in the reponse or not, default to true = yes */
     private transient boolean includeCACert = true;
 
     /** Default digest algorithm for SCEP response message, can be overridden */
     private transient String digestAlg = CMSSignedDataGenerator.DIGEST_SHA256;
     /** Default content encryption algorithm, can be overridden by request message */
-    private transient ASN1ObjectIdentifier contentEncAlg = SMIMECapability.dES_CBC;
+    private transient ASN1ObjectIdentifier contentEncAlg = SMIMECapability.aES128_CBC;
+    /** Default key encryption algorithm, can be overridden by request message */
+    private transient ASN1ObjectIdentifier keyEncAlg = PKCSObjectIdentifiers.rsaEncryption;
     
     private transient CertificateData certificateData;
     private transient Base64CertData base64CertData;
@@ -272,7 +279,7 @@ public class ScepResponseMessage implements CertificateResponseMessage {
 
                 CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
                 // Add the issued certificate to the signed portion of the CMS (as signer, degenerate case)
-                List<X509Certificate> certList = new ArrayList<X509Certificate>();
+                List<X509Certificate> certList = new ArrayList<>();
                 if (cert != null) {
                     log.debug("Adding certificates to response message");
                     addIntuneFields((X509Certificate) cert);
@@ -301,17 +308,30 @@ public class ScepResponseMessage implements CertificateResponseMessage {
 
                 CMSSignedData s = gen.generate(new CMSAbsentContent(), false);
 
-                // Envelope the CMS message
+                // Envelope the CMS message with encryptionAlg, wrapping the symmetric encryption with keyEncAlg
+                final AlgorithmIdentifier aid;
+                if (PKCSObjectIdentifiers.id_RSAES_OAEP.equals(keyEncAlg)) {
+                    final RSAESOAEPparams params = new RSAESOAEPparams(
+                            new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256, DERNull.INSTANCE), 
+                            new AlgorithmIdentifier(PKCSObjectIdentifiers.id_mgf1, new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256, DERNull.INSTANCE)),
+                            new AlgorithmIdentifier(PKCSObjectIdentifiers.id_pSpecified, new DEROctetString(new byte[0])));
+                    aid = new AlgorithmIdentifier(PKCSObjectIdentifiers.id_RSAES_OAEP, params);
+                } else {
+                    // PKCSObjectIdentifiers.rsaEncryption
+                    aid = new AlgorithmIdentifier(keyEncAlg);   
+                }
                 if (recipientKeyInfo != null) {
                     try {
                         X509Certificate rec = CertTools.getCertfromByteArray(recipientKeyInfo, X509Certificate.class);
-                        log.debug("Added recipient information - issuer: '" + CertTools.getIssuerDN(rec) + "', serno: '" + CertTools.getSerialNumberAsString(rec));
-                        edGen.addRecipientInfoGenerator(new JceKeyTransRecipientInfoGenerator(rec).setProvider(BouncyCastleProvider.PROVIDER_NAME));
+                        if (log.isDebugEnabled()) {
+                            log.debug("Added recipient information - issuer: '" + CertTools.getIssuerDN(rec) + "', serno: '" + CertTools.getSerialNumberAsString(rec));
+                        }
+                        edGen.addRecipientInfoGenerator(new JceKeyTransRecipientInfoGenerator(rec, aid).setProvider(BouncyCastleProvider.PROVIDER_NAME));
                     } catch (CertificateParsingException e) {
                         throw new IllegalArgumentException("Can not decode recipients self signed certificate!", e);
                     }
                 } else {
-                    edGen.addRecipientInfoGenerator(new JceKeyTransRecipientInfoGenerator((X509Certificate) cert).setProvider(BouncyCastleProvider.PROVIDER_NAME));
+                    edGen.addRecipientInfoGenerator(new JceKeyTransRecipientInfoGenerator((X509Certificate) cert, aid).setProvider(BouncyCastleProvider.PROVIDER_NAME));
                 }
                 try {
                     JceCMSContentEncryptorBuilder jceCMSContentEncryptorBuilder = new JceCMSContentEncryptorBuilder(contentEncAlg).setProvider(BouncyCastleProvider.PROVIDER_NAME);
@@ -325,7 +345,6 @@ public class ScepResponseMessage implements CertificateResponseMessage {
                 }
             } else {
                 // Create an empty message here
-                //msg = new CMSProcessableByteArray("PrimeKey".getBytes());
                 msg = new CMSProcessableByteArray(new byte[0]);
             }
 
@@ -333,7 +352,7 @@ public class ScepResponseMessage implements CertificateResponseMessage {
             CMSSignedDataGenerator gen1 = new CMSSignedDataGenerator();
 
             // add authenticated attributes...status, transactionId, sender- and recipientNonce and more...
-            Hashtable<ASN1ObjectIdentifier, Attribute> attributes = new Hashtable<ASN1ObjectIdentifier, Attribute>();
+            Hashtable<ASN1ObjectIdentifier, Attribute> attributes = new Hashtable<>();
             ASN1ObjectIdentifier oid;
             Attribute attr;
             DERSet value;
@@ -347,7 +366,9 @@ public class ScepResponseMessage implements CertificateResponseMessage {
             // TransactionId
             if (transactionId != null) {
                 oid = new ASN1ObjectIdentifier(ScepRequestMessage.id_transId);
-                log.debug("Added transactionId: " + transactionId);
+                if (log.isDebugEnabled()) {
+                    log.debug("Added transactionId: " + transactionId);
+                }
                 value = new DERSet(new DERPrintableString(transactionId));
                 attr = new Attribute(oid, value);
                 attributes.put(attr.getAttrType(), attr);
@@ -361,7 +382,9 @@ public class ScepResponseMessage implements CertificateResponseMessage {
 
             if (status.equals(ResponseStatus.FAILURE)) {
                 oid = new ASN1ObjectIdentifier(ScepRequestMessage.id_failInfo);
-                log.debug("Added failInfo: " + failInfo.getValue());
+                if (log.isDebugEnabled()) {
+                    log.debug("Added failInfo: " + failInfo.getValue());
+                }
                 value = new DERSet(new DERPrintableString(failInfo.getValue()));
                 attr = new Attribute(oid, value);
                 attributes.put(attr.getAttrType(), attr);
@@ -370,7 +393,9 @@ public class ScepResponseMessage implements CertificateResponseMessage {
             // senderNonce
             if (senderNonce != null) {
                 oid = new ASN1ObjectIdentifier(ScepRequestMessage.id_senderNonce);
-                log.debug("Added senderNonce: " + senderNonce);
+                if (log.isDebugEnabled()) {
+                    log.debug("Added senderNonce: " + senderNonce);
+                }
                 value = new DERSet(new DEROctetString(Base64.decode(senderNonce.getBytes())));
                 attr = new Attribute(oid, value);
                 attributes.put(attr.getAttrType(), attr);
@@ -379,7 +404,9 @@ public class ScepResponseMessage implements CertificateResponseMessage {
             // recipientNonce
             if (recipientNonce != null) {
                 oid = new ASN1ObjectIdentifier(ScepRequestMessage.id_recipientNonce);
-                log.debug("Added recipientNonce: " + recipientNonce);
+                if (log.isDebugEnabled()) {
+                    log.debug("Added recipientNonce: " + recipientNonce);
+                }
                 value = new DERSet(new DEROctetString(Base64.decode(recipientNonce.getBytes())));
                 attr = new Attribute(oid, value);
                 attributes.put(attr.getAttrType(), attr);
@@ -387,7 +414,9 @@ public class ScepResponseMessage implements CertificateResponseMessage {
 
             // Add our signer info and sign the message
             Certificate cacert = signCertChain.iterator().next();
-            log.debug("Signing SCEP message with cert: "+CertTools.getSubjectDN(cacert));
+            if (log.isDebugEnabled()) {
+                log.debug("Signing SCEP message with cert: "+ CertTools.getSubjectDN(cacert));
+            }
             String signatureAlgorithmName = AlgorithmTools.getAlgorithmNameFromDigestAndKey(digestAlg, signKey.getAlgorithm());
             try {
                 ContentSigner contentSigner = new JcaContentSignerBuilder(signatureAlgorithmName).setProvider(provider).build(signKey);
@@ -432,7 +461,7 @@ public class ScepResponseMessage implements CertificateResponseMessage {
     }
 
     @Override
-    public void setSignKeyInfo(Collection<Certificate> certs, PrivateKey key, String prov) {
+    public void setSignKeyInfo(Collection<Certificate> certs, PrivateKey key, String alg, String prov) {
         this.signCertChain = certs;
         this.signKey = key;
         if (prov != null) {
@@ -466,14 +495,6 @@ public class ScepResponseMessage implements CertificateResponseMessage {
     }
 
     @Override
-    public void setRequestType(int reqtype) {
-	}
-
-    @Override
-    public void setRequestId(int reqid) {
-    }
-
-    @Override
     public void setProtectionParamsFromRequest(RequestMessage reqMsg) {
         if (reqMsg instanceof ScepRequestMessage) {
             ScepRequestMessage scep = (ScepRequestMessage) reqMsg;
@@ -481,18 +502,11 @@ public class ScepResponseMessage implements CertificateResponseMessage {
             if (log.isDebugEnabled()) {
                 log.debug("Setting " + (this.contentEncAlg != null ? this.contentEncAlg.getId() : "null") + " as preferred content encryption algorithm in SCEP response.");
             }
+            this.keyEncAlg = scep.getKeyEncAlg();
+            if (log.isDebugEnabled()) {
+                log.debug("Setting " + (this.keyEncAlg != null ? this.keyEncAlg.getId() : "null") + " as preferred key encryption algorithm in SCEP response.");
+            }
         }
-
-    }
-    
-    @Override
-    public void addAdditionalCaCertificates(final List<Certificate> certificates) {
-        // NOOP. Only for CMP.
-    }
-
-    @Override
-    public void addAdditionalResponseExtraCertsCertificates(List<Certificate> certificates) {
-        // NOOP. Only for CMP.
     }
 
     public Instant getNotAfter() {

@@ -25,15 +25,15 @@ import java.util.Set;
 import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentHashMap;
 
-import javax.faces.application.FacesMessage;
-import javax.faces.application.FacesMessage.Severity;
-import javax.faces.context.FacesContext;
-import javax.faces.context.Flash;
-import javax.faces.context.PartialViewContext;
-import javax.faces.model.SelectItem;
-import javax.servlet.http.HttpServletRequest;
+import jakarta.faces.application.FacesMessage;
+import jakarta.faces.application.FacesMessage.Severity;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.context.Flash;
+import jakarta.faces.context.PartialViewContext;
+import jakarta.faces.model.SelectItem;
+import jakarta.servlet.http.HttpServletRequest;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
@@ -45,7 +45,6 @@ import org.ejbca.util.SelectItemComparator;
 /**
  * Base EJBCA JSF Managed Bean, all managed beans of EJBCA should inherit this class
  *
- * @version $Id$
  */
 public abstract class BaseManagedBean implements Serializable {
 
@@ -56,6 +55,14 @@ public abstract class BaseManagedBean implements Serializable {
 
     // Reference to AccessRulesConstants.* and StandardRules.*
     final String[] accessRulesConstantString;
+    private transient EjbcaWebBean ejbcaWebBean;
+
+    /**
+     * No args ctor to adhere to HA class rules.  Should not be called directly.
+     */
+    public BaseManagedBean() {
+        accessRulesConstantString = new String[0];
+    }
     
     /**
      * Initializes authorization assuming authorization required to following resources.
@@ -80,7 +87,9 @@ public abstract class BaseManagedBean implements Serializable {
     }
     
     protected EjbcaWebBean getEjbcaWebBean() {
-        return EjbcaJSFHelper.getBean().getEjbcaWebBean();
+        if (ejbcaWebBean == null)
+            ejbcaWebBean = EjbcaJSFHelper.getBean().getEjbcaWebBean();
+        return ejbcaWebBean;
     }
 
     /**
@@ -226,7 +235,7 @@ public abstract class BaseManagedBean implements Serializable {
     }
 
     /**
-     * Performs a redirect with the given parameters names and paramter values.
+     * Performs a redirect with the given parameters names and parameter values.
      *
      * @param url                    URL (without query string)
      * @param parameterKeysAndValues Alternating names and values. These are escaped.

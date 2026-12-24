@@ -15,22 +15,23 @@ package org.ejbca.ui.web.admin.cryptotoken;
 import java.io.IOException;
 import java.security.PublicKey;
 
-import javax.ejb.EJB;
-import javax.servlet.ServletConfig;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
+import jakarta.ejb.EJB;
+import jakarta.servlet.ServletConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
-import org.apache.commons.lang.math.NumberUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.util.CryptoProviderTools;
-import org.cesecore.util.StringTools;
 import org.ejbca.ui.web.admin.cainterface.BaseAdminServlet;
+
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * Servlet for download of CryptoToken related files, such as the the public key as PEM for a key pair.
@@ -65,7 +66,7 @@ public class CryptoTokenDownloadServlet extends BaseAdminServlet {
         log.trace(">doGet()");
         final AuthenticationToken admin = getAuthenticationToken(request);
         final String cryptoTokenIdParam = request.getParameter("cryptoTokenId");
-        if (!NumberUtils.isNumber(cryptoTokenIdParam)) {
+        if (!NumberUtils.isCreatable(cryptoTokenIdParam)) {
             if (log.isDebugEnabled()) {
                 log.debug("No crypto token with id: " + cryptoTokenIdParam);                
             }

@@ -14,18 +14,19 @@ package org.cesecore.certificates.certificatetransparency;
 
 import java.io.Serializable;
 
-import javax.persistence.Entity;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Table;
-import javax.persistence.Transient;
+import jakarta.persistence.Entity;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 import org.cesecore.dbprotection.DatabaseProtectionException;
 import org.cesecore.dbprotection.ProtectedData;
 import org.cesecore.dbprotection.ProtectionStringBuilder;
-import org.cesecore.util.Base64;
 import org.cesecore.util.GUIDGenerator;
+
+import com.keyfactor.util.Base64;
 
 /**
  * A storage of SCT (signed certificate timestamp from a CT log) data

@@ -12,6 +12,9 @@
  *************************************************************************/
 package org.ejbca.core.ejb.ca.caadmin;
 
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.SignatureException;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
@@ -19,13 +22,14 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
-import javax.ejb.EJBException;
+
+import jakarta.ejb.EJBException;
 
 import org.bouncycastle.operator.OperatorCreationException;
-import org.cesecore.CesecoreException;
 import org.cesecore.audit.enums.EventType;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.certificates.ca.CA;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAExistsException;
 import org.cesecore.certificates.ca.CAInfo;
@@ -33,6 +37,8 @@ import org.cesecore.certificates.ca.CANameChangeRenewalException;
 import org.cesecore.certificates.ca.CAOfflineException;
 import org.cesecore.certificates.ca.CaMsCompatibilityIrreversibleException;
 import org.cesecore.certificates.ca.CmsCertificatePathMissingException;
+import org.cesecore.certificates.ca.IllegalNameException;
+import org.cesecore.certificates.ca.IllegalValidityException;
 import org.cesecore.certificates.ca.InvalidAlgorithmException;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceNotActiveException;
@@ -40,19 +46,24 @@ import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceRequest;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceRequestException;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceResponse;
 import org.cesecore.certificates.ca.extendedservices.IllegalExtendedCAServiceRequestException;
-import org.cesecore.certificates.certificate.CertificateWrapper;
+import org.cesecore.certificates.certificate.CertificateCreateException;
+import org.cesecore.certificates.certificate.IllegalKeyException;
+import org.cesecore.certificates.certificate.certextensions.CertificateExtensionException;
 import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
 import org.cesecore.keybind.CertificateImportException;
 import org.cesecore.keybind.InternalKeyBindingNonceConflictException;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenAuthenticationFailedException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.IllegalCryptoTokenException;
-import org.cesecore.keys.token.p11.exception.NoSuchSlotException;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.model.approval.ApprovalException;
 import org.ejbca.core.model.approval.WaitingForApprovalException;
+
+import com.keyfactor.CesecoreException;
+import com.keyfactor.util.certificate.CertificateWrapper;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import com.keyfactor.util.keys.token.pkcs11.NoSuchSlotException;
 
 /**
  * Administrates and manages CAs in EJBCA system.
@@ -124,6 +135,24 @@ public interface CAAdminSession {
                          String nextKeyAlias) throws AuthorizationDeniedException, CertPathValidatorException, EjbcaException, CesecoreException;
 
     /**
+     * Receives a cross certificate chain for a CA
+     *
+     * @param authenticationToken The administrator performing the action
+     * @param caInfo              CAInfo of the certificate,
+     * @param responsemessage     X509ResponseMessage with the certificate issued to this CA
+     * @param caCertificateChain             an optional collection with the CA certificate(s), or null. If
+     *                            given the complete chain (except this CAs own certificate must
+     *                            be given). The contents can be either Certificate objects, or byte[]'s with DER encoded certificates.
+     * @throws AuthorizationDeniedException if the administrators isn't authorized
+     * @throws CertPathValidatorException   An exception indicating one of a variety of problems encountered when
+     *                                      validating a certification path.
+     * @throws EjbcaException               specific application exceptions thrown by EJBCA
+     * @throws CesecoreException            specific application exceptions thrown by EJBCA
+     */
+    void updateCrossCaCertificateChain(AuthenticationToken authenticationToken, CAInfo caInfo,
+            Collection<?> caCertificateChain) throws AuthorizationDeniedException, CertPathValidatorException, EjbcaException, CesecoreException;
+
+    /**
      * Receives a certificate response from an external CA and sets the newly
      * created CAs status to active.
      *
@@ -168,7 +197,7 @@ public interface CAAdminSession {
      *
      * @param authenticationToken The administrator performing the action
      * @param caName              CA name.
-     * @param wrappedCerts        contains the full certificate chain down to the leaf CA to be imported. Use {@link org.cesecore.util.EJBTools#wrapCertCollection} to convert to the wrapper type.
+     * @param wrappedCerts        contains the full certificate chain down to the leaf CA to be imported. Use {@link com.keyfactor.util.EJBTools#wrapCertCollection} to convert to the wrapper type.
      * @throws AuthorizationDeniedException if the administrators isn't authorized
      * @throws CAExistsException            if the CA already exists
      * @throws IllegalCryptoTokenException  the certificate chain is incomplete
@@ -178,13 +207,29 @@ public interface CAAdminSession {
             throws AuthorizationDeniedException, CAExistsException, IllegalCryptoTokenException, CertificateImportException;
 
     /**
+     * Add an external CA's certificate and other custom CA attributes as a CA.
+     *
+     * @param authenticationToken The administrator performing the action
+     * @param caName              CA name.
+     * @param wrappedCerts        contains the full certificate chain down to the leaf CA to be imported. Use {@link com.keyfactor.util.EJBTools#wrapCertCollection} to convert to the wrapper type.
+     * @param caInfo              contains other custom CA fields including CA type in simplified format
+     * @throws AuthorizationDeniedException if the administrators isn't authorized
+     * @throws CAExistsException            if the CA already exists
+     * @throws IllegalCryptoTokenException  the certificate chain is incomplete
+     * @throws CertificateImportException   in the case the certificate was already imported or the provided certificates could not be used.
+     */
+    void importExternalCA(AuthenticationToken authenticationToken, String caName, 
+            Collection<CertificateWrapper> wrappedCerts, CAInfo caInfo)
+            throws AuthorizationDeniedException, CAExistsException, IllegalCryptoTokenException, CertificateImportException;
+
+    /**
      * Update an existing external CA's certificate chain.
      * <p>
      * We allow the same leaf CA certificate to be re-imported in the case where the chain has changed.
      *
      * @param authenticationToken The administrator performing the action
      * @param caId                The caId (DN.hashCode()) of the CA
-     * @param wrappedCerts        contains the full certificate chain down to the leaf CA to be imported. Use {@link org.cesecore.util.EJBTools#wrapCertCollection} to convert to the wrapper type.
+     * @param wrappedCerts        contains the full certificate chain down to the leaf CA to be imported. Use {@link com.keyfactor.util.EJBTools#wrapCertCollection} to convert to the wrapper type.
      * @throws AuthorizationDeniedException       if the administrators isn't authorized
      * @throws CertificateImportException         in the case the certificate was already imported or the provided certificates could not be used.
      * @throws CmsCertificatePathMissingException An exception thrown when someone tries to activate the CMS Service for a CA that does not have a CMS certificate path
@@ -239,11 +284,13 @@ public interface CAAdminSession {
      *                              that the current time will be used (normal case).
      * @param createLinkCertificate generates an additional certificate stored in the CA object
      *                              with the next keys signed by the current keys.
+     * @param linkCertificateProfileId optionally provide a certificate profile Id to generate link certificate                            
+     *                              For CVC CAs this is ignored and the link certificate is always generated.
      * @throws AuthorizationDeniedException             if the administrators isn't authorized
      * @throws CryptoTokenOfflineException              if crypto token is unavailable.
      * @throws CryptoTokenAuthenticationFailedException if authentication to the crypto token failed.
      */
-    void renewCA(AuthenticationToken administrator, int caId, String nextSignKeyAlias, Date customNotBefore, boolean createLinkCertificate)
+    void renewCA(AuthenticationToken administrator, int caId, String nextSignKeyAlias, Date customNotBefore, boolean createLinkCertificate, int linkCertificateProfileId)
             throws AuthorizationDeniedException, CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException;
 
     /**
@@ -276,11 +323,14 @@ public interface CAAdminSession {
      * @param createLinkCertificate generates an additional certificate stored in the CA object
      *                              with the new keys signed by the current keys.
      *                              For CVC CAs this is ignored and the link certificate is always generated.
+     * @param linkCertificateProfileId optionally provide a certificate profile Id to generate link certificate                            
+     *                              For CVC CAs this is ignored and the link certificate is always generated.
      * @throws AuthorizationDeniedException if admin was not authorized to this CA
      * @throws CADoesntExistsException      if CA with ID caid didn't exist.
      * @throws CryptoTokenOfflineException  if crypto token is unavailable.
      */
-    void renewCA(AuthenticationToken admin, int caId, boolean regenerateKeys, Date customNotBefore, boolean createLinkCertificate)
+    void renewCA(AuthenticationToken admin, int caId, boolean regenerateKeys, Date customNotBefore, 
+            boolean createLinkCertificate, int linkCertificateProfileId)
             throws CADoesntExistsException, AuthorizationDeniedException, CryptoTokenOfflineException;
 
     /**
@@ -303,6 +353,8 @@ public interface CAAdminSession {
      * @param createLinkCertificate generates an additional certificate stored in the CA object
      *                              with the new keys signed by the current keys.
      *                              For CVC CAs this is ignored and the link certificate is always generated.
+     * @param linkCertificateProfileId optionally provide a certificate profile Id to generate link certificate                            
+     *                              For CVC CAs this is ignored and the link certificate is always generated.
      * @param newSubjectDN          new SubjectDN/IssuerDN of CA certificate (new CA Name will be Common Name value)
      * @throws AuthorizationDeniedException if admin was not authorized to this CA
      * @throws CADoesntExistsException      if CA with ID caid didn't exist.
@@ -310,7 +362,8 @@ public interface CAAdminSession {
      * @throws CANameChangeRenewalException if the specified newSubjectDN is not valid for some reason
      *                                      (same as the current one, does not contain the Common Name or CA Name already exists under this name)
      */
-    void renewCANewSubjectDn(AuthenticationToken admin, int caid, boolean regenerateKeys, Date customNotBefore, boolean createLinkCertificate, String newSubjectDN)
+    void renewCANewSubjectDn(AuthenticationToken admin, int caid, boolean regenerateKeys, 
+            Date customNotBefore, boolean createLinkCertificate, int linkCertificateProfileId, String newSubjectDN)
             throws CADoesntExistsException, AuthorizationDeniedException, CryptoTokenOfflineException, CANameChangeRenewalException;
 
     /**
@@ -332,6 +385,7 @@ public interface CAAdminSession {
      *                              that the current time will be used (normal case).
      * @param createLinkCertificate generates an additional certificate stored in the CA object
      *                              with the new keys signed by the current keys.
+     * @param linkCertificateProfileId optionally provide a certificate profile Id to generate link certificate                            
      *                              For CVC CAs this is ignored and the link certificate is always generated.
      * @param newSubjectDN          new SubjectDN/IssuerDN of CA certificate (new CA Name will be Common Name value)
      * @throws AuthorizationDeniedException if admin was not authorized to this CA
@@ -340,7 +394,8 @@ public interface CAAdminSession {
      * @throws CANameChangeRenewalException if the specified newSubjectDN is not valid for some reason
      *                                      (same as the current one, does not contain the Common Name or CA Name already exists under this name)
      */
-    void renewCANewSubjectDn(AuthenticationToken admin, int caid, String nextSignKeyAlias, Date customNotBefore, boolean createLinkCertificate, String newSubjectDN)
+    void renewCANewSubjectDn(AuthenticationToken admin, int caid, String nextSignKeyAlias, Date customNotBefore, boolean createLinkCertificate, 
+            int linkCertificateProfileId, String newSubjectDN)
             throws CADoesntExistsException, AuthorizationDeniedException, CryptoTokenOfflineException, CANameChangeRenewalException;
 
     /**
@@ -366,9 +421,10 @@ public interface CAAdminSession {
      * @param privkeypass               used to unlock the private key.
      * @param privateSignatureKeyAlias  the alias for the private key in the keystore.
      * @param privateEncryptionKeyAlias the alias for the private encryption key in the keystore
+     * @param autoActivate set to true to have the token auto activate
      */
     void importCAFromKeyStore(AuthenticationToken admin, String caname, byte[] p12file, String keystorepass, String privkeypass,
-                              String privateSignatureKeyAlias, String privateEncryptionKeyAlias);
+                              String privateSignatureKeyAlias, String privateEncryptionKeyAlias, final boolean autoActivate);
 
     /**
      * Method that is used to create a new CA from keys and certificates.
@@ -381,8 +437,8 @@ public interface CAAdminSession {
      * @param p12PrivateSignatureKey  CA private signature key
      * @param p12PrivateEncryptionKey CA private encryption key, or null to generate a new
      *                                encryption key
-     * @param p12PublicEncryptionKey  CA public encryption key, or null to generate a new
-     *                                encryption key
+     * @param p12PublicEncryptionKey  CA public encryption key, or null to generate a new  encryption key
+     * @param autoActivate set to true to have the token auto activated
      * @throws CryptoTokenAuthenticationFailedException if authentication to the crypto token failed.
      * @throws CryptoTokenOfflineException              if crypto token is unavailable.
      * @throws IllegalCryptoTokenException              the certificate chain is incomplete
@@ -390,24 +446,47 @@ public interface CAAdminSession {
      * @throws AuthorizationDeniedException             if the administrators isn't authorized
      * @throws CAOfflineException                       if CRLs can not be generated because imported CA did not manage to get online
      */
-    void importCAFromKeys(AuthenticationToken admin, String caname, String keystorepass, java.security.cert.Certificate[] signatureCertChain,
-                          java.security.PublicKey p12PublicSignatureKey, java.security.PrivateKey p12PrivateSignatureKey,
-                          java.security.PrivateKey p12PrivateEncryptionKey, java.security.PublicKey p12PublicEncryptionKey)
+    void importCAFromKeys(AuthenticationToken admin, String caname, String keystorepass, Certificate[] signatureCertChain,
+                          PublicKey p12PublicSignatureKey, PrivateKey p12PrivateSignatureKey,
+                          PrivateKey p12PrivateEncryptionKey, PublicKey p12PublicEncryptionKey, final boolean autoActivate)
             throws CryptoTokenAuthenticationFailedException, CryptoTokenOfflineException, IllegalCryptoTokenException,
             CAExistsException, AuthorizationDeniedException, CAOfflineException;
 
     /**
      * Method that is used to create a new CA from keys on an HSM and
-     * certificates in a file.
+     * certificates in a file. This method will either create a new crypto token named 'ImportedCryptoToken+caid' 
+     * if catokenclasspath is provided, or use an existing crypto token if cryptoTokenName is provided. 
+     * Therefore catokenclasspath and cryptoTokenName are mutually exclusive and one should be null. In either case, all the 
+     * keys defined in catokenproperties must exist on the HSM backing the new or existing crypto token.
      *
-     * @param admin              Administrator
+     * When cryptoTokenName is used, catokenproperties are like:
+     * <pre>
+     * defaultKey rsa3072
+     * certSignKey p256
+     * crlSignKey p256
+     * testKey rsa2048
+     * </pre>
+     * 
+     * When catokenclasspath is used, catokenproperties are like:
+     * <pre>
+     * defaultKey rsa3072
+     * certSignKey p256
+     * crlSignKey p256
+     * testKey rsa2048
+     * sharedLibrary /usr/safenet/lunaclient/lib/libCryptoki2_64.so
+     * slotLabelType=SLOT_NUMBER
+     * slotLabelValue=0
+     * </pre>
+     * 
+     * @param admin              Administrator with privileges to create new CAs and crypto tokens
      * @param caname             the CA-name (human readable) the newly created CA will get
      * @param signatureCertChain chain of certificates, this CAs certificate first.
-     * @param catokenpassword    used to unlock the HSM keys.
-     * @param catokenclasspath   classpath to one of the HardToken classes, for example
-     *                           org.cesecore.keys.token.PKCS11CryptoToken.
-     * @param catokenproperties  the catoken properties, same as usually entered in the
-     *                           adminGUI for hard token CAs.
+     * @param catokenpassword    used to activate the crypto token.
+     * @param catokenclasspath   classpath to one of the CryptoTokenToken class for creating a new Crypto Token, for example
+     *                           org.cesecore.keys.token.PKCS11CryptoToken, or null, only one of catokenclasspath or cryptoTokenName should be specified
+     * @param cryptoTokenName    name of an existing crypto token, or null, only one of catokenclasspath or cryptoTokenName should be specified
+     * @param catokenproperties  the catoken properties, defining at least the CAs certSignKey, crlSignKey, defaultKey, testKey, 
+     *                           and sharedLibrary, slotLabelType and slotLabelValue in case a new crypto token should be created. 
      * @throws AuthorizationDeniedException             if imported CA was signed by a CA user does not have authorization to.
      * @throws CAExistsException                        if the CA already exists
      * @throws CAOfflineException                       if CRLs can not be generated because imported CA did not manage to get online
@@ -417,7 +496,7 @@ public interface CAAdminSession {
      * @throws IllegalCryptoTokenException              the certificate chain is incomplete
      */
     void importCAFromHSM(AuthenticationToken admin, String caname, Certificate[] signatureCertChain, String catokenpassword,
-                         String catokenclasspath, String catokenproperties) throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException,
+                         String catokenclasspath, String cryptoTokenName, String catokenproperties) throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException,
             IllegalCryptoTokenException, CAExistsException, AuthorizationDeniedException, CAOfflineException,
             NoSuchSlotException;
 
@@ -503,13 +582,14 @@ public interface CAAdminSession {
      * @param privkeypass               Password for the private key
      * @param privateSignatureKeyAlias  Alias of the signature key in the KeyStore
      * @param privateEncryptionKeyAlias Alias of the encryption key in the KeyStore
+     * @param autoActivate set to true to have the token auto-activated
      * @throws EJBException in case of the CAToken is not a soft CAToken or if the CA
      *                      already has an active CAToken or if any of the aliases can
      *                      not be found or if the KeyStore does not contain the right
      *                      private key
      */
     void restoreCAKeyStore(AuthenticationToken admin, String caname, byte[] p12file, String keystorepass, String privkeypass,
-                           String privateSignatureKeyAlias, String privateEncryptionKeyAlias) throws EJBException;
+                           String privateSignatureKeyAlias, String privateEncryptionKeyAlias, final boolean autoActivate) throws EJBException;
 
     /**
      * Method used to edit the data of a CA.
@@ -720,4 +800,27 @@ public interface CAAdminSession {
      */
     void importItsCACertificate(AuthenticationToken admin, String caname, byte[] certificate)
             throws AuthorizationDeniedException, CAExistsException, CertificateImportException, IllegalCryptoTokenException;
+
+    /**
+     * Generates key exchange certificate for the specified CA with the specified certificate profile
+     * @param authenticationToken authentication token
+     * @param ca certificate authority
+     * @param cpId certificate profile id
+     * @return generated key exchange certificate
+     * @throws AuthorizationDeniedException if not authorized
+     * @throws InvalidAlgorithmException if the signing algorithm in the certificate profile (or the CA Token if not found) was invalid
+     * @throws CryptoTokenOfflineException if crypto token is offline
+     * @throws CertificateCreateException if an error occurred when trying to create a certificate
+     * @throws CertificateExtensionException if extensions configured with bad properties
+     * @throws CAOfflineException if the CA wasn't active
+     * @throws IllegalValidityException if validity period is invalid
+     * @throws SignatureException if the CA's certificate's and request's certificate's and signature algorithms differ
+     * @throws IllegalKeyException if the using public key is not allowed to be used by specified certProfile
+     * @throws OperatorCreationException if CA's private key contained an unknown algorithm or provider
+     * @throws IllegalNameException if the Subject DN failed constraints
+     */
+    public Certificate createKeyExchangeCertificate(AuthenticationToken authenticationToken, CA ca, int cpId)
+        throws CryptoTokenOfflineException, InvalidAlgorithmException, CertificateCreateException,
+        CertificateExtensionException, CAOfflineException, IllegalValidityException, SignatureException,
+        IllegalKeyException, OperatorCreationException, IllegalNameException, AuthorizationDeniedException;
 }

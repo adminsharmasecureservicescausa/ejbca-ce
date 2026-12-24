@@ -13,10 +13,10 @@
 
 package org.ejbca.core.protocol.cmp.authentication;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1Encodable;
-import org.bouncycastle.asn1.DERUTF8String;
+import org.bouncycastle.asn1.ASN1UTF8String;
 import org.bouncycastle.asn1.cmp.PKIMessage;
 import org.bouncycastle.asn1.crmf.AttributeTypeAndValue;
 import org.bouncycastle.asn1.crmf.CRMFObjectIdentifiers;
@@ -66,9 +66,9 @@ public class RegTokenPasswordExtractor implements ICMPAuthenticationModule {
                     if (log.isDebugEnabled()) {
                         log.debug("Found AttributeTypeAndValue (in CertReqMsg): "+av.getType().getId());
                     }
-                    if (StringUtils.equals(CRMFObjectIdentifiers.id_regCtrl_regToken.getId(), av.getType().getId())) {
+                    if (Strings.CS.equals(CRMFObjectIdentifiers.id_regCtrl_regToken.getId(), av.getType().getId())) {
                         final ASN1Encodable enc = av.getValue();
-                        final DERUTF8String str = DERUTF8String.getInstance(enc);
+                        final ASN1UTF8String str = ASN1UTF8String.getInstance(enc);
                         pwd = str.getString();
                         if (log.isDebugEnabled()) {
                             log.debug("Found a request password in CRMF request regCtrl_regToken");
@@ -92,9 +92,9 @@ public class RegTokenPasswordExtractor implements ICMPAuthenticationModule {
                         if (log.isDebugEnabled()) {
                             log.debug("Found AttributeTypeAndValue (in CertReq): "+av.getType().getId());
                         }
-                        if (StringUtils.equals(CRMFObjectIdentifiers.id_regCtrl_regToken.getId(), av.getType().getId())) {
+                        if (Strings.CS.equals(CRMFObjectIdentifiers.id_regCtrl_regToken.getId(), av.getType().getId())) {
                             final ASN1Encodable enc = av.getValue();
-                            final DERUTF8String str = DERUTF8String.getInstance(enc);
+                            final ASN1UTF8String str = ASN1UTF8String.getInstance(enc);
                             pwd = str.getString();
                             if (log.isDebugEnabled()) {
                                 log.debug("Found a request password in CRMF request regCtrl_regToken");

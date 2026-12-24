@@ -13,38 +13,6 @@
 
 package org.ejbca.ui.web.pub;
 
-import org.apache.commons.lang.ArrayUtils;
-import org.apache.commons.lang.StringUtils;
-import org.apache.log4j.Logger;
-import org.bouncycastle.cms.CMSException;
-import org.cesecore.CesecoreException;
-import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
-import org.cesecore.authentication.tokens.AuthenticationToken;
-import org.cesecore.authentication.tokens.PublicWebPrincipal;
-import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.certificates.ca.CADoesntExistsException;
-import org.cesecore.certificates.ca.SignRequestSignatureException;
-import org.cesecore.certificates.certificate.CertificateConstants;
-import org.cesecore.certificates.certificate.CertificateStatus;
-import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.certificates.crl.CrlStoreSessionLocal;
-import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.util.Base64;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
-import org.ejbca.config.GlobalConfiguration;
-import org.ejbca.core.ejb.ca.sign.SignSessionLocal;
-import org.ejbca.cvc.CardVerifiableCertificate;
-import org.ejbca.ui.web.RequestHelper;
-import org.ejbca.util.HTMLTools;
-
-import javax.ejb.EJB;
-import javax.ejb.EJBException;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.PrintWriter;
@@ -62,6 +30,43 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.LinkedList;
 import java.util.List;
+
+import com.keyfactor.CesecoreException;
+import com.keyfactor.util.Base64;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.KeyStoreTools;
+
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
+import org.apache.log4j.Logger;
+import org.bouncycastle.cms.CMSException;
+import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
+import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.authentication.tokens.PublicWebPrincipal;
+import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.certificates.ca.CADoesntExistsException;
+import org.cesecore.certificates.ca.CaSessionLocal;
+import org.cesecore.certificates.ca.SignRequestSignatureException;
+import org.cesecore.certificates.certificate.CertificateConstants;
+import org.cesecore.certificates.certificate.CertificateStatus;
+import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
+import org.cesecore.certificates.crl.CrlStoreSessionLocal;
+import org.cesecore.configuration.GlobalConfigurationSessionLocal;
+import org.ejbca.config.GlobalConfiguration;
+import org.ejbca.core.ejb.ca.sign.SignSessionLocal;
+import org.ejbca.cvc.CardVerifiableCertificate;
+import org.ejbca.ui.web.RequestHelper;
+import org.ejbca.util.HTMLTools;
+
+import jakarta.ejb.EJB;
+import jakarta.ejb.EJBException;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * Servlet used to distribute certificates and CRLs.<br>
@@ -110,14 +115,15 @@ public class CertDistServlet extends HttpServlet {
     private static final String ISSUER_PROPERTY = "issuer";
     private static final String SERNO_PROPERTY = "serno";
     private static final String LEVEL_PROPERTY = "level";
-    /* @Deprecated since EJBCA 6.3.0. MOZILLA_PROPERTY can be removed in EJBCA 6.4 or 6.5 */
-    private static final String MOZILLA_PROPERTY = "moz";
+
     private static final String FORMAT_PROPERTY = "format";
     private static final String CRLNUMBER_PROPERTY = "crlnumber";
     private static final String PARTITION_PROPERTY = "partition";
 
     private static final String INSTALLTOBROWSER_PROPERTY = "installtobrowser";
 
+    @EJB
+    private CaSessionLocal caSession;
     @EJB
     private CertificateStoreSessionLocal storesession;
     @EJB
@@ -170,7 +176,7 @@ public class CertDistServlet extends HttpServlet {
             issuerdn = req.getParameter(ISSUER_PROPERTY);
             // Verify that the DN is valid, and make it into EJBCA ordering/format
             try {
-                issuerdn = CertTools.stringToBCDNString(issuerdn);
+                issuerdn = DnComponents.stringToBCDNString(issuerdn);
             } catch (IllegalArgumentException e ) {
                 log.debug("Invalid DN entered (IllegalArgumentException): "+issuerdn+": "+e.getMessage());
                 res.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid issuer property");
@@ -219,14 +225,11 @@ public class CertDistServlet extends HttpServlet {
                 String dn = CertTools.getIssuerDN(x509crl);
                 // We must remove cache headers for IE
                 ServletUtils.removeCacheHeaders(res);
-                // moz is only kept for backwards compatibility, can be removed in EJBCA 6.4 or 6.5
-                String moz = req.getParameter(MOZILLA_PROPERTY);
+
                 final String filename = getCrlFilename(dn, crlPartitionIndex, command.equalsIgnoreCase(COMMAND_DELTACRL));
-                if ((moz == null) || !moz.equalsIgnoreCase("y")) {
-                    res.setHeader("Content-disposition", "attachment; filename=\"" + StringTools.stripFilename(filename)+"\"");
-                }
+                res.setHeader("Content-disposition", "attachment; filename=\"" + StringTools.stripFilename(filename) + "\"");
                 res.setContentType("application/pkix-crl");
-                if (StringUtils.equals(format, "PEM")) {
+                if (Strings.CS.equals(format, "PEM")) {
                     RequestHelper.sendNewB64File(Base64.encode(crl, true), res, filename, RequestHelper.BEGIN_CRL_WITH_NL, RequestHelper.END_CRL_WITH_NL);
                 } else {
                     res.setContentLength(crl.length);
@@ -325,7 +328,7 @@ public class CertDistServlet extends HttpServlet {
             }
             // Verify that the DN is valid
             try {
-                CertTools.stringToBCDNString(StringTools.strip(dn));
+                DnComponents.stringToBCDNString(StringTools.strip(dn));
             } catch (IllegalArgumentException e ) {
                 log.debug("Invalid DN entered (IllegalArgumentException): "+dn+": "+e.getMessage());
                 res.sendError(HttpServletResponse.SC_BAD_REQUEST, "Usage command=lastcert/listcert?subject=<subjectdn>.");
@@ -539,7 +542,7 @@ public class CertDistServlet extends HttpServlet {
         if (deltaCrl) {
             sb.append("delta_");
         }
-        sb.append(CertTools.getPartFromDN(dn,"CN"));
+        sb.append(DnComponents.getPartFromDN(dn,"CN"));
         if (crlPartitionIndex != CertificateConstants.NO_CRL_PARTITION) {
             sb.append("_partition");
             sb.append(crlPartitionIndex);
@@ -556,9 +559,9 @@ public class CertDistServlet extends HttpServlet {
         String ending;
         if (certcert instanceof CardVerifiableCertificate) {
             ending = ".cvcert";
-        } else if (StringUtils.equals(format, "PEM") || StringUtils.equals(format, "chain")) {
+        } else if (Strings.CS.equals(format, "PEM") || Strings.CS.equals(format, "chain")) {
             ending = ".pem";
-        } else if (StringUtils.equals(format, "PKCS7")) {
+        } else if (Strings.CS.equals(format, "PKCS7")) {
             ending = ".p7b";
         } else {
             ending = ".crt";
@@ -573,16 +576,16 @@ public class CertDistServlet extends HttpServlet {
             res.setHeader("Content-disposition", "attachment; filename=\"" +  StringTools.stripFilename(filename)+"\"");
             res.setContentType("application/octet-stream");
         }
-        if (StringUtils.equals(format, "PEM")) {
+        if (Strings.CS.equals(format, "PEM")) {
             RequestHelper.sendNewB64File(Base64.encode(cert, true), res, filename, CertTools.BEGIN_CERTIFICATE_WITH_NL, CertTools.END_CERTIFICATE_WITH_NL);
-        } else if (StringUtils.equals(format, "PKCS7")) {
+        } else if (Strings.CS.equals(format, "PKCS7")) {
             try {
                 final byte[] pkcs7 = CertTools.createCertsOnlyCMS(CertTools.convertCertificateChainToX509Chain(getFullChainOfCertificate(certcert)));
                 RequestHelper.sendNewB64File(Base64.encode(pkcs7, true), res, filename, RequestHelper.BEGIN_PKCS7_WITH_NL, RequestHelper.END_PKCS7_WITH_NL);
             } catch (ClassCastException | CMSException e) {
                 throw new CertificateEncodingException("Unable to create certs-only PKCS#7 / CMS.");
             }
-        } else if (StringUtils.equals(format, "chain")) {
+        } else if (Strings.CS.equals(format, "chain")) {
             final byte[] chainbytes = CertTools.getPemFromCertificateChain(getFullChainOfCertificate(certcert));
             RequestHelper.sendNewB64File(chainbytes, res, filename, "", ""); // chain includes begin/end already
         } else {
@@ -594,7 +597,7 @@ public class CertDistServlet extends HttpServlet {
     /** @return the full leaf certificate chain of a certificate given that the IssuerDN hashCode fo the leaf will map to an existing CA Id. */
     private List<Certificate> getFullChainOfCertificate(final Certificate certificate) {
         final int caId = CertTools.getIssuerDN(certificate).hashCode();
-        final LinkedList<Certificate> certificateChain = new LinkedList<>(signSession.getCertificateChain(caId));
+        final LinkedList<Certificate> certificateChain = new LinkedList<>(caSession.getCertificateChain(caId));
         certificateChain.addFirst(certificate);
         return certificateChain;
     }
@@ -602,9 +605,9 @@ public class CertDistServlet extends HttpServlet {
 	private Certificate[] getCertificateChain(final int caId, final String issuerDn) {
 		final Certificate[] chain;
 		if (caId != 0) {
-		    chain = signSession.getCertificateChain(caId).toArray(new Certificate[0]);
+		    chain = caSession.getCertificateChain(caId).toArray(new Certificate[0]);
 		} else {
-		    chain = signSession.getCertificateChain(issuerDn.hashCode()).toArray(new Certificate[0]);
+		    chain = caSession.getCertificateChain(issuerDn.hashCode()).toArray(new Certificate[0]);
 		}
 		return chain;
 	}
@@ -628,7 +631,7 @@ public class CertDistServlet extends HttpServlet {
 
 				byte[] outbytes = new byte[0];
 				// Encode and send back
-				if ((format == null) || StringUtils.equalsIgnoreCase(format, "pem")) {
+				if ((format == null) || Strings.CI.equals(format, "pem")) {
 					outbytes = CertTools.getPemFromCertificateChain(Arrays.asList(chain));
 				} else {
 					// Create a JKS truststore with the CA certificates in
@@ -636,9 +639,9 @@ public class CertDistServlet extends HttpServlet {
 			        store.load(null, null);
 			        for (int i = 0; i < chain.length; i++) {
 				        String cadn = CertTools.getSubjectDN(chain[i]);
-			        	String alias = CertTools.getPartFromDN(cadn, "CN");
+			        	String alias = DnComponents.getPartFromDN(cadn, "CN");
 			        	if (alias == null) {
-			        		alias = CertTools.getPartFromDN(cadn, "O");
+			        		alias = DnComponents.getPartFromDN(cadn, "O");
 			        	}
 			        	if (alias == null) {
 			        		alias = "cacert"+i;
@@ -646,10 +649,7 @@ public class CertDistServlet extends HttpServlet {
 			        	alias = StringUtils.replaceChars(alias, ' ', '_');
 			        	alias = StringUtils.substring(alias, 0, 15);
 			            store.setCertificateEntry(alias, chain[i]);
-                        ByteArrayOutputStream out = new ByteArrayOutputStream();
-                        store.store(out, "changeit".toCharArray());
-                        out.close();
-                        outbytes = out.toByteArray();
+			            outbytes = KeyStoreTools.getAsByteArray(store, "changeit");
 			        }
 				}
 				// We must remove cache headers for IE

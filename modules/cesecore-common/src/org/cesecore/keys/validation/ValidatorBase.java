@@ -22,7 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map.Entry;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.internal.InternalResources;
@@ -284,7 +284,7 @@ public abstract class ValidatorBase extends ProfileBase implements Serializable,
         clone.setProfileId(getProfileId());
 
         // We need to make a deep copy of the hashmap here
-        LinkedHashMap<Object, Object> dataMap = new LinkedHashMap<>(data.size());
+        LinkedHashMap<Object, Object> dataMap = new LinkedHashMap<>((int)Math.ceil(data.size()/MAP_LOAD_FACTOR));
         for (final Entry<Object, Object> entry : data.entrySet()) {
             Object value = entry.getValue();
             if (value instanceof ArrayList<?>) {
@@ -323,5 +323,7 @@ public abstract class ValidatorBase extends ProfileBase implements Serializable,
         }
         return result;
     }
+    
+    public void setValidatorTypeIdentifier(String dummy) {}
     
 }

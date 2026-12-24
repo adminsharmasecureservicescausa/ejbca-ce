@@ -12,15 +12,18 @@
  *************************************************************************/
 package org.ejbca.ui.web.rest.api;
 
-import io.swagger.annotations.SwaggerDefinition;
-import io.swagger.converter.ModelConverters;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import io.swagger.v3.core.converter.ModelConverters;
+import io.swagger.v3.core.jackson.ModelResolver;
+import io.swagger.v3.oas.annotations.OpenAPIDefinition;
 import org.apache.log4j.Logger;
 import org.ejbca.config.EjbcaConfiguration;
-import org.ejbca.util.swagger.SnakeCaseConverter;
+
 import org.reflections.Reflections;
 
-import javax.ws.rs.ApplicationPath;
-import javax.ws.rs.core.Application;
+import jakarta.ws.rs.ApplicationPath;
+import jakarta.ws.rs.core.Application;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -34,7 +37,10 @@ public class RestApiApplication extends Application {
 
     public RestApiApplication() {
         if (!EjbcaConfiguration.getIsInProductionMode()) {
-            ModelConverters.getInstance().addConverter(new SnakeCaseConverter());
+            ObjectMapper mapper = new ObjectMapper();
+            mapper.setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
+
+            ModelConverters.getInstance().addConverter(new ModelResolver(mapper));
         }
     }
 
@@ -45,16 +51,18 @@ public class RestApiApplication extends Application {
         resources.add(org.ejbca.ui.web.rest.api.config.ObjectMapperContextResolver.class);
         resources.add(org.ejbca.ui.web.rest.api.config.ExceptionHandler.class);
         resources.add(org.ejbca.ui.web.rest.api.exception.IllegalWildCardSyntaxExceptionWrapper.class);
+        resources.add(org.ejbca.ui.web.rest.api.exception.ValidationExceptionMapper.class);
+        resources.add(org.ejbca.ui.web.rest.api.exception.JsonProcessingExceptionMapper.class);
 
         Reflections restResourceDefinitions = new Reflections("org.ejbca.ui.web.rest.api.resource.swagger");
-        Set<Class<?>> restResources = restResourceDefinitions.getTypesAnnotatedWith(SwaggerDefinition.class);
+        Set<Class<?>> restResources = restResourceDefinitions.getTypesAnnotatedWith(OpenAPIDefinition.class);
         resources.addAll(restResources);
 
         if (EjbcaConfiguration.getIsInProductionMode()) {
             log.debug("Swagger is not available in distribution.");
         } else {
-            resources.add(io.swagger.jaxrs.listing.ApiListingResource.class);
-            resources.add(io.swagger.jaxrs.listing.SwaggerSerializers.class);
+            resources.add(io.swagger.v3.jaxrs2.integration.resources.OpenApiResource.class);
+            resources.add(io.swagger.v3.jaxrs2.SwaggerSerializers.class);
         }
         return resources;
     }

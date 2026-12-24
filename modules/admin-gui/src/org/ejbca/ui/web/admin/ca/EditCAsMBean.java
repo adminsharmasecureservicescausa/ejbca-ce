@@ -18,12 +18,12 @@ import java.io.IOException;
 import java.io.Serializable;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateParsingException;
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -36,45 +36,41 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.faces.FacesException;
-import javax.faces.application.FacesMessage;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ViewScoped;
-import javax.faces.component.UIInput;
-import javax.faces.context.ExternalContext;
-import javax.faces.context.FacesContext;
-import javax.faces.event.AjaxBehaviorEvent;
-import javax.faces.model.SelectItem;
-import javax.servlet.RequestDispatcher;
-import javax.servlet.ServletException;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
+import com.keyfactor.CesecoreException;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.EJBTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
+import org.apache.commons.lang3.tuple.MutableTriple;
 import org.apache.log4j.Logger;
-import org.apache.myfaces.custom.fileupload.UploadedFile;
-import org.bouncycastle.its.ITSCertificate;
-import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.CesecoreException;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificate.ca.its.ECA;
 import org.cesecore.certificate.ca.its.region.ItsGeographicElement;
 import org.cesecore.certificate.ca.its.region.ItsGeographicRegion;
+import org.cesecore.certificates.KeyEncryptionPaddingAlgorithm;
 import org.cesecore.certificates.ca.ApprovalRequestType;
 import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CADoesntExistsException;
+import org.cesecore.certificates.ca.CAExistsException;
 import org.cesecore.certificates.ca.CAFactory;
 import org.cesecore.certificates.ca.CAInfo;
-import org.cesecore.certificates.ca.CAOfflineException;
 import org.cesecore.certificates.ca.CaMsCompatibilityIrreversibleException;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.ca.CitsCaInfo;
@@ -86,39 +82,33 @@ import org.cesecore.certificates.ca.X509CAInfo;
 import org.cesecore.certificates.ca.catoken.CAToken;
 import org.cesecore.certificates.ca.catoken.CATokenConstants;
 import org.cesecore.certificates.ca.extendedservices.ExtendedCAServiceInfo;
+import org.cesecore.certificates.ca.kfenroll.ProxyCaInfo;
 import org.cesecore.certificates.ca.ssh.SshCa;
-import org.cesecore.certificates.certificate.CertificateRevokeException;
+import org.cesecore.certificates.ca.ssh.SshCaInfo;
 import org.cesecore.certificates.certificate.certextensions.standard.NameConstraint;
 import org.cesecore.certificates.certificate.request.X509ResponseMessage;
 import org.cesecore.certificates.certificateprofile.CertificatePolicy;
+import org.cesecore.certificates.certificateprofile.CertificateProfile;
+import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.certificates.crl.RevocationReasons;
 import org.cesecore.certificates.crl.RevokedCertInfo;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
 import org.cesecore.config.CesecoreConfiguration;
+import org.cesecore.config.GlobalCaConfiguration;
+import org.cesecore.configuration.GlobalConfigurationSessionLocal;
 import org.cesecore.keybind.CertificateImportException;
 import org.cesecore.keybind.InternalKeyBindingNonceConflictException;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenAuthenticationFailedException;
 import org.cesecore.keys.token.CryptoTokenInfo;
 import org.cesecore.keys.token.CryptoTokenManagementSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.keys.token.KeyPairInfo;
 import org.cesecore.keys.token.PrivateKeyNotExtractableException;
 import org.cesecore.keys.token.SoftCryptoToken;
 import org.cesecore.keys.validation.KeyValidatorSessionLocal;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.ECAUtils;
-import org.cesecore.util.EJBTools;
 import org.cesecore.util.SimpleTime;
-import org.cesecore.util.StringTools;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.EjbcaException;
 import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionLocal;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
-import org.ejbca.core.model.ca.caadmin.extendedcaservices.BaseSigningCAServiceInfo;
-import org.ejbca.core.model.ca.caadmin.extendedcaservices.CmsCAServiceInfo;
 import org.ejbca.ui.web.admin.BaseManagedBean;
 import org.ejbca.ui.web.admin.attribute.AttributeMapping.REQUEST;
 import org.ejbca.ui.web.admin.attribute.AttributeMapping.SESSION;
@@ -127,12 +117,27 @@ import org.ejbca.ui.web.admin.cainterface.CAInterfaceBean;
 import org.ejbca.ui.web.admin.cainterface.CaInfoDto;
 import org.ejbca.ui.web.admin.certprof.CertProfileBean.ApprovalRequestItem;
 
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.faces.FacesException;
+import jakarta.faces.component.UIInput;
+import jakarta.faces.context.ExternalContext;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
+import jakarta.servlet.RequestDispatcher;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.Part;
+
 /**
  *
  * JSF MBean backing the edit ca page.
  *
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
@@ -140,11 +145,12 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     private static final Logger log = Logger.getLogger(EditCAsMBean.class);
 
     private String CRYPTO_TOKEN_LINK = StringUtils.EMPTY;
-    
+
     private static final String INVALID_KEK_ERROR_MESSAGE = "Key encryption key must be set to RSA key to allow key export.";
-    private static final HashSet<String> ALLOWED_KEK_TYPES = new HashSet<String>(Arrays.asList(new String[] {"RSA"}));
+    private static final HashSet<String> ALLOWED_KEK_TYPES = new HashSet<>(Arrays.asList(new String[] {"RSA"}));
     private static final String CERTIFICATE_UNAVAILABLE = "Certificate unavailable";
-    
+    private final static String HIDDEN_KF_ENROLL_CA_CLIENT_SECRET = "*********";
+
     @EJB
     private CaSessionLocal caSession;
     @EJB
@@ -154,16 +160,19 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     @EJB
     private CryptoTokenManagementSessionLocal cryptoTokenManagementSession;
     @EJB
+    private GlobalConfigurationSessionLocal globalConfigurationSession;
+    @EJB
     private KeyValidatorSessionLocal keyValidatorSession;
 
     private CAInterfaceBean caBean;
     private String editCaName;
+    private String currectCaName;
     private int caid = 0;
 
-    private final TreeMap<String,Integer> rootCaProfiles = getEjbcaWebBean().getAuthorizedRootCACertificateProfileNames();
-    private final TreeMap<String,Integer> subCaProfiles = getEjbcaWebBean().getAuthorizedSubCACertificateProfileNames();
+    private final Map<String,Integer> rootCaProfiles = getEjbcaWebBean().getAuthorizedRootCACertificateProfileNames();
+    private final Map<String,Integer> subCaProfiles = getEjbcaWebBean().getAuthorizedSubCACertificateProfileNames();
     //TODO: reconsider if IEEE 1609 RCA is implemented
-    private final TreeMap<String,Integer> itsEcaProfiles = getEjbcaWebBean().getAuthorizedItsCACertificateProfileNames();
+    private final Map<String,Integer> itsEcaProfiles = getEjbcaWebBean().getAuthorizedItsCACertificateProfileNames();
 
     private CaInfoDto caInfoDto = new CaInfoDto();
     private boolean isEditCA;
@@ -176,7 +185,9 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     private List<String> availableCryptoTokenKeyAliases;
     private List<String> availableCryptoTokenMixedAliases;
     private List<String> availableCryptoTokenEncryptionAliases;
+    private List<String> availableCryptoTokenAlternativeKeyAliases;
     private boolean createLinkCertificate;
+    private int linkCertificateProfileId = CertificateProfileConstants.CERTPROFILE_NO_PROFILE;
 
     private CAInfo cainfo = null;
     private CAToken catoken = null;
@@ -185,16 +196,15 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     private Map<Integer, String> keyValidatorMap = getEjbcaWebBean().getEjb().getKeyValidatorSession().getKeyValidatorIdToNameMap();
     private final Map<Integer, String> approvalProfileMap = getEjbcaWebBean().getApprovalProfileIdToNameMap();
     private final TreeMap<String, Integer> certProfilesOfEndEntityType = getEjbcaWebBean().getAuthorizedEndEntityCertificateProfileNames();
+    private final TreeMap<String, Integer> certProfilesOfCaType = new TreeMap<>();
+
     private boolean isUniqueIssuerDnSerialNoIndexPresent;
     private boolean isCvcAvailable;
     private boolean signbyexternal = false;
     private boolean revokable = true;
     private boolean waitingresponse = false;
     private boolean isCaUninitialized = false;
-    private CmsCAServiceInfo cmscainfo = null;
-    private X509Certificate cmscert = null;
     private List<ApprovalRequestItem> approvalRequestItems = null;
-    private String extendedServicesKeySpecParam = null;
 
     private boolean suitableCryptoTokenExists;
     private List<SelectItem> availableCryptoTokenSelectItems;
@@ -212,7 +222,6 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     private String newSubjectDn;
 
 
-    private GlobalConfiguration globalconfiguration;
     private Map<Integer, String> caIdToNameMap;
     private final Map<String,Integer> caSigners = getEjbcaWebBean().getActiveCANames();
     private final Map<Integer,String> publisheridtonamemap = getEjbcaWebBean().getPublisherIdToNameMapByValue();
@@ -223,9 +232,12 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     private String caCryptoTokenKeyEncryptKey;
     private String caCryptoTokenTestKey;
 
-    private UploadedFile fileRecieveFileMakeRequest;
-    private UploadedFile fileRecieveFileRecieveRequest;
-    private UploadedFile fileRecieveFileImportRenewal;
+    private transient Part fileRecieveFileMakeRequest;
+    private transient Part fileRecieveFileRecieveRequest;
+    private transient Part fileRecieveFileImportRenewal;
+    private boolean uploadAsAlternateChain;
+    private List<String> alternateChainRoots;
+    private Map<String, Boolean> removeAlternateCertChain;
 
     private String viewCertLink;
     private boolean hasLinkCertificate;
@@ -233,13 +245,14 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     private Date rolloverNotBefore = null;
     private Date rolloverNotAfter = null;
     private Date caCertNotAfter = null;
-    
-    private AuthenticationToken administrator;
-    
+
+    private transient AuthenticationToken administrator;
+    private boolean viewOnly = false;
+
     private List<ItsGeographicRegionGuiWrapper> geographicElementsInGui = null;
     private String currentGeographicRegionType;
     private List<String> geographicRegionTypes;
-    
+
     public List<ItsGeographicRegionGuiWrapper> getGeographicRegions() {
         return geographicElementsInGui;
     }
@@ -247,7 +260,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     public void setGeographicRegions(List<ItsGeographicRegionGuiWrapper> geographicElementsInGui) {
         this.geographicElementsInGui = geographicElementsInGui;
     }
-    
+
     public String getCurrentGeographicRegionType() {
         return currentGeographicRegionType;
     }
@@ -255,7 +268,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     public void setCurrentGeographicRegionType(String currentGeographicRegionType) {
         this.currentGeographicRegionType = currentGeographicRegionType;
     }
-    
+
     public List<String> getGeographicRegionTypes() {
         if(geographicRegionTypes==null) {
             geographicRegionTypes = EditCaUtil.getAllGeographicRegionTypes();
@@ -265,7 +278,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         }
         return geographicRegionTypes;
     }
-    
+
     public String addGeographicRegion() {
         try {
             EditCaUtil.addGeographicRegionGui(currentGeographicRegionType, geographicElementsInGui);
@@ -274,19 +287,19 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         }
         return "";
     }
-    
+
     public void updateGeographicRegions() {
         EditCaUtil.updateGeographicRegions(geographicElementsInGui);
     }
-    
+
     public String getExpiryTime() {
         Date expireTime = cainfo.getExpireTime();
         if(expireTime==null) {
             return CERTIFICATE_UNAVAILABLE; // TODO: resources
         }
-        return caBean.getExpiryTime(expireTime);
+        return getCaBean().getExpiryTime(expireTime);
     }
-    
+
     public String getCitsHexCertificate() {
         String caCertificate = ((CitsCaInfo)cainfo).getHexEncodedCert();
         if(caCertificate==null) {
@@ -299,7 +312,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         }
         return formattedCert.toString();
     }
-    
+
     public String getCitsHexCertificateHash() {
         String caCertificateHash = ((CitsCaInfo)cainfo).getHexEncodedCertHash();
         if(caCertificateHash==null) {
@@ -308,11 +321,11 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         return caCertificateHash;
     }
 
-    public UploadedFile getFileRecieveFileImportRenewal() {
+    public Part getFileRecieveFileImportRenewal() {
         return fileRecieveFileImportRenewal;
     }
 
-    public void setFileRecieveFileImportRenewal(final UploadedFile fileRecieveFileImportRenewal) {
+    public void setFileRecieveFileImportRenewal(final Part fileRecieveFileImportRenewal) {
         this.fileRecieveFileImportRenewal = fileRecieveFileImportRenewal;
     }
 
@@ -324,23 +337,21 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         this.caInfoDto = caInfoDto;
     }
 
-    public UploadedFile getFileRecieveFileMakeRequest() {
+    public Part getFileRecieveFileMakeRequest() {
         return fileRecieveFileMakeRequest;
     }
 
-    public void setFileRecieveFileMakeRequest(final UploadedFile fileRecieveFileMakeRequest) {
+    public void setFileRecieveFileMakeRequest(final Part fileRecieveFileMakeRequest) {
         this.fileRecieveFileMakeRequest = fileRecieveFileMakeRequest;
     }
 
     public EditCAsMBean() {
         super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.CAVIEW.resource());
-        globalconfiguration = getEjbcaWebBean().getGlobalConfiguration();
     }
 
     @PostConstruct
     public void initialize() {
         EditCaUtil.navigateToManageCaPageIfNotPostBack();
-
         final HttpServletRequest request = (HttpServletRequest) FacesContext.getCurrentInstance().getExternalContext().getRequest();
         try {
             caBean = SessionBeans.getCaBean(request);
@@ -348,26 +359,31 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             throw new IllegalStateException("Could not initiate CAInterfaceBean", e);
         }
 
+
         caIdToNameMap = caSession.getCAIdToNameMap();
-        isUniqueIssuerDnSerialNoIndexPresent = caBean.isUniqueIssuerDNSerialNoIndexPresent();
-        isCvcAvailable = caBean.isCvcAvailable();
+        isUniqueIssuerDnSerialNoIndexPresent = getCaBean().isUniqueIssuerDNSerialNoIndexPresent();
+        isCvcAvailable = getCaBean().isCvcAvailable();
+
+        // for link certificates allow all RootCA and SubCA profiles, no SSH CA profile
+        getEjbcaWebBean().getAuthorizedRootCACertificateProfileNames().forEach((k,v) -> certProfilesOfCaType.put(k, v));
+        getEjbcaWebBean().getAuthorizedSubCACertificateProfileNames().forEach((k,v) -> certProfilesOfCaType.put(k, v));
 
         final Map<String, Object> requestMap = FacesContext.getCurrentInstance().getExternalContext().getRequestMap();
         initPageVariables(requestMap);
+        viewOnly = (boolean) requestMap.getOrDefault("viewonly", false);
 
-        viewCertLink = getEjbcaWebBean().getBaseUrl() + globalconfiguration.getAdminWebPath() + "viewcertificate.xhtml";
+        viewCertLink = getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.ADMIN_WEB_PATH + "viewcertificate.xhtml";
 
         try {
-            cainfo = caBean.getCAInfo(caid).getCAInfo();
+            cainfo = getCaBean().getCAInfo(caid).getCAInfo();
         } catch (final AuthorizationDeniedException e) {
             log.error("Error while trying to get the ca info!", e);
         }
 
-        CRYPTO_TOKEN_LINK = getEjbcaWebBean().getBaseUrl() + globalconfiguration.getAdminWebPath()
-        + "cryptotoken/cryptotoken.jsf?cryptoTokenId=";
+        CRYPTO_TOKEN_LINK = getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.ADMIN_WEB_PATH + "cryptotoken/cryptotoken.xhtml?cryptoTokenId=";
 
         // Init include health check
-        caInfoDto.setIncludeInHealthCheck(cainfo != null && cainfo.getIncludeInHealthCheck());
+        caInfoDto.setIncludeInHealthCheck(cainfo == null || cainfo.getIncludeInHealthCheck());
 
         // Here we do initialize the sub views.
         if (isEditCA) {
@@ -379,9 +395,6 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
         // Is this CA is a root CA? Then create link certificate on renewal by default
         createLinkCertificate = cainfo != null && CAInfo.SELFSIGNED == cainfo.getSignedBy();
-        
-        administrator = getEjbcaWebBean().getAdminObject();
-        
     }
 
 
@@ -416,9 +429,13 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     public void setCaTypeSSH() {
         caInfoDto.setCaType(CAInfo.CATYPE_SSH);
     }
-    
+
     public void setCaTypeCits() {
         caInfoDto.setCaType(CAInfo.CATYPE_CITS);
+    }
+
+    public void setCaTypeProxy() {
+        caInfoDto.setCaType(CAInfo.CATYPE_PROXY);
     }
 
     public String getCurrentCaType() {
@@ -431,6 +448,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             return SshCa.CA_TYPE;
         case CAInfo.CATYPE_CITS:
             return "ECA";
+        case CAInfo.CATYPE_PROXY:
+            return "Keyfactor Enrollment Proxy CA";
         default:
             return "UNKNOWN";
         }
@@ -500,8 +519,19 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         return StringUtils.EMPTY;
     }
 
+    public String getCurrentCaAlternativeSigningAlgorithm() {
+        if (this.cainfo != null) {
+            final String signAlgorithm = cainfo.getCAToken().getAlternativeSignatureAlgorithm();
+            if (signAlgorithm != null) {
+                return signAlgorithm;
+            }
+            return getEjbcaWebBean().getText("NOTUSED");
+        }
+        return StringUtils.EMPTY;
+    }
+
     public String getEditCAPageTitle() {
-        if (this.isEditCA && caBean.hasEditRight()) {
+        if (this.isEditCA && getCaBean().hasEditRight()) {
             return getEjbcaWebBean().getText("EDITCA");
         } else if (this.isEditCA){
             return getEjbcaWebBean().getText("VIEWCA");
@@ -511,11 +541,11 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     }
 
     public boolean isHasEditRight() {
-        return caBean.hasEditRight();
+        return getCaBean().hasEditRight() && !viewOnly;
     }
 
     public boolean isHasCreateRight() {
-        return caBean.hasCreateRight();
+        return getCaBean().hasCreateRight();
     }
 
     public String getCurrentCaCryptoTokenLink() {
@@ -535,7 +565,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             try {
                 return catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_DEFAULT);
             } catch (final CryptoTokenOfflineException e) {
-                log.error("CA token offile exception!", e);
+                log.error("Crypto token with id " + catoken.getCryptoTokenId() + " is offline.", e);
             }
         }
         return StringUtils.EMPTY;
@@ -546,7 +576,22 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             try {
                 return catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN);
             } catch (final CryptoTokenOfflineException e) {
-                log.error("CA token offile exception!", e);
+                log.error("Crypto token with id " + catoken.getCryptoTokenId() + " is offline.", e);
+            }
+        }
+        return StringUtils.EMPTY;
+    }
+
+    public String getCurrentCaCryptoTokenAlternativeCertSignKey() {
+        if(catoken != null) {
+            try {
+                if (StringUtils.isNotEmpty(catoken.getAlternativeSignatureAlgorithm())) {
+                    return catoken.getAliasFromPurpose(CATokenConstants.CAKEYPUPROSE_ALTERNATIVE_CERTSIGN);
+                } else {
+                    return getEjbcaWebBean().getText("NOTUSED");
+                }
+            } catch (final CryptoTokenOfflineException e) {
+                log.error("Crypto token with id " + catoken.getCryptoTokenId() + " is offline.", e);
             }
         }
         return StringUtils.EMPTY;
@@ -557,7 +602,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             try {
                 return catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CRLSIGN);
             } catch (final CryptoTokenOfflineException e) {
-                log.error("CA token offile exception!", e);
+                log.error("Crypto token with id " + catoken.getCryptoTokenId() + " is offline.", e);
             }
         }
         return StringUtils.EMPTY;
@@ -568,7 +613,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             try {
                 return catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT);
             } catch (final CryptoTokenOfflineException e) {
-                log.error("CA token offile exception!", e);
+                log.error("Crypto token with id " + catoken.getCryptoTokenId() + " is offline.", e);
             }
         }
         return this.caCryptoTokenKeyEncryptKey;
@@ -579,18 +624,14 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             try {
                 return catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYTEST);
             } catch (final CryptoTokenOfflineException e) {
-                log.error("CA token offile exception!", e);
+                log.error("Crypto token with id " + catoken.getCryptoTokenId() + " is offline.", e);
             }
         }
         return this.caCryptoTokenTestKey;
     }
 
     public String getEditCaName() {
-        return " : " + EditCaUtil.getTrimmedName(this.editCaName);
-    }
-
-    public String getCreateCaNameTitle() {
-        return " : " + caInfoDto.getCaName();
+        return EditCaUtil.getTrimmedName(this.editCaName);
     }
 
     public List<SelectItem> getKeySequenceFormatList() {
@@ -602,12 +643,24 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         return resultList;
     }
 
+    public List<SelectItem> getKeyEncryptionPaddingAlgorithmList() {
+        final List<SelectItem> resultList = new ArrayList<>();
+        resultList.add(new SelectItem(KeyEncryptionPaddingAlgorithm.PKCS_1_5, KeyEncryptionPaddingAlgorithm.PKCS_1_5.getName()));
+        resultList.add(new SelectItem(KeyEncryptionPaddingAlgorithm.RSA_OAEP, KeyEncryptionPaddingAlgorithm.RSA_OAEP.getName()));
+        return resultList;
+    }
+
+    public KeyEncryptionPaddingAlgorithm getKeyEncryptionPaddingAlgorithm() {
+        return caInfoDto.getKeyEncryptionPaddingAlgorithm();
+    }
+
     public String getKeySequence() {
         if (catoken != null) {
             caInfoDto.setKeySequence(catoken.getKeySequence());
         }
         return caInfoDto.getKeySequence();
     }
+
 
     public void setKeySequence(final String keySequenceValue) {
         caInfoDto.setKeySequence(keySequenceValue);
@@ -698,9 +751,13 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     public boolean isCaTypeSSH() {
         return caInfoDto.getCaType() == CAInfo.CATYPE_SSH;
     }
-    
+
     public boolean isCaTypeCits() {
         return caInfoDto.getCaType() == CAInfo.CATYPE_CITS;
+    }
+
+    public boolean isCaTypeProxy() {
+        return caInfoDto.getCaType() == CAInfo.CATYPE_PROXY;
     }
 
     public String getCaSubjectAltName() {
@@ -755,6 +812,12 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         return submittedValue != null ? submittedValue : caInfoDto.isUsePartitionedCrl();
     }
 
+    public boolean isKeepExpiredCertsOnCrlChecked() {
+        final UIInput checkbox = (UIInput) FacesContext.getCurrentInstance().getViewRoot().findComponent(":editcapage:checkboxkeepexpiredoncrl");
+        final Boolean submittedValue = (Boolean) checkbox.getSubmittedValue(); // check if there is a changed value (which might not have passed validation)
+        return submittedValue != null ? submittedValue : caInfoDto.isKeepExpiredCertsOnCrl();
+    }
+
     public List<SelectItem> getAvailableCrlPublishers() {
         final List<SelectItem> ret = new ArrayList<>();
         final Set<Integer> publishersIds = publisheridtonamemap.keySet();
@@ -796,6 +859,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     }
 
     public void genDefaultCrlDistPoint() {
+        GlobalConfiguration globalconfiguration = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
         final StringBuilder sb = new StringBuilder();
         sb.append(globalconfiguration.getStandardCRLDistributionPointURINoDN());
         if (!isEditCA) {
@@ -828,6 +892,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
     public void genCaDefinedFreshestCrl() {
         final StringBuilder sb = new StringBuilder();
+        GlobalConfiguration globalconfiguration = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
         sb.append(globalconfiguration.getStandardDeltaCRLDistributionPointURINoDN());
         if (!isEditCA) {
             sb.append(encode(caInfoDto.getCaSubjectDN()));
@@ -841,6 +906,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     }
 
     public void genDefaultOcspLocator() {
+        GlobalConfiguration globalconfiguration = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
         caInfoDto.setDefaultOCSPServiceLocator(globalconfiguration.getStandardOCSPServiceLocatorURI());
     }
 
@@ -851,7 +917,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             for (final ApprovalRequestType approvalRequestType : ApprovalRequestType.values()) {
                 int approvalProfileId;
                 // Hide ACME approval types (initial CA creation).
-                if (ApprovalRequestType.ACMEACCOUNTREGISTRATION.equals(approvalRequestType) 
+                if (ApprovalRequestType.ACMEACCOUNTREGISTRATION.equals(approvalRequestType)
                  || ApprovalRequestType.ACMEACCOUNTKEYCHANGE.equals(approvalRequestType)) {
                     continue;
                 }
@@ -866,6 +932,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         this.approvalRequestItems = approvalRequestItems;
     }
 
+    @Override
     public List<SelectItem> getAvailableApprovalProfiles() {
         final List<SelectItem> resultList = new ArrayList<>();
         final List<Integer> approvalProfileIds = getEjbcaWebBean().getSortedApprovalProfileIds();
@@ -892,20 +959,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         this.usedValidators = validators;
     }
 
-    public boolean isRenderCmsInfo() {
-        return caInfoDto.isCaTypeX509() && !isEditCA || (isEditCA && cmscainfo != null);
-    }
-
-    public boolean isCmsButtonDisabled() {
-        return waitingresponse || (isEditCA && !isCaUninitialized && cmscainfo == null);
-    }
-
     public boolean isWaitingForResponse() {
         return this.waitingresponse;
-    }
-
-    public boolean isRenderViewCmsCert() {
-        return isEditCA && !isCaUninitialized && cmscert != null;
     }
 
     public boolean isRenderCaLifeCycle() {
@@ -940,6 +995,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
     public List<SelectItem> getCertSignKeyRecieveReqList() {
         final List<SelectItem> resultList = new ArrayList<>();
+        resultList.add(new SelectItem(StringUtils.EMPTY, getEjbcaWebBean().getText("REKEYCA_AUTODETECT")));
         for (final String alias : availableCryptoTokenKeyAliases) {
             resultList.add(new SelectItem(alias, alias, ""));
         }
@@ -972,7 +1028,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
     public boolean isRenderUseCaNameChange() {
         if (cainfo != null) {
-            return caInfoDto.isCaTypeX509() && cainfo.getSignedBy() == CAInfo.SELFSIGNED && globalconfiguration.getEnableIcaoCANameChange();
+            GlobalCaConfiguration globalCaConfiguration = (GlobalCaConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalCaConfiguration.CA_CONFIGURATION_ID);
+            return caInfoDto.isCaTypeX509() && cainfo.getSignedBy() == CAInfo.SELFSIGNED && globalCaConfiguration.getEnableIcaoCANameChange();
         }
         return false;
     }
@@ -1036,7 +1093,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     }
 
     public boolean isCaExportable() {
-        return caBean.isCaExportable(cainfo);
+        return getCaBean().isCaExportable(cainfo);
     }
 
     public boolean isEditCANotUninitializedNotExternal() {
@@ -1046,34 +1103,38 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     public List<SelectItem> getAvailableSigningAlgList() {
         final List<SelectItem> resultList = new ArrayList<>();
         if(isCaTypeCits()) {
-            resultList.add(new SelectItem(AlgorithmConstants.SIGALG_SHA256_WITH_ECDSA, 
+            resultList.add(new SelectItem(AlgorithmConstants.SIGALG_SHA256_WITH_ECDSA,
                                         AlgorithmConstants.SIGALG_SHA256_WITH_ECDSA, ""));
-            resultList.add(new SelectItem(AlgorithmConstants.SIGALG_SHA384_WITH_ECDSA, 
+            resultList.add(new SelectItem(AlgorithmConstants.SIGALG_SHA384_WITH_ECDSA,
                                         AlgorithmConstants.SIGALG_SHA384_WITH_ECDSA, ""));
             return resultList;
-        } 
+        }
         final String cryptoTokenIdParam = caInfoDto.getCryptoTokenIdParam();
 
         for (final String current : AlgorithmConstants.AVAILABLE_SIGALGS) {
-            if (!AlgorithmTools.isSigAlgEnabled(current)) {
-                continue; // e.g. GOST3410 if not configured
-            }
             resultList.add(new SelectItem(current, current, ""));
         }
 
-        // "0" is the first "Create a new Crypto Token..." option in the select list.
         // There is no information to filter signing algorithms by.
-        if (!StringUtils.isEmpty(cryptoTokenIdParam) && !cryptoTokenIdParam.equals("0")) {
+        if (!StringUtils.isEmpty(cryptoTokenIdParam) && !cryptoTokenIdParam.equals(CAInterfaceBean.PLACEHOLDER_CRYPTO_TOKEN_ID + "")) {
             try {
                 final List<KeyPairInfo> cryptoTokenKeyPairInfos = cryptoTokenManagementSession.getKeyPairInfos(getAdmin(), Integer.parseInt(cryptoTokenIdParam));
                 return resultList.stream()
-                                 .filter(sa -> signingAlgorithmApplicableForCT(sa.getLabel(), cryptoTokenKeyPairInfos))
+                                 .filter(sa -> getSigningAlgorithmsApplicableForCryptoToken(sa.getLabel(), cryptoTokenKeyPairInfos))
                                  .collect(Collectors.toList());
             } catch (CryptoTokenOfflineException | AuthorizationDeniedException e) {
                 log.error("Crypto token key pair infos could not be fetched.", e);
             }
         }
 
+        return resultList;
+    }
+
+    public List<SelectItem> getAvailableSigningAlgListNoneOption() {
+        final List<SelectItem> resultList = getAvailableSigningAlgList().stream()
+                .filter(selectItem -> !AlgorithmTools.isComposite(selectItem.getLabel()))
+                .collect(Collectors.toList());
+        resultList.add(0, new SelectItem(null, getEjbcaWebBean().getText("SIGNINGALGORITHM_ALTERNATIVE_SELECT")));
         return resultList;
     }
 
@@ -1084,7 +1145,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
      * @param cryptoTokenKeyPairInfos Key pairs in a crypto token
      * @return true if found
      */
-    private boolean signingAlgorithmApplicableForCT(String signingAlgorithm, List<KeyPairInfo> cryptoTokenKeyPairInfos) {
+    private boolean getSigningAlgorithmsApplicableForCryptoToken(String signingAlgorithm, List<KeyPairInfo> cryptoTokenKeyPairInfos) {
         String requiredKeyAlgorithm = AlgorithmTools.getKeyAlgorithmFromSigAlg(signingAlgorithm);
         for (final KeyPairInfo cryptoTokenKeyPairInfo : cryptoTokenKeyPairInfos) {
             if (requiredKeyAlgorithm.equals(cryptoTokenKeyPairInfo.getKeyAlgorithm())) {
@@ -1143,8 +1204,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         return failedCryptoTokenLinkMap != null && !failedCryptoTokenLinkMap.isEmpty();
     }
 
-    public Map<String, String> failedCryptoTokenLinkMap() {
-        return failedCryptoTokenLinkMap;
+    public ArrayList<String> getFailedCryptoTokenNames() {
+        return new ArrayList<>(failedCryptoTokenLinkMap.values());
     }
 
 
@@ -1173,27 +1234,53 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         }
     }
 
+    public String getAlternativeSignatureAlgorithmParam() {
+        return caInfoDto.getAlternativeSignatureAlgorithmParam();
+    }
+
+
+    public void setAlternativeSignatureAlgorithmParam(final String alternativeSignatureAlgorithmParam) {
+        caInfoDto.setAlternativeSignatureAlgorithmParam(alternativeSignatureAlgorithmParam);
+
+        if(StringUtils.isEmpty(alternativeSignatureAlgorithmParam)) {
+            caInfoDto.setCryptoTokenAlternativeCertSignKey(StringUtils.EMPTY);
+        }
+
+        // Create already in use key map
+        if (!isEditCA || isCaUninitialized) {
+            updateKeyAliases();
+        }
+    }
+
+    public boolean isSignatureAlgorithmComposite() {
+        return AlgorithmTools.isComposite(caInfoDto.getSignatureAlgorithmParam());
+    }
+
+    public boolean isAlternativeSignatureAlgorithmSelected() {
+        return StringUtils.isNotBlank(caInfoDto.getAlternativeSignatureAlgorithmParam());
+    }
+
     private void setDefaultKeyAliases() {
         // Make up defaults based on key alias names
         caInfoDto.setSelectedKeyEncryptKey("");
         caInfoDto.setTestKey("");
 
         for (final String alias : availableCryptoTokenEncryptionAliases) {
-            if (CAToken.SOFTPRIVATEDECKEYALIAS.equals(alias) || StringUtils.containsIgnoreCase(alias, "default")) {
+            if (CAToken.SOFTPRIVATEDECKEYALIAS.equals(alias) || Strings.CI.contains(alias, "default")) {
                 caInfoDto.setCryptoTokenDefaultKey(alias);
-            } else if (CAToken.SOFTPRIVATESIGNKEYALIAS.equals(alias) || StringUtils.containsIgnoreCase(alias, "sign")) {
+            } else if (CAToken.SOFTPRIVATESIGNKEYALIAS.equals(alias) || Strings.CI.contains(alias, "sign")) {
                 caInfoDto.setCryptoTokenCertSignKey(alias);
-            } else if (StringUtils.containsIgnoreCase(alias, "test")) {
+            } else if (Strings.CI.contains(alias, "test")) {
                 caInfoDto.setTestKey(alias);
             }
         }
 
         for (final String alias : availableCryptoTokenKeyAliases) {
-            if (CAToken.SOFTPRIVATEDECKEYALIAS.equals(alias) || StringUtils.containsIgnoreCase(alias, "default")) {
+            if (CAToken.SOFTPRIVATEDECKEYALIAS.equals(alias) || Strings.CI.contains(alias, "default")) {
                 caInfoDto.setCryptoTokenDefaultKey(alias);
-            } else if (CAToken.SOFTPRIVATESIGNKEYALIAS.equals(alias) || StringUtils.containsIgnoreCase(alias, "sign"))  {
+            } else if (CAToken.SOFTPRIVATESIGNKEYALIAS.equals(alias) || Strings.CI.contains(alias, "sign"))  {
                 caInfoDto.setCryptoTokenCertSignKey(alias);
-            } else if (StringUtils.containsIgnoreCase(alias, "test")) {
+            } else if (Strings.CI.contains(alias, "test")) {
                 caInfoDto.setTestKey(alias);
             }
         }
@@ -1205,7 +1292,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         caInfoDto.setSelectedKeyEncryptKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
         caInfoDto.setTestKey(catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYTEST));
         // For renewal
-        certSignKeyRequestValue = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN);
+        certSignKeyRequestValue = "";
         certExtrSignKeyReNewValue = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN);
         certSignKeyReNewValue = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN);
     }
@@ -1213,18 +1300,23 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     public List<SelectItem> getKeyAliasesList(final String keyType) {
         final List<SelectItem> resultList = new ArrayList<>();
         switch (keyType) {
-        case "defaultKey":
+        case CATokenConstants.CAKEYPURPOSE_DEFAULT_STRING:
             for (final String alias : availableCryptoTokenMixedAliases) {
                 resultList.add(new SelectItem(alias, alias + aliasUsedMap.get(alias), ""));
             }
             return resultList;
-        case "certSignKey":
-        case "testKey":
+        case CATokenConstants.CAKEYPURPOSE_CERTSIGN_STRING:
+        case CATokenConstants.CAKEYPURPOSE_TESTKEY_STRING:
             for (final String alias : availableCryptoTokenKeyAliases) {
                 resultList.add(new SelectItem(alias, alias + aliasUsedMap.get(alias), ""));
             }
             return resultList;
-        case "keyEncryptKey":
+        case CATokenConstants.CAKEYPURPOSE_ALTERNATIVE_CERTSIGN_STRING:
+            for (final String alias : availableCryptoTokenAlternativeKeyAliases) {
+                resultList.add(new SelectItem(alias, alias + aliasUsedMap.get(alias), ""));
+            }
+            return resultList;
+        case CATokenConstants.CAKEYPURPOSE_KEYENCRYPT_STRING:
             for (final String alias : availableCryptoTokenEncryptionAliases) {
                 resultList.add(new SelectItem(alias, alias + aliasUsedMap.get(alias), ""));
             }
@@ -1241,12 +1333,13 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         return resultList;
     }
 
-    public List<SelectItem> getExTServicesKeySpecList() {
-        return caBean.getAvailableKeySpecs()
-                .stream()
-                .sorted(Entry.comparingByValue())
-                .map(e -> new SelectItem(e.getKey(), e.getValue()))
-                .collect(Collectors.toList());
+    public List<SelectItem> getKeyAliasesListWithNone(final String keyType) {
+        final List<SelectItem> resultList = new ArrayList<>();
+        resultList.add(new SelectItem(CATokenConstants.CAKEY_ANY_PURPOSE_NONE_INDICATOR,
+                                            getEjbcaWebBean().getText("CRYPTOTOKEN_NONE_KEY")));
+        resultList.add(new SelectItem(StringUtils.EMPTY, getEjbcaWebBean().getText("CRYPTOTOKEN_DEFAULTKEY")));
+        resultList.addAll(getKeyAliasesList(keyType));
+        return resultList;
     }
 
     public String getSelectedCryptoTokenDefaultKey() {
@@ -1272,6 +1365,18 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         caInfoDto.setCryptoTokenCertSignKey(StringUtils.defaultString(selectedCryptoTokenCertSignKey));
     }
 
+    public String getSelectedCryptoTokenAlternativeCertSignKey() {
+        if (StringUtils.isNotEmpty(caInfoDto.getAlternativeSignatureAlgorithmParam())) {
+            return caInfoDto.getCryptoTokenAlternativeCertSignKey();
+        } else {
+            return getEjbcaWebBean().getText("NOTUSED");
+        }
+    }
+
+    public void setSelectedCryptoTokenAlternativeCertSignKey(final String selectedCryptoTokenAlternativeCertSignKey) {
+        caInfoDto.setCryptoTokenAlternativeCertSignKey(StringUtils.defaultString(selectedCryptoTokenAlternativeCertSignKey));
+    }
+
     public String getSelectedKeyEncryptKey() {
         return caInfoDto.getSelectedKeyEncryptKey();
     }
@@ -1294,15 +1399,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     }
 
     public boolean isRenderSaveExternalCa() {
-        return caInfoDto.isCaTypeX509() && isHasEditRight();
-    }
-
-    public String getCmsCertLink() throws UnsupportedEncodingException {
-        if (cmscert != null) {
-            return viewCertLink + "?certsernoparameter="
-                    + java.net.URLEncoder.encode(cmscert.getSerialNumber().toString(16) + "," + CertTools.getIssuerDN(cmscert), "UTF-8");
-        }
-        return StringUtils.EMPTY;
+        return (caInfoDto.isCaTypeX509() || caInfoDto.isCaTypeProxy()) && isHasEditRight();
     }
 
     public boolean isRenderRenewCA() {
@@ -1318,12 +1415,44 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         return false;
     }
 
+    public boolean isRenderNameConstraintsWarning() {
+        if (isEditCA) {
+            String certProfileName = caInfoDto.getCurrentCertProfile();
+            if (StringUtils.isNotBlank(certProfileName)) {
+                CertificateProfile cp = certificateProfileSession.getCertificateProfile(certProfileName);
+                if (Objects.nonNull(cp)) {
+                    return !cp.getUseNameConstraints();
+                } else {
+                    return true;
+                }
+            } else {
+                return true;
+            }
+        } else {
+            String certProfileId = caInfoDto.getCurrentCertProfile();
+            if (Objects.nonNull(certProfileId)) {
+                CertificateProfile cp = certificateProfileSession.getCertificateProfile(Integer.valueOf(certProfileId));
+                if (Objects.nonNull(cp)) {
+                    return !cp.getUseNameConstraints();
+                } else {
+                    return true;
+                }
+            } else {
+                return true;
+            }
+        }
+    }
+
     public boolean isRenderSelectCertificateProfile() {
         return !isEditCA || isCaUninitialized;
     }
 
     public boolean isRenderOcspPreProduction() {
         return getEjbcaWebBean().isRunningEnterprise();
+    }
+
+    public boolean isAddCompromisedKeysToBlockList() {
+        return caInfoDto.isAddCompromisedKeysToBlockList();
     }
 
     public String getCaCertLink() {
@@ -1378,7 +1507,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     public boolean isRenderCitsAvailable() {
         return CAFactory.INSTANCE.existsCaType(ECA.CA_TYPE);
     }
-    
+
     public boolean isCvcAvailable() {
         return isCvcAvailable;
     }
@@ -1393,7 +1522,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             return isHasEditRight();
         }
         try {
-            return !isCaexternal && cryptoTokenManagementSession.isCryptoTokenPresent(getAdmin(), cryptoTokenId) &&
+            return !isCaTypeSSH() && !isCaexternal && cryptoTokenManagementSession.isCryptoTokenPresent(getAdmin(), cryptoTokenId) &&
                     cryptoTokenManagementSession.isCryptoTokenStatusActive(getAdmin(), cryptoTokenId) &&
                     isHasEditRight();
         } catch (final AuthorizationDeniedException e) {
@@ -1402,11 +1531,11 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         return false;
     }
 
-    public UploadedFile getFileRecieveFileRecieveRequest() {
+    public Part getFileRecieveFileRecieveRequest() {
         return fileRecieveFileRecieveRequest;
     }
 
-    public void setFileRecieveFileRecieveRequest(final UploadedFile fileRecieveFileRecieveRequest) {
+    public void setFileRecieveFileRecieveRequest(final Part fileRecieveFileRecieveRequest) {
         this.fileRecieveFileRecieveRequest = fileRecieveFileRecieveRequest;
     }
 
@@ -1419,7 +1548,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         updateAvailableCryptoTokenList();
         updateAvailableSigningAlgorithmList();
     }
-    
+
     public void renderCitsFields() {
         caInfoDto.setCaType(CAInfo.CATYPE_CITS);
         caInfoDto.setSignedBy(CAInfo.SIGNEDBYEXTERNALCA);
@@ -1427,6 +1556,15 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         updateAvailableSigningAlgorithmList();
         getCertificateProfiles();
         geographicElementsInGui = new ArrayList<>();
+    }
+
+    public void renderProxyCaFields() {
+        caInfoDto.setCaType(CAInfo.CATYPE_PROXY);
+        caInfoDto.setSignedBy(CAInfo.SIGNEDBYEXTERNALCA);
+        //caInfoDto.setSignedBy(CAInfo.SELFSIGNED); // TODO: just for testing, it must be CAInfo.SIGNEDBYEXTERNALCA, details about the upstream CA will make things correctly implementable
+//        updateAvailableCryptoTokenList(false); // TODO: Not sure if true or false. cryptoToken field has to disabled once we get details about the upstream CA
+//        updateAvailableSigningAlgorithmList();
+//        getCertificateProfiles();
     }
 
     public boolean isCreateLinkCertificate() {
@@ -1437,14 +1575,59 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         this.createLinkCertificate = createLinkCertificate;
     }
 
+    public List<SelectItem> getAvailableLinkCertificateProfiles() {
+        final List<SelectItem> ret = new ArrayList<>();
+
+        ret.add(new SelectItem(CertificateProfileConstants.NO_CERTIFICATE_PROFILE, "-"));
+        for (final var entry: certProfilesOfCaType.entrySet()) {
+            ret.add(new SelectItem(entry.getValue(), entry.getKey()));
+        }
+        return ret;
+    }
+
+    public int getLinkCertificateProfileId() {
+        return linkCertificateProfileId;
+    }
+
+    public void setLinkCertificateProfileId(int linkCertProfileId) {
+        linkCertificateProfileId = linkCertProfileId;
+    }
+
     public void resetSigningAlgorithmTokenParam() {
         caInfoDto.setSignatureAlgorithmParam(StringUtils.EMPTY);
+        caInfoDto.setAlternativeSignatureAlgorithmParam(StringUtils.EMPTY);
         updateAvailableSigningAlgorithmList();
 
         // Create already in use key map
         if (!isEditCA || isCaUninitialized) {
             updateKeyAliases();
         }
+    }
+
+    /**
+     * We want to make sure that a subca created under a rootca is a Chimera/Catalyst ca if the rootca is a Chimera/Catalyst ca
+     * We want to make sure that a subca created under a rootca is a non Chimera/Catalyst ca if the rootca is a non Chimera/Catalyst ca
+     * @return true if the chain is mixed and the ca cannot be created
+     */
+    public boolean isMixedHybridChain() {
+        String alternativeSignature = getAlternativeSignatureAlgorithmParam();
+        int signerCaId  = caInfoDto.getSignedBy();
+        boolean creatingSelfSignedCa = (signerCaId == CAInfo.SELFSIGNED) ? true : false;
+        CAToken signerCaToken = null;
+        String signerAlternativeSignature = null;
+        if (!creatingSelfSignedCa) {
+            signerCaToken = caSession.getCAInfoInternal(signerCaId).getCAToken();
+            signerAlternativeSignature = signerCaToken.getAlternativeSignatureAlgorithm();
+        }
+        if (!creatingSelfSignedCa && (StringUtils.isEmpty(alternativeSignature) && StringUtils.isNotEmpty(signerAlternativeSignature)) ) {
+            addErrorMessage("ERROR_NON_HYBRID_SUBCA_UNDER_HYBRID_ROOTCA");
+            return true;
+        }
+        if (!creatingSelfSignedCa && (StringUtils.isNotEmpty(alternativeSignature) && StringUtils.isEmpty(signerAlternativeSignature)) ) {
+            addErrorMessage("ERROR_HYBRID_SUBCA_UNDER_NON_HYBRID_ROOTCA");
+            return true;
+        }
+        return false;
     }
 
     // ===================================================== Create CA Actions ============================================= //
@@ -1454,6 +1637,11 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
      * @return Navigation
      */
     public String createCa() {
+        if (StringUtils.isBlank(caInfoDto.getCaName().trim())) {
+            addErrorMessage("CA_NAME_EMPTY");
+            return "";
+        }
+        if(isMixedHybridChain())  return "";
         return createCaOrMakeRequest(true, false); // We are creating a ca!
     }
 
@@ -1471,67 +1659,36 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     public String cancel() {
         return EditCaUtil.MANAGE_CA_NAV;
     }
-    
-    private void validateCitsFields() throws Exception {
-        
-        // external ca
-        
-        // max validity 5 years + pattern
-        
-        // certificate id regex
-        
-        // signkey and default key are different and both ECC or both null(create then)
-        if(catoken!=null) {
-            final List<KeyPairInfo> cryptoTokenKeyPairInfos = cryptoTokenManagementSession.getKeyPairInfos(getAdmin(), catoken.getCryptoTokenId());
-            String certSignKey = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_CERTSIGN);
-            String encryptionKey = catoken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_DEFAULT);
-            
-            if(certSignKey.equals(encryptionKey)) {
-                addErrorMessage("CITS_KEYS_SAME");
-            }
-            
-            String signKeySpec = "";
-            String encKeySpec = "";
-            
-            for(KeyPairInfo keyPairInfo: cryptoTokenKeyPairInfos) {
-                if(keyPairInfo.getAlias().equals(certSignKey)) {
-                    signKeySpec = keyPairInfo.getKeySpecification();
-                }
-                if(keyPairInfo.getAlias().equals(encryptionKey)) {
-                    encKeySpec = keyPairInfo.getKeySpecification();
-                }
-            }
-
-        }
-        
-    }
 
     // ======================================= Helpers ===================================================================//
     private String createCaOrMakeRequest(final boolean createCa, final boolean makeRequest) {
+        if (StringUtils.isBlank(caInfoDto.getCaName().trim())) {
+            addErrorMessage("CA_NAME_EMPTY");
+            return "";
+        }
         boolean illegalDnOrAltName;
-
         byte[] fileBuffer = null;
-        if (makeRequest) {
-            if(isCaTypeCits()) {
-                // only applicable to externally signed ca
-                try {
-                    validateCitsFields();
-                    caInfoDto.setCaSubjectDN(CAInfo.CITS_SUBJECTDN_PREFIX + caInfoDto.getCertificateId());
-                    ItsGeographicElement geoElement = 
-                            EditCaUtil.getGeographicRegion(currentGeographicRegionType, geographicElementsInGui);
-                    if(geoElement!=null) {
-                        log.info("Region: '" + geoElement.toStringFormat() + "'");
-                        caInfoDto.setRegion(geoElement.toStringFormat());
+        try {
+            if (makeRequest) {
+                if (isCaTypeCits()) {
+                    // only applicable to externally signed ca
+                    try {
+                        caInfoDto.setCaSubjectDN(CAInfo.CITS_SUBJECTDN_PREFIX + caInfoDto.getCertificateId());
+                        ItsGeographicElement geoElement = EditCaUtil.getGeographicRegion(currentGeographicRegionType, geographicElementsInGui);
+                        if (geoElement != null) {
+                            log.info("Region: '" + geoElement.toStringFormat() + "'");
+                            caInfoDto.setRegion(geoElement.toStringFormat());
+                        }
+                    } catch (final Exception e) {
+                        addNonTranslatedErrorMessage(e);
+                        return "";
                     }
-                } catch (final Exception e) {
-                    addNonTranslatedErrorMessage(e);
-                    return "";
+                }
+                if (fileRecieveFileMakeRequest != null) {
+                    fileBuffer = IOUtils.toByteArray(fileRecieveFileMakeRequest.getInputStream(), fileRecieveFileMakeRequest.getSize());
                 }
             }
-            fileBuffer = EditCaUtil.getUploadedFileBuffer(fileRecieveFileMakeRequest);
-        }
-        
-        try {
+
             illegalDnOrAltName = saveOrCreateCaInternal(createCa, makeRequest, fileBuffer);
             if (illegalDnOrAltName) {
                 addErrorMessage("INVALIDSUBJECTDN");
@@ -1547,14 +1704,15 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             return EditCaUtil.MANAGE_CA_NAV;
         }
         if (caInfoDto.getCaType() == CAInfo.CATYPE_CVC && !illegalDnOrAltName && createCa) {
-            caid = CertTools.stringToBCDNString(caInfoDto.getCaSubjectDN()).hashCode();
+            caid = DnComponents.stringToBCDNString(caInfoDto.getCaSubjectDN()).hashCode();
             return EditCaUtil.MANAGE_CA_NAV;
         }
 
         if (makeRequest && !illegalDnOrAltName) {
             FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put("caname", caInfoDto.getCaName());
+            FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put("caType", caInfoDto.getCaType());
             FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put("filemode", EditCaUtil.CERTREQGENMODE);
-            FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put(SESSION.CA_INTERFACE_BEAN, caBean);
+            FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put(SESSION.CA_INTERFACE_BEAN, getCaBean());
             return EditCaUtil.DISPLAY_RESULT_NAV;
         }
         return EditCaUtil.MANAGE_CA_NAV;
@@ -1562,29 +1720,12 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
     private boolean saveOrCreateCaInternal(final boolean createCa, final boolean makeRequest, final byte[] fileBuffer)
             throws Exception {
-       return caBean.actionCreateCaMakeRequest(caInfoDto, getApprovals(), getAvailablePublisherValues(),
+       return getCaBean().actionCreateCaMakeRequest(caInfoDto, getApprovals(), getAvailablePublisherValues(),
                     getAvailableKeyValidatorValues(), createCa, makeRequest, fileBuffer);
     }
 
     // ===================================================== Create CA Actions ============================================= //
     // ===================================================== Edit CA Actions =============================================== //
-
-
-    /**
-     * Renew and revoke a CMS certificate
-     *
-     * @return Navigates back to manage ca page if successful
-     */
-    public String renewAndRevokeCmsCertificate() {
-        try {
-            caAdminSession.renewAndRevokeCmsCertificate(getAdmin(), caid);
-            addInfoMessage(getEjbcaWebBean().getText("CMSCERTIFICATERENEWED"));
-            return EditCaUtil.MANAGE_CA_NAV;
-        } catch (CADoesntExistsException | CAOfflineException | CertificateRevokeException | AuthorizationDeniedException e) {
-            addNonTranslatedErrorMessage(e);
-            return "";
-        }
-    }
 
     /**
      * Renews a ca
@@ -1597,7 +1738,6 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
                 return "";
             }
             if (cANameChange && newSubjectDn != null && !newSubjectDn.isEmpty()) {
-                // TODO handle MS Compatible here too.
                 renewAndRenameCA(caid, certSignKeyReNewValue, createLinkCertificate, newSubjectDn);
             } else {
                 renewCA(caid, certSignKeyReNewValue, createLinkCertificate);
@@ -1609,28 +1749,28 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             return "";
         }
     }
-    
+
     private void renewCA(int caid, String nextSignKeyAlias, boolean createLinkCertificate) throws Exception {
-        if (caSession.getCAInfo(administrator, caid).getCAType() == CAInfo.CATYPE_CVC) {
+        if (caSession.getCAInfo(getAdministrator(), caid).getCAType() == CAInfo.CATYPE_CVC) {
             // Force generation of link certificate for CVC CAs
             createLinkCertificate = true;
         }
         if (nextSignKeyAlias == null || nextSignKeyAlias.length()==0) {
             // Generate new keys
-            caAdminSession.renewCA(administrator, caid, true, null, createLinkCertificate);
+            caAdminSession.renewCA(getAdministrator(), caid, true, null, createLinkCertificate, linkCertificateProfileId);
         } else {
             // Use existing keys
-            caAdminSession.renewCA(administrator, caid, nextSignKeyAlias, null, createLinkCertificate);
+            caAdminSession.renewCA(getAdministrator(), caid, nextSignKeyAlias, null, createLinkCertificate, linkCertificateProfileId);
         }
     }
-    
+
     private void renewAndRenameCA(int caid, String nextSignKeyAlias, boolean createLinkCertificate, String newSubjectDn) throws Exception {
         if (nextSignKeyAlias == null || nextSignKeyAlias.length()==0) {
             // Generate new keys
-            caAdminSession.renewCANewSubjectDn(administrator, caid, true, null, createLinkCertificate, newSubjectDn);
+            caAdminSession.renewCANewSubjectDn(getAdministrator(), caid, true, null, createLinkCertificate, linkCertificateProfileId, newSubjectDn);
         } else {
             // Use existing keys
-            caAdminSession.renewCANewSubjectDn(administrator, caid, nextSignKeyAlias, null, createLinkCertificate, newSubjectDn);
+            caAdminSession.renewCANewSubjectDn(getAdministrator(), caid, nextSignKeyAlias, null, createLinkCertificate, linkCertificateProfileId, newSubjectDn);
         }
     }
 
@@ -1653,12 +1793,24 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
      * @return Navigation
      */
     public String saveExternalCA() {
+
+        if (StringUtils.isBlank(caInfoDto.getCaName().trim())) {
+            addErrorMessage("CA_NAME_EMPTY");
+            return "";
+        }
+
         if (caInfoDto.getCaType()==CAInfo.CATYPE_X509) {
             final X509CAInfo x509caInfo = (X509CAInfo)cainfo;
             x509caInfo.setExternalCdp(crlCaCRLDPExternal.trim());
+            x509caInfo.setAllowInvalidityDate(caInfoDto.isAllowInvalidityDate());
             x509caInfo.setDoPreProduceOcspResponses(caInfoDto.isDoPreProduceOcspResponses());
+            x509caInfo.setAddCompromisedKeysToBlockList(caInfoDto.isAddCompromisedKeysToBlockList());
             x509caInfo.setDoStoreOcspResponsesOnDemand(caInfoDto.isDoStoreOcspResponsesOnDemand());
+            x509caInfo.setKeyEncryptionPaddingAlgorithm(caInfoDto.getKeyEncryptionPaddingAlgorithm());
+            x509caInfo.setDoPreProduceOcspResponseUponIssuanceAndRevocation(caInfoDto.isDoPreProduceOcspResponseUponIssuanceAndRevocation());
             return saveCaInternal(x509caInfo);
+        } else if (caInfoDto.getCaType()==CAInfo.CATYPE_PROXY) {
+            return saveCaInternal(caInfoDto.buildProxyCaInfo());
         }
         return "";
     }
@@ -1676,6 +1828,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             cainfo.setCertificateProfileId(certprofileid);
             cainfo.setDefaultCertificateProfileId(caInfoDto.getDefaultCertProfileId());
             cainfo.setUseNoConflictCertificateData(caInfoDto.isUseNoConflictCertificateData());
+            cainfo.setKeyEncryptionPaddingAlgorithm(caInfoDto.getKeyEncryptionPaddingAlgorithm());
+            cainfo.setAddCompromisedKeysToBlockList(caInfoDto.isAddCompromisedKeysToBlockList());
             CAInfo oldinfo = caSession.getCAInfo(getAdmin(), cainfo.getCAId());
             cainfo.setName(oldinfo.getName());
             caAdminSession.initializeCa(getAdmin(), cainfo);
@@ -1691,6 +1845,10 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
      * @return Navigation
      */
     public String saveCa() {
+        if (StringUtils.isBlank(caInfoDto.getCaName().trim())) {
+            addErrorMessage("CA_NAME_EMPTY");
+            return "";
+        }
         try {
             final CAInfo caInfo = getCaInfo();
             if (caInfo == null) {
@@ -1734,28 +1892,89 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         }
     }
 
+    public boolean isUploadAsAlternateChain() {
+        return uploadAsAlternateChain;
+    }
+
+    public void setUploadAsAlternateChain(boolean uploadAsAlternateChain) {
+        this.uploadAsAlternateChain = uploadAsAlternateChain;
+    }
+
+    public String escapeDnString(String subjectDn) {
+        try {
+            return URLEncoder.encode(subjectDn, StandardCharsets.UTF_8.toString());
+        } catch (UnsupportedEncodingException e) {
+            // NOPMD
+            log.error("Error while encoding subjectDn: ", e);
+            return null;
+        }
+    }
+
+    public List<String> getAlternateCertChains(){
+        if(alternateChainRoots!=null) {
+            return alternateChainRoots;
+        }
+        removeAlternateCertChain = new HashMap<>();
+        if(isEditCaAndCaTypeX509() && ((X509CAInfo)cainfo).getAlternateCertificateChains()!=null) {
+            alternateChainRoots = new ArrayList<>(caInfoDto.getAlternateCertificateChains().keySet());
+            for (String alias: alternateChainRoots) {
+                removeAlternateCertChain.put(alias, false);
+            }
+        } else {
+            alternateChainRoots = new ArrayList<>();
+        }
+        return alternateChainRoots;
+    }
+
+    public Map<String, Boolean> getRemoveAlternateCertChain() {
+        return removeAlternateCertChain;
+    }
+
+    public void setRemoveAlternateCertChain(Map<String, Boolean> removeAlternateCertChain) {
+        this.removeAlternateCertChain = removeAlternateCertChain;
+    }
+
+    public void unlinkAlternateCertChains() {
+        for (Entry<String, Boolean> altChain: removeAlternateCertChain.entrySet()) {
+            if (altChain.getValue()) {
+                caInfoDto.getAlternateCertificateChains().remove(altChain.getKey());
+                alternateChainRoots.remove(altChain.getKey());
+            }
+        }
+    }
+
+    public String getDownloadCertLink(){
+        return getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.CA_PATH + "/cacert";
+    }
+
     /**
      * Receives a request (in editcas page) and navigates to managecas.xhtml page
      * @return Navigation
      */
     public String receiveResponse() {
-        final byte[] fileBuffer = EditCaUtil.getUploadedFileBuffer(fileRecieveFileRecieveRequest);
         try {
+            final byte[] fileBuffer = IOUtils.toByteArray(fileRecieveFileRecieveRequest.getInputStream(), fileRecieveFileRecieveRequest.getSize());
             if(isCaTypeCits()) {
                 if(!fileRecieveFileRecieveRequest.getName().endsWith(".oer")) {
                     throw new EjbcaException("CITS certificate needs to be OER encoded.");
                 }
-                caAdminSession.receiveCitsResponse(administrator, caid, fileBuffer); 
+                caAdminSession.receiveCitsResponse(getAdministrator(), caid, fileBuffer);
             } else {
-                receiveResponse(caid, fileBuffer, certSignKeyRequestValue, checkBoxFutureRollOver);
+                String nextKeyAlias = certSignKeyRequestValue;
+                if (StringUtils.isEmpty(certSignKeyRequestValue)) {
+                    nextKeyAlias = null;
+                }
+                receiveResponse(caid, fileBuffer, nextKeyAlias, checkBoxFutureRollOver);
                 try {
-                    rolloverNotBefore = caBean.getRolloverNotBefore(caid);
-                    rolloverNotAfter = caBean.getRolloverNotAfter(caid);
-                    caCertNotAfter = caBean.getCANotAfter(caid);
+                    rolloverNotBefore = getCaBean().getRolloverNotBefore(caid);
+                    rolloverNotAfter = getCaBean().getRolloverNotAfter(caid);
+                    caCertNotAfter = getCaBean().getCANotAfter(caid);
                 } catch (CADoesntExistsException | AuthorizationDeniedException e) {
                     log.warn("Failed to get CA notAfter and/or rollover date", e);
                 }
-                if (rolloverNotBefore != null) {
+                if (isUploadAsAlternateChain()) {
+                    addInfoMessage(getEjbcaWebBean().getText("CACROSSCHAINIMPORTED"));
+                } else if (rolloverNotBefore != null) {
                     addInfoMessage(getEjbcaWebBean().getText("CAROLLOVERPENDING") + getEjbcaWebBean().formatAsISO8601(rolloverNotBefore));
                 } else {
                     addInfoMessage(getEjbcaWebBean().getText("CAACTIVATED"));
@@ -1768,8 +1987,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             return "";
         }
     }
-    
-    private void receiveResponse(int caid, byte[] certBytes, String nextSignKeyAlias, boolean futureRollover) throws 
+
+    private void receiveResponse(int caid, byte[] certBytes, String nextSignKeyAlias, boolean futureRollover) throws
     IllegalArgumentException, CertificateParsingException, CesecoreException, EjbcaException, AuthorizationDeniedException, CertPathValidatorException {
         try {
             if (certBytes == null || certBytes.length == 0) {
@@ -1786,10 +2005,14 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             if (certChain.size()==0) {
                 throw new IllegalArgumentException("No certificate(s) could be read.");
             }
+            if (isUploadAsAlternateChain()) {
+                caAdminSession.updateCrossCaCertificateChain(getAdministrator(), cainfo, certChain);
+                return;
+            }
             Certificate caCertificate = certChain.get(0);
             final X509ResponseMessage resmes = new X509ResponseMessage();
             resmes.setCertificate(caCertificate);
-            caAdminSession.receiveResponse(administrator, caid, resmes, certChain.subList(1, certChain.size()), nextSignKeyAlias, futureRollover);
+            caAdminSession.receiveResponse(getAdministrator(), caid, resmes, certChain.subList(1, certChain.size()), nextSignKeyAlias, futureRollover);
         } catch (IllegalArgumentException | CertificateParsingException e) {
             log.debug("Error receiving response, invalid input: " + e.getMessage());
             throw e;
@@ -1805,19 +2028,19 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
      * @return Navigation
      */
     public String importCACertUpdate() {
-        final byte[] fileBuffer = EditCaUtil.getUploadedFileBuffer(fileRecieveFileImportRenewal);
-
-        if (fileBuffer==null) {
-           addNonTranslatedErrorMessage("No file selected or upload failed");
-           return "";
-        }
-
         try {
-            if(isCaTypeCits()) {
+            final byte[] fileBuffer = IOUtils.toByteArray(fileRecieveFileImportRenewal.getInputStream(), fileRecieveFileImportRenewal.getSize());
+
+            if (fileBuffer == null) {
+                addNonTranslatedErrorMessage("No file selected or upload failed");
+                return "";
+            }
+
+            if (isCaTypeCits()) {
                 addNonTranslatedErrorMessage("CITS CA updating imported certificate is not supported yet.");
                 return EditCaUtil.MANAGE_CA_NAV;
             }
-            importCACertUpdate(caid, fileBuffer);
+            importCACertUpdate(caid, fileBuffer, fileRecieveFileImportRenewal.getSubmittedFileName());
             addInfoMessage(getEjbcaWebBean().getText("CARENEWED"));
             return EditCaUtil.MANAGE_CA_NAV;
         } catch (final Exception e) {
@@ -1825,19 +2048,26 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             return "";
         }
     }
-    
-    private void importCACertUpdate(int caId, byte[] certbytes) throws CertificateParsingException, CADoesntExistsException,
+
+    private void importCACertUpdate(int caId, byte[] certbytes, String fileName) throws CertificateParsingException,
             AuthorizationDeniedException, CertificateImportException, CmsCertificatePathMissingException {
-        Collection<Certificate> certs = null;
+        Collection<Certificate> certs;
         try {
             certs = CertTools.getCertsFromPEM(new ByteArrayInputStream(certbytes), Certificate.class);
         } catch (CertificateException e) {
             log.debug("Input stream is not PEM certificate(s): " + e.getMessage());
             // See if it is a single binary certificate
+            Certificate cert = CertTools.getCertfromByteArray(certbytes, Certificate.class);
+            if (cert == null) {
+                throw new CertificateParsingException(fileName + " does not contain a certificate to import");
+            }
             certs = new ArrayList<>();
-            certs.add(CertTools.getCertfromByteArray(certbytes, Certificate.class));
+            certs.add(cert);
         }
-        caAdminSession.updateCACertificate(administrator, caId, EJBTools.wrapCertCollection(certs));
+        if (certs.isEmpty()) {
+            throw new CertificateImportException("No certificates to import found in " + fileName);
+        }
+        caAdminSession.updateCACertificate(getAdministrator(), caId, EJBTools.wrapCertCollection(certs));
     }
 
     /**
@@ -1853,9 +2083,15 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             CAToken caToken = caSession.getCAInfoInternal(getCaid()).getCAToken();
             final CryptoToken cryptoToken = cryptoTokenManagementSession.getCryptoToken(caToken.getCryptoTokenId());
             try {
-                PrivateKey privKey = cryptoToken.getPrivateKey(caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT));
+                final String kekKeyAlias = caToken.getAliasFromPurpose(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT);
+                if (kekKeyAlias==null) {
+                    log.info("Key encryption key must be set for CA export for CA: " + caInfoDto.getCaName());
+                    addNonTranslatedErrorMessage(INVALID_KEK_ERROR_MESSAGE);
+                    return;
+                }
+                PrivateKey privKey = cryptoToken.getPrivateKey(kekKeyAlias);
                 if(!ALLOWED_KEK_TYPES.contains(privKey.getAlgorithm())) {
-                    log.error("Key encryption key of type: " + privKey.getAlgorithm() + " is not supported.");
+                    log.info("Key encryption key of type: " + privKey.getAlgorithm() + " is not supported.");
                     addNonTranslatedErrorMessage(INVALID_KEK_ERROR_MESSAGE);
                     return;
                 }
@@ -1864,12 +2100,12 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
                 return;
             }
             try {
-                 ((SoftCryptoToken) cryptoToken).checkPasswordBeforeExport(request.getParameter(getTextFieldExportCaPassword()).toCharArray());
+                 cryptoToken.getConcreteToken(SoftCryptoToken.class).checkPasswordBeforeExport(request.getParameter(getTextFieldExportCaPassword()).toCharArray());
             } catch (CryptoTokenAuthenticationFailedException | CryptoTokenOfflineException | PrivateKeyNotExtractableException e) {
                 addNonTranslatedErrorMessage(e.getLocalizedMessage());
                 return;
             }
-            
+
             HttpServletResponse response = (HttpServletResponse) ectx.getResponse();
             RequestDispatcher dispatcher = request.getRequestDispatcher(EditCaUtil.CA_EXPORT_PATH);
             request.setAttribute(REQUEST.AUTHENTICATION_TOKEN, getAdmin());
@@ -1885,7 +2121,13 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
      * Small utility function to return the current ca name used in export ca part of edit ca page.
      */
     public String getCaName() {
-        return cainfo.getName();
+        return caInfoDto.getCaName();
+    }
+
+    public void setCaName(String caName) {
+        if (caName!=null) {
+            caInfoDto.setCaName(caName.trim());
+        }
     }
 
     /**
@@ -1905,44 +2147,63 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     // ======================================= Helpers ===================================================================//
 
     private String makeRequestEditCa() {
+        CAInfo caInfo = null;
         try {
-            getCaInfo();
+            caInfo = getCaInfo();
         } catch (NumberFormatException | AuthorizationDeniedException e) {
             addNonTranslatedErrorMessage(e);
             return "";
         }
-        final byte[] fileBuffer = EditCaUtil.getUploadedFileBuffer(fileRecieveFileMakeRequest);
+        if (caInfo==null) {
+            return "";
+        }
+
 
         byte[] certreq = null;
         try {
+            byte[] fileBuffer = null;
+            if (fileRecieveFileMakeRequest != null) {
+                fileBuffer = IOUtils.toByteArray(fileRecieveFileMakeRequest.getInputStream(), fileRecieveFileMakeRequest.getSize());
+            }
             if (isCaTypeCits()) {
                 if(getCitsHexCertificateHash().equals(CERTIFICATE_UNAVAILABLE)) {
                     // same as initial CSR
-                    certreq = caAdminSession.makeCitsRequest(administrator, caid, fileBuffer, 
-                            getCurrentCaCryptoTokenCertSignKey(), getCurrentCaCryptoTokenCertSignKey(), 
+                    certreq = caAdminSession.makeCitsRequest(getAdministrator(), caid, fileBuffer,
+                            getCurrentCaCryptoTokenCertSignKey(), getCurrentCaCryptoTokenCertSignKey(),
                             getCurrentCaCryptoTokenDefaultKey());
                 } else {
-                    certreq = caAdminSession.makeCitsRequest(administrator, caid, fileBuffer, 
+                    certreq = caAdminSession.makeCitsRequest(getAdministrator(), caid, fileBuffer,
                                                     getCurrentCaCryptoTokenCertSignKey(), null, null);
                 }
             } else {
-                certreq = caAdminSession.makeRequest(administrator, caid, fileBuffer, this.certExtrSignKeyReNewValue);
+                certreq = caAdminSession.makeRequest(getAdministrator(), caid, fileBuffer, this.certExtrSignKeyReNewValue);
             }
-        } catch (CADoesntExistsException | CryptoTokenOfflineException | AuthorizationDeniedException e) {
+        } catch (CADoesntExistsException | CryptoTokenOfflineException | AuthorizationDeniedException | IOException e) {
             addNonTranslatedErrorMessage(e);
             return "";
         }
-        caBean.saveRequestData(certreq);
+        getCaBean().saveRequestData(certreq);
 
         FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put("caname", editCaName);
+        FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put("caType", caInfo.getCAType());
         FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put("filemode", EditCaUtil.CERTREQGENMODE);
-        FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put(SESSION.CA_INTERFACE_BEAN, caBean);
+        FacesContext.getCurrentInstance().getExternalContext().getRequestMap().put(SESSION.CA_INTERFACE_BEAN, getCaBean());
 
         return EditCaUtil.DISPLAY_RESULT_NAV;
     }
 
     private String saveCaInternal(final CAInfo cainfo) {
+
+        if (StringUtils.isNotBlank(currectCaName) && !currectCaName.equals(caInfoDto.getCaName().trim())) {
+            try {
+                caSession.renameCA(getAdmin(), currectCaName, caInfoDto.getCaName().trim());
+            } catch (CAExistsException | CADoesntExistsException | AuthorizationDeniedException e) {
+                addNonTranslatedErrorMessage(e);
+                return "";
+            }
+        }
         try {
+            cainfo.setName(caInfoDto.getCaName().trim());
             caAdminSession.editCA(getAdmin(), cainfo);
             return EditCaUtil.MANAGE_CA_NAV;
         } catch (AuthorizationDeniedException | CmsCertificatePathMissingException | InternalKeyBindingNonceConflictException | CaMsCompatibilityIrreversibleException e) {
@@ -1952,17 +2213,21 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     }
 
     private CAInfo getCaInfo() throws NumberFormatException, AuthorizationDeniedException {
+        if (caInfoDto.getCaType() == CAInfo.CATYPE_PROXY) {
+            return caInfoDto.buildProxyCaInfo();
+        }
+
         CAInfo cainfo;
 
         //External CAs do not require a validity to be set
         if (caInfoDto.getSignedBy() == CAInfo.SIGNEDBYEXTERNALCA && !isCaTypeCits()) {
             caInfoDto.setCaEncodedValidity(null);
         }
-        
+
         if(isCaTypeCits()) {
             // only applicable to externally signed ca
             try {
-                ItsGeographicElement geoElement = 
+                ItsGeographicElement geoElement =
                         EditCaUtil.getGeographicRegion(currentGeographicRegionType, geographicElementsInGui);
                 if(geoElement!=null) {
                     caInfoDto.setRegion(geoElement.toStringFormat());
@@ -1976,8 +2241,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         }
 
         try {
-            cainfo = caBean.createCaInfo(caInfoDto, caid, getSubjectDn(), getApprovals(),
-                    getAvailablePublisherValues(), getAvailableKeyValidatorValues());
+            cainfo = getCaBean().createCaInfo(caInfoDto, caid, getSubjectDn(), getApprovals(),
+                    getAvailablePublisherValues(), getAvailableKeyValidatorValues(), getSelectedKeyEncryptKey());
         } catch (final Exception e) {
             addNonTranslatedErrorMessage(e);
             return null;
@@ -1998,6 +2263,9 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
                     caTokenProperties.setProperty(CATokenConstants.CAKEYPURPOSE_CERTSIGN_STRING, caInfoDto.getCryptoTokenCertSignKey());
                     caTokenProperties.setProperty(CATokenConstants.CAKEYPURPOSE_CRLSIGN_STRING, caInfoDto.getCryptoTokenCertSignKey());
                 }
+                if(StringUtils.isNotEmpty(caInfoDto.getCryptoTokenAlternativeCertSignKey())) {
+                    caTokenProperties.setProperty(CATokenConstants.CAKEYPURPOSE_ALTERNATIVE_CERTSIGN_STRING, caInfoDto.getCryptoTokenAlternativeCertSignKey());
+                }
                 if (caInfoDto.getSelectedKeyEncryptKey().length() > 0) {
                     caTokenProperties.setProperty(CATokenConstants.CAKEYPURPOSE_KEYENCRYPT_STRING, caInfoDto.getSelectedKeyEncryptKey());
                 }
@@ -2010,6 +2278,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
                 newCAToken.setEncryptionAlgorithm(cainfo.getCAToken().getEncryptionAlgorithm());
                 newCAToken.setKeySequence(cainfo.getCAToken().getKeySequence());
                 newCAToken.setKeySequenceFormat(cainfo.getCAToken().getKeySequenceFormat());
+                newCAToken.setAlternativeSignatureAlgorithm(caInfoDto.getAlternativeSignatureAlgorithmParam());
                 cainfo.setCAToken(newCAToken);
             }
 
@@ -2024,14 +2293,13 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
             List<CertificatePolicy> policies = null;
             if (cainfo instanceof X509CAInfo) {
-                policies = caBean.parsePolicies(caInfoDto.getPolicyId());
+                policies = getCaBean().parsePolicies(caInfoDto.getPolicyId());
             }
 
             List<ExtendedCAServiceInfo> extendedCaServices;
             if (cainfo instanceof X509CAInfo) {
                 final X509CAInfo x509cainfo = (X509CAInfo) cainfo;
-                final String signkeyspec = caInfoDto.getSignKeySpec() != null ? caInfoDto.getSignKeySpec() : EditCaUtil.DEFAULT_KEY_SIZE;
-                extendedCaServices = caBean.makeExtendedServicesInfos(signkeyspec, cainfo.getSubjectDN(), caInfoDto.isServiceCmsActive());
+                extendedCaServices = getCaBean().makeExtendedServicesInfos();
                 x509cainfo.setExtendedCAServiceInfos(extendedCaServices);
                 x509cainfo.setSubjectAltName(caInfoDto.getCaSubjectAltName());
                 x509cainfo.setPolicies(policies);
@@ -2098,9 +2366,6 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             currentCryptoTokenId = Integer.parseInt(caInfoDto.getCryptoTokenIdParam());
         }
 
-        caInfoDto.setCaSubjectDN("CN=" + caInfoDto.getCaName());
-
-
         if (isCaUninitialized && caInfoDto.isCaTypeX509()) {
             String policies = "";
             final X509CAInfo x509cainfo = (X509CAInfo) cainfo;
@@ -2145,14 +2410,37 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     }
 
     private void initEditCaPage() {
+        signbyexternal = cainfo.getSignedBy() == CAInfo.SIGNEDBYEXTERNALCA;
+        isCaexternal = cainfo.getStatus() == CAConstants.CA_EXTERNAL;
+        caInfoDto.setCaName(cainfo.getName());
+        currectCaName = cainfo.getName();
+
+        if (cainfo.getCAType() == CAInfo.CATYPE_PROXY) {
+            caInfoDto.setCaType(CAInfo.CATYPE_PROXY);
+            cainfo.setCAId(cainfo.getCAId());
+            caInfoDto.setCaSubjectDN(cainfo.getSubjectDN());
+            usedValidators = cainfo.getValidators();
+            ProxyCaInfo proxyCaInfo = (ProxyCaInfo)cainfo;
+            caInfoDto.setUpstreamUrl(proxyCaInfo.getEnrollWithCsrUrl());
+            caInfoDto.setOauthTokenUrl(proxyCaInfo.getOauthTokenUrl());
+            caInfoDto.setOauthClientName(proxyCaInfo.getOauthClientName());
+            caInfoDto.setOauthClientSecret(proxyCaInfo.getOauthClientSecret());
+            List<MutableTriple<Boolean, String, String>> headerTriples = proxyCaInfo.getHeaders().stream().map(pair -> new MutableTriple<Boolean, String, String>(false, pair.getLeft(), pair.getRight())).collect(Collectors.toList());
+            caInfoDto.setHeaders(headerTriples);
+            caInfoDto.setUpstreamCa(proxyCaInfo.getUpstreamCertificateAuthority());
+            caInfoDto.setSansJson(proxyCaInfo.getSans());
+
+            return;
+        }
 
         catoken = cainfo.getCAToken();
         keyValidatorMap = keyValidatorSession.getKeyValidatorIdToNameMap(cainfo.getCAType());
         if (StringUtils.isEmpty(caInfoDto.getSignatureAlgorithmParam())) {
             caInfoDto.setSignatureAlgorithmParam(catoken.getSignatureAlgorithm());
         }
-        signbyexternal = cainfo.getSignedBy() == CAInfo.SIGNEDBYEXTERNALCA;
-        isCaexternal = cainfo.getStatus() == CAConstants.CA_EXTERNAL;
+        if (StringUtils.isEmpty(caInfoDto.getAlternativeSignatureAlgorithmParam())) {
+            caInfoDto.setAlternativeSignatureAlgorithmParam(catoken.getAlternativeSignatureAlgorithm());
+        }
         isCaRevoked = cainfo.getStatus() == CAConstants.CA_REVOKED || RevokedCertInfo.isRevoked(cainfo.getRevocationReason());
         revokable = cainfo.getStatus() != CAConstants.CA_REVOKED && cainfo.getStatus() != CAConstants.CA_WAITING_CERTIFICATE_RESPONSE
                 && cainfo.getStatus() != CAConstants.CA_EXTERNAL && !RevokedCertInfo.isPermanentlyRevoked(cainfo.getRevocationReason());
@@ -2160,28 +2448,15 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         isCaUninitialized = cainfo.getStatus() == CAConstants.CA_UNINITIALIZED;
         caInfoDto.setCaType(cainfo.getCAType());
         caInfoDto.setKeySequenceFormat(cainfo.getCAToken().getKeySequenceFormat());
-
-        if (!isCaexternal) {
-            for (final ExtendedCAServiceInfo extendedCAServiceInfo : cainfo.getExtendedCAServiceInfos()) {
-                if (extendedCAServiceInfo instanceof CmsCAServiceInfo) {
-                    cmscainfo = (CmsCAServiceInfo) extendedCAServiceInfo;
-                    if (cmscainfo.getCertificatePath() != null) {
-                        cmscert = (java.security.cert.X509Certificate) cmscainfo.getCertificatePath().get(0);
-                    }
-                }
-
-                if (extendedServicesKeySpecParam == null && extendedCAServiceInfo instanceof BaseSigningCAServiceInfo) {
-                    extendedServicesKeySpecParam = ((BaseSigningCAServiceInfo) extendedCAServiceInfo).getKeySpec();
-                }
-            }
-        }
-        caInfoDto.setSignKeySpec(extendedServicesKeySpecParam != null ? extendedServicesKeySpecParam : EditCaUtil.DEFAULT_KEY_SIZE);
         caInfoDto.setDescription(cainfo.getDescription());
         caInfoDto.setDoEnforceUniquePublickeys(cainfo.isDoEnforceUniquePublicKeys());
+        caInfoDto.setAddCompromisedKeysToBlockList(cainfo.isAddCompromisedKeysToBlockList());
         caInfoDto.setDoEnforceKeyRenewal(cainfo.isDoEnforceKeyRenewal());
         caInfoDto.setDoEnforceUniqueDN(cainfo.isDoEnforceUniqueDistinguishedName());
         caInfoDto.setDoEnforceUniqueSubjectDNSerialnumber(cainfo.isDoEnforceUniqueSubjectDNSerialnumber());
+        caInfoDto.setDoEnforceNameConstraints(cainfo.isDoEnforceNameConstraints());
         caInfoDto.setUseCertificateStorage(cainfo.isUseCertificateStorage());
+        caInfoDto.setKeyEncryptionPaddingAlgorithm(cainfo.getKeyEncryptionPaddingAlgorithm());
         caInfoDto.setAcceptRevocationsNonExistingEntry(cainfo.isAcceptRevocationNonExistingEntry());
         caInfoDto.setDefaultCertificateProfile(String.valueOf(cainfo.getDefaultCertificateProfileId()));
         caInfoDto.setUseNoConflictCertificateData(cainfo.isUseNoConflictCertificateData());
@@ -2219,7 +2494,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
         caInfoDto.setUseCertReqHistory(cainfo.isUseCertReqHistory());
         caInfoDto.setUseUserStorage(cainfo.isUseUserStorage());
-        
+
         if (caInfoDto.isCaTypeCits() && cainfo != null) {
             caInfoDto.setCertificateId(((CitsCaInfo)cainfo).getCertificateId());
             ItsGeographicRegion region = ((CitsCaInfo)cainfo).getRegion();
@@ -2233,6 +2508,11 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             }
         }
 
+        if (caInfoDto.isCaTypeSsh() && cainfo != null) {
+            final SshCaInfo sshCaInfo = (SshCaInfo) cainfo;
+            caInfoDto.setUseLdapDNOrder(sshCaInfo.getUseLdapDnOrder());
+        }
+
         if (caInfoDto.isCaTypeX509() && cainfo != null) {
             final X509CAInfo x509cainfo = (X509CAInfo) cainfo;
             caInfoDto.setDefaultCRLDistPoint(x509cainfo.getDefaultCRLDistPoint());
@@ -2241,8 +2521,14 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             caInfoDto.setDefaultOCSPServiceLocator(x509cainfo.getDefaultOCSPServiceLocator());
             caInfoDto.setCaSerialNumberOctetSize(String.valueOf(x509cainfo.getCaSerialNumberOctetSize()));
             caInfoDto.setDoPreProduceOcspResponses(x509cainfo.isDoPreProduceOcspResponses());
+            caInfoDto.setDoPreProduceOcspResponseUponIssuanceAndRevocation(x509cainfo.isDoPreProduceOcspResponseUponIssuanceAndRevocation());
             caInfoDto.setDoStoreOcspResponsesOnDemand(x509cainfo.isDoStoreOcspResponsesOnDemand());
             caInfoDto.setMsCaCompatible(x509cainfo.isMsCaCompatible());
+            Map<String, List<String>> alternateChains = new HashMap<>();
+            if(x509cainfo.getAlternateCertificateChains()!=null) {
+                alternateChains.putAll(x509cainfo.getAlternateCertificateChains());
+            }
+            caInfoDto.setAlternateCertificateChains(alternateChains);
 
             if(x509cainfo.getPolicies() == null || (x509cainfo.getPolicies().isEmpty())) {
                 caInfoDto.setPolicyId(getEjbcaWebBean().getText("NONE"));
@@ -2278,7 +2564,10 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             final List<String> urisCertificateAiaDefaultCaIssuerUri = x509cainfo.getCertificateAiaDefaultCaIssuerUri();
             caInfoDto.setAuthorityInformationAccess(null != urisAuthorityInformationAccess ? StringUtils.join(urisAuthorityInformationAccess, ";") : "");
             caInfoDto.setCertificateAiaDefaultCaIssuerUri(null != urisCertificateAiaDefaultCaIssuerUri ? StringUtils.join(urisCertificateAiaDefaultCaIssuerUri, ";") : "");
-            caInfoDto.setKeepExpiredOnCrl(x509cainfo.getKeepExpiredCertsOnCRL());
+            caInfoDto.setKeepExpiredCertsOnCrl(x509cainfo.getKeepExpiredCertsOnCrl());
+            caInfoDto.setKeepExpiredCertsOnCrlFormat(x509cainfo.getKeepExpiredCertsOnCrlFormat());
+            caInfoDto.setKeepExpiredCertsOnCrlDate(x509cainfo.getKeepExpiredCertsOnCrlDate());
+
             caInfoDto.setUsePartitionedCrl(x509cainfo.getUsePartitionedCrl());
             caInfoDto.setCrlPartitions(x509cainfo.getCrlPartitions());
             caInfoDto.setSuspendedCrlPartitions(x509cainfo.getSuspendedCrlPartitions());
@@ -2287,10 +2576,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             caInfoDto.setCrlCaOverlapTime(SimpleTime.getInstance(cainfo.getCRLOverlapTime()).toString(SimpleTime.TYPE_MINUTES));
             caInfoDto.setCrlCaDeltaCrlPeriod(SimpleTime.getInstance(cainfo.getDeltaCRLPeriod()).toString(SimpleTime.TYPE_MINUTES));
             caInfoDto.setGenerateCrlUponRevocation(cainfo.isGenerateCrlUponRevocation());
-        }
-
-        if (caInfoDto.isCaTypeX509() && cmscainfo != null) {
-            caInfoDto.setServiceCmsActive(cmscainfo.getStatus() == ExtendedCAServiceInfo.STATUS_ACTIVE);
+            caInfoDto.setAllowChangingRevocationReason(cainfo.isAllowChangingRevocationReason());
+            caInfoDto.setAllowInvalidityDate(cainfo.isAllowInvalidityDate());
         }
 
         caInfoDto.setFinishUser(cainfo.getFinishUser());
@@ -2322,9 +2609,9 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
                     caInfoDto.setCaSubjectAltName(x509cainfo.getSubjectAltName());
                 }
                 try {
-                    rolloverNotBefore = caBean.getRolloverNotBefore(caid);
-                    rolloverNotAfter = caBean.getRolloverNotAfter(caid);
-                    caCertNotAfter = caBean.getCANotAfter(caid);
+                    rolloverNotBefore = getCaBean().getRolloverNotBefore(caid);
+                    rolloverNotAfter = getCaBean().getRolloverNotAfter(caid);
+                    caCertNotAfter = getCaBean().getCANotAfter(caid);
                 } catch (CADoesntExistsException | AuthorizationDeniedException e) {
                     log.warn("Failed to get CA notAfter and/or rollover date", e);
                 }
@@ -2362,22 +2649,20 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
     private void updateAvailableSigningAlgorithmList() {
         availableSigningAlgorithmSelectItems = getAvailableSigningAlgList();
-        
+
         // Update caInfoDTO with a default algorithm
-        if (StringUtils.isEmpty(caInfoDto.getSignatureAlgorithmParam()) && availableSigningAlgorithmSelectItems.size() > 0){
+        if (StringUtils.isEmpty(caInfoDto.getSignatureAlgorithmParam()) && !availableSigningAlgorithmSelectItems.isEmpty()){
             // Never suggest SHA1 based signature algorithms as default
-            if (availableSigningAlgorithmSelectItems.get(0).getLabel() == AlgorithmConstants.SIGALG_SHA1_WITH_RSA) {
-                caInfoDto.setSignatureAlgorithmParam(AlgorithmConstants.SIGALG_SHA256_WITH_RSA);                
-            } else if (availableSigningAlgorithmSelectItems.get(0).getLabel() == AlgorithmConstants.SIGALG_SHA1_WITH_DSA) {
-                    caInfoDto.setSignatureAlgorithmParam(AlgorithmConstants.SIGALG_SHA256_WITH_DSA);
-            } else if (availableSigningAlgorithmSelectItems.get(0).getLabel() == AlgorithmConstants.SIGALG_SHA1_WITH_ECDSA) {
+            if (Objects.equals(availableSigningAlgorithmSelectItems.get(0).getLabel(), AlgorithmConstants.SIGALG_SHA1_WITH_RSA)) {
+                caInfoDto.setSignatureAlgorithmParam(AlgorithmConstants.SIGALG_SHA256_WITH_RSA);
+            } else if (Objects.equals(availableSigningAlgorithmSelectItems.get(0).getLabel(), AlgorithmConstants.SIGALG_SHA1_WITH_ECDSA)) {
                 caInfoDto.setSignatureAlgorithmParam(AlgorithmConstants.SIGALG_SHA256_WITH_ECDSA);
             } else {
                 caInfoDto.setSignatureAlgorithmParam(availableSigningAlgorithmSelectItems.get(0).getLabel());
             }
         }
     }
-    
+
     private void updateAvailableCryptoTokenList() {
         updateAvailableCryptoTokenList(false);
     }
@@ -2387,8 +2672,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         suitableCryptoTokenExists = true;
         availableCryptoTokenSelectItems = Collections.emptyList();
         try {
-            List<Entry<String, String>> availableCryptoTokens = 
-                            caBean.getAvailableCryptoTokens(isEditCA, citsCompatible);
+            List<Entry<String, String>> availableCryptoTokens =
+                            getCaBean().getAvailableCryptoTokens(isEditCA, citsCompatible);
             if (availableCryptoTokens == null) {
                 availableCryptoTokens = Collections.emptyList();
             }
@@ -2399,7 +2684,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
 
             for (final Entry<String, String> entry : availableCryptoTokens) {
                 // Ensure that we have a default for the next section
-                if (isCryptoTokenIdParamNull() || caInfoDto.getCryptoTokenIdParam().length() == 0) {
+                if (isCryptoTokenIdParamNull() || caInfoDto.getCryptoTokenIdParam().isEmpty()) {
                     caInfoDto.setCryptoTokenIdParam(entry.getKey());
                 }
 
@@ -2408,7 +2693,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
                 if (currentCryptoTokenId == 0 || selectCurrent) {
                     currentCryptoTokenId = Integer.parseInt(entry.getKey());
                 }
-                resultList.add(new SelectItem(entry.getKey(), entry.getValue(), ""));
+                final boolean itemSelectionDisabled = currentCryptoTokenId == CAInterfaceBean.PLACEHOLDER_CRYPTO_TOKEN_ID;
+                resultList.add(new SelectItem(entry.getKey(), entry.getValue(), "", itemSelectionDisabled));
             }
 
             if (numSelected == 0) {
@@ -2423,7 +2709,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         }
         failedCryptoTokenLinkMap = new HashMap<>();
         try {
-            List<Entry<String, String>> failedCryptoTokens = caBean.getFailedCryptoTokens(caInfoDto.getSignatureAlgorithmParam());
+            List<Entry<String, String>> failedCryptoTokens = getCaBean().getFailedCryptoTokens(caInfoDto.getSignatureAlgorithmParam());
             for (final Entry<String, String> entry : failedCryptoTokens) {
                 failedCryptoTokenLinkMap.put(entry.getKey(), entry.getValue());
             }
@@ -2462,6 +2748,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
         availableCryptoTokenKeyAliases = new ArrayList<>(); // Avoids NPE in getters if the code below fails.
         availableCryptoTokenMixedAliases = new ArrayList<>();
         availableCryptoTokenEncryptionAliases = new ArrayList<>();
+        availableCryptoTokenAlternativeKeyAliases = new ArrayList<>();
         if (!isCaexternal) {
             updateCryptoTokenInfo();
             if (currentCryptoTokenId != 0) {
@@ -2482,10 +2769,14 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     }
 
     private void updateAvailableKeyAliasesList() throws CryptoTokenOfflineException, AuthorizationDeniedException {
-        final List<KeyPairInfo> keyPairInfos = caBean.getKeyPairInfos(currentCryptoTokenId);
-        availableCryptoTokenKeyAliases = caBean.getAvailableCryptoTokenAliases(keyPairInfos, caInfoDto.getSignatureAlgorithmParam());
-        availableCryptoTokenMixedAliases = caBean.getAvailableCryptoTokenMixedAliases(keyPairInfos, caInfoDto.getSignatureAlgorithmParam());
-        availableCryptoTokenEncryptionAliases = caBean.getAvailableCryptoTokenEncryptionAliases(keyPairInfos, caInfoDto.getSignatureAlgorithmParam());
+        final List<KeyPairInfo> keyPairInfos = getCaBean().getKeyPairInfos(currentCryptoTokenId);
+        availableCryptoTokenKeyAliases = getCaBean().getAvailableCryptoTokenAliases(keyPairInfos, caInfoDto.getSignatureAlgorithmParam());
+        availableCryptoTokenMixedAliases = getCaBean().getAvailableCryptoTokenMixedAliases(keyPairInfos, caInfoDto.getSignatureAlgorithmParam());
+        availableCryptoTokenEncryptionAliases = getCaBean().getAvailableCryptoTokenEncryptionAliases(keyPairInfos);
+        if (StringUtils.isNotEmpty(caInfoDto.getAlternativeSignatureAlgorithmParam())) {
+            availableCryptoTokenAlternativeKeyAliases = getCaBean().getAvailableCryptoTokenAliases(keyPairInfos,
+                    caInfoDto.getAlternativeSignatureAlgorithmParam());
+        }
     }
 
     private void generateKeyAlreadyInUseMap() {
@@ -2495,8 +2786,13 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
                     : StringUtils.EMPTY;
             aliasUsedMap.put(alias, alreadyInUse);
         }
+        for(final String alias : availableCryptoTokenAlternativeKeyAliases) {
+            final String alreadyInUse = isKeyInUse(caSession.getAuthorizedCaIds(getAdmin()), alias, currentCryptoTokenId) ? " (Already in use)"
+                    : StringUtils.EMPTY;
+            aliasUsedMap.put(alias, alreadyInUse);
+        }
     }
-    
+
     /**
      * Checks if keys in current crypto token are already in use by another CA or not
      * This method used while creating a new CA to warn users about keys which are already in use
@@ -2511,7 +2807,8 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
     private boolean isKeyInUse(final Collection<Integer> CAIds, final String alias, final int currentCryptoTokenId) {
         for (final int caId : CAIds) {
             final CAInfo caInfo = caSession.getCAInfoInternal(caId);
-            if (caInfo != null && currentCryptoTokenId == caInfo.getCAToken().getCryptoTokenId() && caInfo.getCAToken().getProperties().contains(alias)) {
+            if (caInfo != null && caInfo.getCAToken()!= null &&
+                    currentCryptoTokenId == caInfo.getCAToken().getCryptoTokenId() && caInfo.getCAToken().getProperties().contains(alias)) {
                 return true;
             }
         }
@@ -2525,9 +2822,10 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             if (isEditCA) {
                 editCaName = (String) requestMap.get("editcaname");
                 caid = (Integer) requestMap.get("caid");
-            } else {
-                caInfoDto.setCaName((String) requestMap.get("createcaname"));
             }
+//            else {
+//                caInfoDto.setCaName((String) requestMap.get("createcaname"));
+//            }
         } else { // This page is accessed not via manage ca page we should not continue!
             try {
                 FacesContext.getCurrentInstance().getExternalContext().redirect(EditCaUtil.MANAGE_CA_NAV + ".xhtml");
@@ -2543,7 +2841,7 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             final LinkedHashMap<ApprovalRequestType, Integer> approvals = (LinkedHashMap<ApprovalRequestType, Integer>) cainfo.getApprovals();
             for (final ApprovalRequestType approvalRequestType : ApprovalRequestType.values()) {
                 // Hide ACME approval types.
-                if (ApprovalRequestType.ACMEACCOUNTREGISTRATION.equals(approvalRequestType) 
+                if (ApprovalRequestType.ACMEACCOUNTREGISTRATION.equals(approvalRequestType)
                  || ApprovalRequestType.ACMEACCOUNTKEYCHANGE.equals(approvalRequestType)) {
                     continue;
                 }
@@ -2551,6 +2849,52 @@ public class EditCAsMBean extends BaseManagedBean implements Serializable {
             }
         }
         return approvalRequestItems;
-    }    
+    }
+
+    public void addBlankHeader() {
+        if (caInfoDto.getHeaders() == null) {
+            caInfoDto.setHeaders(new ArrayList<>());
+        }
+        caInfoDto.getHeaders().add(new MutableTriple<>(false, "", ""));
+    }
+
+    public void removeHeader() {
+        caInfoDto.getHeaders().removeIf(triple -> triple.left);
+    }
+
+    public boolean getHasAnyHeader() {
+        return caInfoDto.getHeaders().size() > 0;
+    }
+
+    public String getOauthClientSecret() {
+        // can never see the client secret
+        return HIDDEN_KF_ENROLL_CA_CLIENT_SECRET;
+    }
+
+    public void setOauthClientSecret(String newPassword) {
+        if(!newPassword.equals(HIDDEN_KF_ENROLL_CA_CLIENT_SECRET)) {
+            caInfoDto.setOauthClientSecret(newPassword);
+        }
+    }
+
+    public CAInterfaceBean getCaBean() {
+        if (caBean == null) {
+            final HttpServletRequest request = (HttpServletRequest) FacesContext.getCurrentInstance().getExternalContext().getRequest();
+            try {
+                caBean = SessionBeans.getCaBean(request);
+            } catch (ServletException e) {
+                throw new IllegalStateException("Could not initiate CAInterfaceBean", e);
+            }
+        }
+
+        return caBean;
+    }
+
+    public AuthenticationToken getAdministrator() {
+        if (administrator == null)
+            administrator = getEjbcaWebBean().getAdminObject();
+
+        return administrator;
+    }
 
 }

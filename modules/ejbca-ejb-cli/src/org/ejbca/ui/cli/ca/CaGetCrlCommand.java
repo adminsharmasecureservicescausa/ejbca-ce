@@ -17,15 +17,13 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.math.IntRange;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.IntegerRange;
 import org.apache.log4j.Logger;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.crl.CrlStoreSessionRemote;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
@@ -33,6 +31,9 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
 
 /**
  * Retrieves the latest CRL from a CA.
@@ -99,7 +100,7 @@ public class CaGetCrlCommand extends BaseCaAdminCommand {
                 throw new CADoesntExistsException();
             }
             final String issuerDN = caInfo.getSubjectDN();
-            final IntRange allCrlPartitionIndexes = caInfo.getAllCrlPartitionIndexes();
+            final IntegerRange allCrlPartitionIndexes = caInfo.getAllCrlPartitionIndexes();
             int crlPartitionIndex = CertificateConstants.NO_CRL_PARTITION;
             String crlPartitionOutputString = "";
             if(allCrlPartitionIndexes == null) {

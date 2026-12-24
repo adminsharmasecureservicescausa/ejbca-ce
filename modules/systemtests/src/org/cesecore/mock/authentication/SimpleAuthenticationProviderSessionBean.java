@@ -15,37 +15,38 @@ package org.cesecore.mock.authentication;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyPair;
 import java.security.Principal;
-import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Set;
 
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
 import javax.security.auth.x500.X500Principal;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
+import org.bouncycastle.cert.CertIOException;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.cesecore.authentication.tokens.AuthenticationSubject;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authentication.tokens.InvalidAuthenticationTokenException;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.keys.util.KeyTools;
 import org.cesecore.mock.authentication.tokens.TestX509CertificateAuthenticationToken;
 import org.cesecore.mock.authentication.tokens.UsernameAccessMatchValue;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.CryptoProviderTools;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.certificate.SimpleCertGenerator;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.KeyTools;
+
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 /**
  * @see SimpleAuthenticationProvider
- * 
- * @version $Id$
+ *
  * 
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "SimpleAuthenticationProviderSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class SimpleAuthenticationProviderSessionBean implements SimpleAuthenticationProviderSessionRemote, SimpleAuthenticationProviderSessionLocal {
 
@@ -76,7 +77,7 @@ public class SimpleAuthenticationProviderSessionBean implements SimpleAuthentica
     		Object o = usercredentials.iterator().next();
     		if (o instanceof String) {
 				String str = (String) o;
-				if (StringUtils.equals("fail", str)) {
+				if (Strings.CS.equals("fail", str)) {
 				    if (log.isDebugEnabled()) {
 				        log.debug("Found a 'fail' credential, returning null");
 				    }
@@ -123,9 +124,15 @@ public class SimpleAuthenticationProviderSessionBean implements SimpleAuthentica
                 throw new InvalidAuthenticationTokenException("Could not create authentication token.", e);
             }
             try {
-                certificate = CertTools.genSelfCert(dn, 365, null, keys.getPrivate(), keys.getPublic(),
-                        AlgorithmConstants.SIGALG_SHA1_WITH_RSA, true);
-            } catch (CertificateEncodingException e) {
+                certificate = SimpleCertGenerator.forTESTLeafCert()
+                        .setSubjectDn(dn)
+                        .setIssuerDn(dn)
+                        .setValidityDays(1)
+                        .setIssuerPrivKey(keys.getPrivate())
+                        .setEntityPubKey(keys.getPublic())
+                        .setSignatureAlgorithm(AlgorithmConstants.SIGALG_SHA1_WITH_RSA)
+                        .generateCertificate(); 
+            } catch (CertIOException e) {
                 throw new IllegalStateException("Error encountered when creating certificate", e);
             } catch (OperatorCreationException e) {
                 throw new IllegalStateException("Error encountered when creating certificate", e);

@@ -12,15 +12,12 @@
  *************************************************************************/
 package org.cesecore.certificates.crl;
 
-import javax.ejb.Local;
+import jakarta.ejb.Local;
 
 /**
  * Local interface for CreateCRLSession
  * 
- * @version $Id$
  */
 @Local
 public interface CrlStoreSessionLocal extends CrlStoreSession {
-
-
 }

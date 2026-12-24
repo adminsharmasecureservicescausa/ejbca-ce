@@ -16,19 +16,20 @@ import java.io.IOException;
 import java.io.Serializable;
 import java.security.Principal;
 import java.security.cert.Certificate;
+import java.security.cert.X509Certificate;
 import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.SessionScoped;
-import javax.faces.context.FacesContext;
-import javax.servlet.http.Cookie;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.servlet.http.HttpSessionEvent;
-import javax.ws.rs.core.UriBuilder;
+import jakarta.ejb.EJB;
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.context.FacesContext;
+import jakarta.inject.Named;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSessionEvent;
+import jakarta.ws.rs.core.UriBuilder;
 
-import org.apache.commons.collections.CollectionUtils;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.oauth.OAuthKeyInfo;
 import org.cesecore.authentication.tokens.AuthenticationToken;
@@ -38,17 +39,20 @@ import org.cesecore.authentication.tokens.PublicAccessAuthenticationToken;
 import org.cesecore.authentication.tokens.X509CertificateAuthenticationToken;
 import org.cesecore.config.OAuthConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.util.CertTools;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.config.WebConfiguration;
 import org.ejbca.core.ejb.authentication.web.WebAuthenticationProviderSessionLocal;
 import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+import org.ejbca.util.oauth.OAuthTools;
+
 /**
  * JSF Managed Bean for handling authentication of clients.
  *
  */
-@ManagedBean
+@Named
 @SessionScoped
 public class RaAuthenticationBean implements Serializable {
 
@@ -65,22 +69,30 @@ public class RaAuthenticationBean implements Serializable {
     @EJB
     private GlobalConfigurationSessionLocal globalConfigurationSession;
 
-    private RaAuthenticationHelper raAuthenticationHelper = null;
-    private AuthenticationToken authenticationToken = null;
+    private transient RaAuthenticationHelper raAuthenticationHelper = null;
+    private transient AuthenticationToken authenticationToken = null;
+    private X509Certificate x509Certificate = null;
 
     /** @return the X509CertificateAuthenticationToken if the client has provided a certificate or a PublicAccessAuthenticationToken otherwise. */
     public AuthenticationToken getAuthenticationToken() {
-        if (raAuthenticationHelper==null) {
-            raAuthenticationHelper = new RaAuthenticationHelper(webAuthenticationProviderSession, raMasterApi);
-        }
-        authenticationToken = raAuthenticationHelper.getAuthenticationToken(getHttpServletRequest(), getHttpServletResponse());
+        authenticationToken = getRaAuthenticationHelper().getAuthenticationToken(getHttpServletRequest(), getHttpServletResponse());
         return authenticationToken;
     }
 
-    public void resetAuthentication(){
-        raAuthenticationHelper.resetAuthenticationToken();
+    /** @return any X509Certificate the client has provided */
+    public X509Certificate getX509CertificateFromRequest() {
+        x509Certificate = getRaAuthenticationHelper().getX509CertificateFromRequest(getHttpServletRequest());
+        return x509Certificate;
     }
-    
+
+    public boolean isCertificateInRequest() {
+        return getX509CertificateFromRequest() != null;
+    }
+
+    public void resetAuthentication(){
+        getRaAuthenticationHelper().resetAuthenticationToken();
+    }
+
     private HttpServletRequest getHttpServletRequest() {
         return (HttpServletRequest) FacesContext.getCurrentInstance().getExternalContext().getRequest();
     }
@@ -88,15 +100,17 @@ public class RaAuthenticationBean implements Serializable {
     private HttpServletResponse getHttpServletResponse() {
         return (HttpServletResponse) FacesContext.getCurrentInstance().getExternalContext().getResponse();
     }
-    
+
     public boolean isPublicUser() {
-        final AuthenticationToken authToken = getAuthenticationToken();
-        return authToken instanceof PublicAccessAuthenticationToken;
+        return getAuthenticationToken() instanceof PublicAccessAuthenticationToken;
     }
 
     public boolean isOauthUser() {
-        final AuthenticationToken authToken = getAuthenticationToken();
-        return authToken instanceof OAuth2AuthenticationToken;
+        return getAuthenticationToken() instanceof OAuth2AuthenticationToken;
+    }
+
+    public boolean isClientCertificateUser() {
+        return getAuthenticationToken() instanceof X509CertificateAuthenticationToken;
     }
 
     public String getUserDisplayName() {
@@ -104,7 +118,7 @@ public class RaAuthenticationBean implements Serializable {
         if (authToken instanceof X509CertificateAuthenticationToken) {
             final Certificate cert = ((X509CertificateAuthenticationToken)authToken).getCertificate();
             final String subjectDN = CertTools.getSubjectDN(cert);
-            String cn = CertTools.getPartFromDN(subjectDN, "CN"); // should perhaps be configurable?
+            String cn = DnComponents.getPartFromDN(subjectDN, "CN"); // should perhaps be configurable?
             if (cn != null) {
                 cn = cn.trim();
                 if (!cn.isEmpty()) {
@@ -123,7 +137,7 @@ public class RaAuthenticationBean implements Serializable {
         }
         return authToken.toString();
     }
-    
+
     /** Invoked from RaHttpSessionListener when a session expires/is destroyed */
     public void onSessionDestroyed(final HttpSessionEvent httpSessionEvent) {
         log.info("HTTP session from client with authentication " + authenticationToken + " ended.");
@@ -165,12 +179,36 @@ public class RaAuthenticationBean implements Serializable {
     }
 
     private String getRedirectUri() {
-        GlobalConfiguration globalConfiguration = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
-        String baseUrl = globalConfiguration.getBaseUrl(
-                "https",
-                WebConfiguration.getHostName(),
-                WebConfiguration.getPublicHttpsPort()
-        ) + "ra/";
-        return baseUrl + "logout.xhtml";
+        HttpServletRequest request = (HttpServletRequest) FacesContext.getCurrentInstance()
+                .getExternalContext().getRequest();
+        String redirectUri = request.getRequestURL().toString();
+
+        // Verify that the hostname from the request is in the allowed hostname list
+        OAuthConfiguration oAuthConfiguration = raMasterApi.getGlobalConfiguration(OAuthConfiguration.class);
+        if (!OAuthTools.isHostnameAllowed(redirectUri, oAuthConfiguration)) {
+            log.info("Hostname in redirect URI is not in the allowed hostname list: " + redirectUri);
+            GlobalConfiguration globalConfiguration = (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
+            String baseUrl = globalConfiguration.getBaseUrl(
+                    "https",
+                    WebConfiguration.getHostName(),
+                    WebConfiguration.getPublicHttpsPort()
+            ) + "ra/";
+            return baseUrl + "logout.xhtml";
+        }
+
+        return redirectUri;
     }
+
+    public String getUserRemoteAddr() {
+        return getHttpServletRequest().getRemoteAddr();
+    }
+
+    public RaAuthenticationHelper getRaAuthenticationHelper() {
+        if (raAuthenticationHelper == null) {
+            raAuthenticationHelper = new RaAuthenticationHelper(webAuthenticationProviderSession, raMasterApi);
+        }
+
+        return raAuthenticationHelper;
+    }
+
 }

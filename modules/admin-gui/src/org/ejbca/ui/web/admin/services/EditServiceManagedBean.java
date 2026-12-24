@@ -16,18 +16,13 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
+import java.util.Properties;
 import java.util.TreeMap;
 
-import javax.faces.application.Application;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.SessionScoped;
-import javax.faces.context.FacesContext;
-import javax.faces.event.ValueChangeEvent;
-import javax.faces.model.SelectItem;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
@@ -36,17 +31,18 @@ import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.certificate.CertificateConstants;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.ejbca.config.WebConfiguration;
-import org.ejbca.core.model.SecConst;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.core.model.services.IAction;
 import org.ejbca.core.model.services.IInterval;
 import org.ejbca.core.model.services.IWorker;
 import org.ejbca.core.model.services.ServiceConfiguration;
+import org.ejbca.core.model.services.ServiceExistsException;
 import org.ejbca.core.model.services.workers.CRLDownloadWorker;
 import org.ejbca.core.model.services.workers.CRLUpdateWorker;
 import org.ejbca.core.model.services.workers.CertificateExpirationNotifierWorker;
+import org.ejbca.core.model.services.workers.DatabaseMaintenanceWorkerConstants;
 import org.ejbca.core.model.services.workers.HsmKeepAliveWorker;
-import org.ejbca.core.model.services.workers.PreCertificateRevocationWorkerConstants;
+import org.ejbca.core.model.services.workers.PreCertificateMaintenanceWorkerConstants;
 import org.ejbca.core.model.services.workers.PublishQueueProcessWorker;
 import org.ejbca.core.model.services.workers.RenewCAWorker;
 import org.ejbca.core.model.services.workers.RolloverWorker;
@@ -63,11 +59,12 @@ import org.ejbca.ui.web.admin.services.servicetypes.CertificateExpirationNotifie
 import org.ejbca.ui.web.admin.services.servicetypes.CustomActionType;
 import org.ejbca.ui.web.admin.services.servicetypes.CustomIntervalType;
 import org.ejbca.ui.web.admin.services.servicetypes.CustomWorkerType;
+import org.ejbca.ui.web.admin.services.servicetypes.DatabaseMaintenanceWorkerType;
 import org.ejbca.ui.web.admin.services.servicetypes.HsmKeepAliveWorkerType;
-import org.ejbca.ui.web.admin.services.servicetypes.PreCertificateRevocationWorkerType;
 import org.ejbca.ui.web.admin.services.servicetypes.IntervalType;
 import org.ejbca.ui.web.admin.services.servicetypes.MailActionType;
 import org.ejbca.ui.web.admin.services.servicetypes.PeriodicalIntervalType;
+import org.ejbca.ui.web.admin.services.servicetypes.PreCertificateMaintenanceWorkerType;
 import org.ejbca.ui.web.admin.services.servicetypes.PublishQueueWorkerType;
 import org.ejbca.ui.web.admin.services.servicetypes.RenewCAWorkerType;
 import org.ejbca.ui.web.admin.services.servicetypes.RolloverWorkerType;
@@ -75,22 +72,30 @@ import org.ejbca.ui.web.admin.services.servicetypes.UserPasswordExpireWorkerType
 import org.ejbca.ui.web.admin.services.servicetypes.WorkerType;
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFHelper;
 
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.application.Application;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.event.ValueChangeEvent;
+import jakarta.faces.model.SelectItem;
+import jakarta.inject.Named;
+
 /**
  * Class used to manage the GUI editing of a Service Configuration
  *
  */
-@ManagedBean(name = "editService")
+@Named("editService")
 @SessionScoped
 public class EditServiceManagedBean extends BaseManagedBean {
 
     private static final long serialVersionUID = 1L;
     private static final Logger log = Logger.getLogger(EditServiceManagedBean.class);
 
-    private final EjbLocalHelper ejb = new EjbLocalHelper();
-    private final CertificateProfileSessionLocal certificateProfileSession = ejb.getCertificateProfileSession();
     private ServiceConfigurationView serviceConfigurationView;
-    private String serviceName = "";
-    
+    private String serviceName = StringUtils.EMPTY;
+    private String originalServiceName = StringUtils.EMPTY;
+    private boolean viewOnly = true;
+
+    private transient EjbLocalHelper ejb = new EjbLocalHelper();
 
     public boolean isActionClassPathTextFieldDisabled() {
         return !getCustomActionType().getAutoClassPath().equals(StringUtils.EMPTY);
@@ -136,8 +141,7 @@ public class EditServiceManagedBean extends BaseManagedBean {
     public static EditServiceManagedBean getBean() {
         FacesContext context = FacesContext.getCurrentInstance();
         Application app = context.getApplication();
-        EditServiceManagedBean value = app.evaluateExpressionGet(context, "#{editService}", EditServiceManagedBean.class);
-        return value;
+        return app.evaluateExpressionGet(context, "#{editService}", EditServiceManagedBean.class);
     }
 
     /** @return the serviceName */
@@ -150,43 +154,99 @@ public class EditServiceManagedBean extends BaseManagedBean {
         this.serviceName = serviceName;
     }
 
+    /** @return the original name of the service that is being edited */
+    public String getOriginalServiceName() {
+        return originalServiceName;
+    }
+
+    /** @param originalServiceName the name of the service that is being edited */
+    public void setOriginalServiceName(final String originalServiceName) {
+        this.originalServiceName = originalServiceName;
+        this.serviceName = originalServiceName;
+    }
+
     /** @return the serviceConfigurationView */
     public ServiceConfigurationView getServiceConfigurationView() {
         return serviceConfigurationView;
     }
 
     public void setServiceConfiguration(ServiceConfiguration serviceConfiguration) {
-        this.serviceConfigurationView = new ServiceConfigurationView(serviceConfiguration);
+        this.serviceConfigurationView = new ServiceConfigurationView(serviceConfiguration, isAuthorizedToDbMaintenanceService());
+    }
+
+    private boolean isNewService() {
+        return StringUtils.isEmpty(originalServiceName);
+    }
+
+    private boolean wasServiceRenamed() {
+        return !isNewService() && !Objects.equals(originalServiceName, serviceName);
+    }
+
+    public boolean isServiceNameInvalid(final String serviceNameToCheck){
+        if (StringUtils.isEmpty(StringUtils.trim(serviceNameToCheck))) {
+            addErrorMessage("YOUHAVETOENTERASERVICE");
+            return true;
+        } else if (Strings.CS.contains(serviceNameToCheck, ";")) {
+            addErrorMessage("THECHARACTERSARENTALLOWED");
+            return true;
+        }
+        return false;
     }
 
     public String save() {
-        ArrayList<String> errorMessages = new ArrayList<>();
+        final ArrayList<String> errorMessages = new ArrayList<>();
+
+        if (isServiceNameInvalid(serviceName)) {
+            return StringUtils.EMPTY;
+        }
+
+        if (wasServiceRenamed()) {
+            try {
+                getEjb().getServiceSession().renameService(getAdmin(), originalServiceName, serviceName);
+            } catch (ServiceExistsException e) {
+                addErrorMessage("SERVICENAMEALREADYEXISTS");
+                return StringUtils.EMPTY;
+            }
+        }
+
         try {
-            serviceConfigurationView.getServiceConfiguration(errorMessages);
-            if (errorMessages.size() == 0) {
-                ejb.getServiceSession().changeService(getAdmin(), serviceName, serviceConfigurationView.getServiceConfiguration(errorMessages),
-                        false);
-                ejb.getServiceSession().activateServiceTimer(getAdmin(), serviceName);
-                return "listservices";
-            } else {
-                Iterator<String> iter = errorMessages.iterator();
-                while (iter.hasNext()) {
-                    addErrorMessage(iter.next());
+            final ServiceConfiguration newServiceConfiguration = serviceConfigurationView.getServiceConfiguration(errorMessages);
+            if (errorMessages.isEmpty()) {
+            	// This is some kind of temporary solution since CustomServiceWorkerUiSupport does not support input validation.
+                final Properties properties = newServiceConfiguration.getWorkerProperties();
+                if ("org.ejbca.peerconnector.keybind.PeerInternalKeyBindingUpdaterWorker".equals(newServiceConfiguration.getWorkerClassPath())) {
+                    validatePeerInternalKeyBindingUpdaterWorker(properties);
+                    if (!FacesContext.getCurrentInstance().getMessageList().isEmpty()) {
+                        return StringUtils.EMPTY;
+                    }
                 }
-                return "";
+
+                if (isNewService()) {
+                    getEjb().getServiceSession().addService(getAdmin(), serviceName, newServiceConfiguration);
+                }
+                else {
+                    getEjb().getServiceSession().changeService(getAdmin(), serviceName, newServiceConfiguration, false);
+                }
+                getEjb().getServiceSession().activateServiceTimer(getAdmin(), serviceName);
+                return "done";
+            } else {
+                for (String errorMessage : errorMessages) {
+                    addErrorMessage(errorMessage);
+                }
+                return StringUtils.EMPTY;
             }
         } catch (IOException e) {
             addNonTranslatedErrorMessage(EjbcaJSFHelper.getBean().getText().get("ERROREDITINGSERVICE") + " " + e.getMessage());
-            return "";
+            return StringUtils.EMPTY;
+        } catch (ServiceExistsException e) {
+            // we should not end here, as the renaming check ought to catch this preemptively
+            addErrorMessage("SERVICENAMEALREADYEXISTS");
+            return StringUtils.EMPTY;
         }
     }
 
     public String cancel() {
-        return "listservices";
-    }
-
-    public String update() {
-        return "editservice";
+        return "done";
     }
 
     /** Help method used to edit data in the custom worker type. */
@@ -208,7 +268,14 @@ public class EditServiceManagedBean extends BaseManagedBean {
      * @return true if admin has access to /services/edit
      */
     public boolean getHasEditRights() {
-        return ejb.getAuthorizationSession().isAuthorizedNoLogging(getAdmin(), AccessRulesConstants.SERVICES_EDIT);
+        return !isViewOnly() && getEjb().getAuthorizationSession().isAuthorizedNoLogging(getAdmin(), AccessRulesConstants.SERVICES_EDIT);
+    }
+
+    /**
+     * @return true if admin has access to /services/dbMaintenance
+     */
+    private boolean isAuthorizedToDbMaintenanceService() {
+        return getEjb().getAuthorizationSession().isAuthorizedNoLogging(getAdmin(), AccessRulesConstants.SERVICES_DB_MAINTENANCE);
     }
 
     /** Help method used to edit data in the mail action type. */
@@ -276,8 +343,11 @@ public class EditServiceManagedBean extends BaseManagedBean {
         if ((cp != null) && cp.equals(HsmKeepAliveWorker.class.getName())) {
             ret = HsmKeepAliveWorkerType.NAME;
         }
-        if ((cp != null) && cp.equals(PreCertificateRevocationWorkerConstants.WORKER_CLASS)) {
-            ret = PreCertificateRevocationWorkerType.NAME;
+        if ((cp != null) && cp.equals(PreCertificateMaintenanceWorkerConstants.WORKER_CLASS)) {
+            ret = PreCertificateMaintenanceWorkerType.NAME;
+        }
+        if ((cp != null) && cp.equals(DatabaseMaintenanceWorkerConstants.WORKER_CLASS)) {
+            ret = DatabaseMaintenanceWorkerType.NAME;
         }
         if (ret == null) {
             ret = CustomWorkerType.NAME;
@@ -302,10 +372,16 @@ public class EditServiceManagedBean extends BaseManagedBean {
         return (CRLDownloadWorkerType) serviceConfigurationView.getServiceTypeManager().getServiceTypeByName(name);
     }
 
-    /** Help method used to edit data in the PreCertificateRevocationWorkerType. */
-    public PreCertificateRevocationWorkerType getPreCertificateRevocationWorkerType() {
-        String name = PreCertificateRevocationWorkerType.NAME;
-        return (PreCertificateRevocationWorkerType) serviceConfigurationView.getServiceTypeManager().getServiceTypeByName(name);
+    /** Help method used to edit data in the PreCertificateMaintenanceWorkerType. */
+    public PreCertificateMaintenanceWorkerType getPreCertificateMaintenanceWorkerType() {
+        String name = PreCertificateMaintenanceWorkerType.NAME;
+        return (PreCertificateMaintenanceWorkerType) serviceConfigurationView.getServiceTypeManager().getServiceTypeByName(name);
+    }
+
+    /** Helper method used to edit data in the DatabaseMaintenanceWorkerType. */
+    public DatabaseMaintenanceWorkerType getDatabaseMaintenanceWorkerType() {
+        String name = DatabaseMaintenanceWorkerType.NAME;
+        return (DatabaseMaintenanceWorkerType) serviceConfigurationView.getServiceTypeManager().getServiceTypeByName(name);
     }
 
     /** Help method used to edit data in the custom interval type. */
@@ -337,63 +413,55 @@ public class EditServiceManagedBean extends BaseManagedBean {
 
     /** Returns the list of available CAs, only including the actually present CAs.
      * 
-     * @return List<javax.faces.model.SelectItem>(String, String) of CA id's (as String) and CA names
+     * @return List<jakarta.faces.model.SelectItem>(String, String) of CA id's (as String) and CA names
      */
     public List<SelectItem> getAvailableCAs() {
         List<SelectItem> availableCANames = new ArrayList<>();
-        for (Integer caid : ejb.getCaSession().getAuthorizedCaIds(getAdmin())) {
-            try {
-                availableCANames.add(new SelectItem(caid.toString(), ejb.getCaSession().getCAInfo(getAdmin(), caid).getName()));
-            } catch (AuthorizationDeniedException e) {
-                log.debug("Not authorized to CA: " + caid);
-            }
+        getEjb().getCaSession().flushCACache(); // Flushing CA cache to improve HA behavior
+        for (Integer caid : getEjb().getCaSession().getAuthorizedCaIds(getAdmin())) {
+                availableCANames.add(new SelectItem(caid.toString(), getEjb().getCaSession().getCAInfoInternal(caid).getName()));
+            
         }
-        availableCANames.sort(new Comparator<SelectItem>() {
-            @Override
-            public int compare(SelectItem first, SelectItem second) {
-                return first.getLabel().compareToIgnoreCase(second.getLabel());
-            }
-        });
+
+        availableCANames.sort(Comparator.comparing(SelectItem::getLabel, String.CASE_INSENSITIVE_ORDER));
 
         return availableCANames;
     }
 
     /** Returns the list of available CAs, also including the special option 'Any CA'.
      * 
-     * @return List<javax.faces.model.SelectItem>(String, String) of CA id's (as String) and CA names
+     * @return List<jakarta.faces.model.SelectItem>(String, String) of CA id's (as String) and CA names
      */
     public List<SelectItem> getAvailableCAsWithAnyOption() {
         List<SelectItem> availableCANames = new ArrayList<>();
         String caname = EjbcaJSFHelper.getBean().getText().get("ANYCA");
-        availableCANames.add(new SelectItem(String.valueOf(SecConst.ALLCAS), caname));
+        availableCANames.add(new SelectItem(String.valueOf(CAConstants.ALLCAS), caname));
         availableCANames.addAll(getAvailableCAs());
         return availableCANames;
     }
 
     /** Returns the list of available external X509 CAs, also including the special option 'Any CA'.
      * 
-     * @return List<javax.faces.model.SelectItem>(String, String) of CA id's (as String) and CA names
+     * @return List<jakarta.faces.model.SelectItem>(String, String) of CA id's (as String) and CA names
      */
     public List<SelectItem> getAvailableExternalX509CAsWithAnyOption() {
         final List<SelectItem> availableCANames = new ArrayList<>();
-        for (final Integer caid : ejb.getCaSession().getAuthorizedCaIds(getAdmin())) {
+        getEjb().getCaSession().flushCACache(); // Flushing CA cache to improve HA behavior
+        for (final Integer caid : getEjb().getCaSession().getAuthorizedCaIds(getAdmin())) {
             try {
-                CAInfo caInfo = ejb.getCaSession().getCAInfo(getAdmin(), caid);
-                availableCANames.add(new SelectItem(caid.toString(), ejb.getCaSession().getCAInfo(getAdmin(), caid).getName(), null,
+                CAInfo caInfo = getEjb().getCaSession().getCAInfo(getAdmin(), caid);
+                availableCANames.add(new SelectItem(caid.toString(), getEjb().getCaSession().getCAInfo(getAdmin(), caid).getName(), null,
                         caInfo.getCAType() != CAInfo.CATYPE_X509 || caInfo.getStatus() != CAConstants.CA_EXTERNAL));
             } catch (AuthorizationDeniedException e) {
                 log.debug("Not authorized to CA: " + caid);
             }
         }
-        availableCANames.sort(new Comparator<SelectItem>() {
-            @Override
-            public int compare(SelectItem first, SelectItem second) {
-                return first.getLabel().compareToIgnoreCase(second.getLabel());
-            }
-        });
+
+        availableCANames.sort(Comparator.comparing(SelectItem::getLabel, String.CASE_INSENSITIVE_ORDER));
+
         // Add Any CA first in the list
         final String caname = EjbcaJSFHelper.getBean().getText().get("ANYCA");
-        availableCANames.add(0, new SelectItem(String.valueOf(SecConst.ALLCAS), caname));
+        availableCANames.add(0, new SelectItem(String.valueOf(CAConstants.ALLCAS), caname));
         return availableCANames;
     }
 
@@ -414,7 +482,9 @@ public class EditServiceManagedBean extends BaseManagedBean {
             certificateProfileTypes.add(CertificateConstants.CERTTYPE_SUBCA);
         }
 
+        final CertificateProfileSessionLocal certificateProfileSession = getEjb().getCertificateProfileSession();
         for (Integer certificateProfileType : certificateProfileTypes) {
+
             Collection<Integer> profiles = certificateProfileSession.getAuthorizedCertificateProfileIds(getAdmin(), certificateProfileType);
             for (Integer certificateProfile : profiles) {
                 String profileName = certificateProfileSession.getCertificateProfileName(certificateProfile);
@@ -426,16 +496,13 @@ public class EditServiceManagedBean extends BaseManagedBean {
 
     public List<SelectItem> getAvailablePublishers() {
         List<SelectItem> availablePublisherNames = new ArrayList<>();
-        for (int next : ejb.getCaAdminSession().getAuthorizedPublisherIds(getAdmin())) {
+        for (int next : getEjb().getCaAdminSession().getAuthorizedPublisherIds(getAdmin())) {
             // Display it in the list as "PublisherName (publisherId)" with publisherId as the value sent
-            availablePublisherNames.add(new SelectItem(String.valueOf(next), ejb.getPublisherSession().getPublisherName(next) + " (" + next + ")"));
+            availablePublisherNames.add(new SelectItem(String.valueOf(next), getEjb().getPublisherSession().getPublisherName(next) + " (" + next + ")"));
         }
-        availablePublisherNames.sort(new Comparator<SelectItem>() {
-            @Override
-            public int compare(SelectItem first, SelectItem second) {
-                return first.getLabel().compareToIgnoreCase(second.getLabel());
-            }
-        });
+
+        availablePublisherNames.sort(Comparator.comparing(SelectItem::getLabel, String.CASE_INSENSITIVE_ORDER));
+
         return availablePublisherNames;
     }
 
@@ -473,5 +540,42 @@ public class EditServiceManagedBean extends BaseManagedBean {
             manual.getActions().add(new SelectItem(actionClass, actionClass + "*"));
         }
         return manual;
+    }
+
+    public EjbLocalHelper getEjb() {
+        if (ejb == null) {
+            ejb = new EjbLocalHelper();
+        }
+        return ejb;
+    }
+
+    public boolean isViewOnly() {
+        return this.viewOnly;
+    }
+
+    public void setViewOnly(boolean viewOnly) {
+        this.viewOnly = viewOnly;
+    }
+    
+    /**
+     * Validates the PeerInternalKeyBindingUpdaterWorker properties and adds an error message into the faces context if required.
+     * 
+     * @param properties the worker properties.
+     */
+    private void validatePeerInternalKeyBindingUpdaterWorker(final Properties properties) {
+        // Is a null (empty) or a number.
+        if (StringUtils.isEmpty((String) properties.get("peerConnectorId"))) {
+            addErrorMessage("ERROR: You must select a peer connector.");
+            return;
+        }
+        // Can be null or NaN.
+        try {
+            final int timeBeforeCertificateExpires = Integer.parseInt((String) properties.get("timeBeforeCertificateExpires"));
+            if (timeBeforeCertificateExpires < 1) {
+                addErrorMessage("ERROR: Time before certificate expires must be a positive number: '" + timeBeforeCertificateExpires + "'.");
+            }
+        } catch(NumberFormatException e) {
+            addErrorMessage("ERROR: Time before certificate expires must be a positive number in range: '" + properties.get("timeBeforeCertificateExpires") + "'.");
+        }
     }
 }

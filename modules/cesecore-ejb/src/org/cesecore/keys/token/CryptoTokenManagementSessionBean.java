@@ -12,36 +12,6 @@
  *************************************************************************/
 package org.cesecore.keys.token;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.log4j.Logger;
-import org.bouncycastle.util.encoders.Hex;
-import org.cesecore.audit.enums.EventStatus;
-import org.cesecore.audit.enums.EventTypes;
-import org.cesecore.audit.enums.ModuleTypes;
-import org.cesecore.audit.enums.ServiceTypes;
-import org.cesecore.audit.log.AuditRecordStorageException;
-import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
-import org.cesecore.authentication.tokens.AuthenticationToken;
-import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.authorization.AuthorizationSessionLocal;
-import org.cesecore.authorization.control.CryptoTokenRules;
-import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
-import org.cesecore.certificates.util.AlgorithmConstants;
-import org.cesecore.certificates.util.AlgorithmTools;
-import org.cesecore.internal.InternalResources;
-import org.cesecore.jndi.JndiConstants;
-import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
-import org.cesecore.keybind.KeyBindingFinder;
-import org.cesecore.keys.token.p11.exception.NoSuchSlotException;
-import org.cesecore.keys.util.KeyTools;
-import org.cesecore.keys.util.PublicKeyWrapper;
-import org.cesecore.util.CryptoProviderTools;
-import org.cesecore.util.StringTools;
-
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -54,33 +24,79 @@ import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.Provider;
 import java.security.PublicKey;
-import java.security.SecureRandom;
 import java.security.Security;
 import java.security.cert.CertificateException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Random;
+import java.util.Set;
+
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.RandomHelper;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.crypto.algorithm.AlgorithmTools;
+import com.keyfactor.util.keys.KeyStoreTools;
+import com.keyfactor.util.keys.KeyTools;
+import com.keyfactor.util.keys.token.BaseCryptoToken;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import com.keyfactor.util.keys.token.KeyGenParams;
+import com.keyfactor.util.keys.token.KeyGenParams.KeyGenParamsBuilder;
+import com.keyfactor.util.keys.token.KeyGenParams.KeyPairTemplate;
+import com.keyfactor.util.keys.token.pkcs11.NoSuchSlotException;
+
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
+import org.apache.log4j.Logger;
+import org.bouncycastle.util.encoders.Hex;
+import org.cesecore.audit.enums.EventStatus;
+import org.cesecore.audit.enums.EventTypes;
+import org.cesecore.audit.enums.ModuleTypes;
+import org.cesecore.audit.enums.ServiceTypes;
+import org.cesecore.audit.log.AuditRecordStorageException;
+import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
+import org.cesecore.authentication.tokens.AuthenticationToken;
+import org.cesecore.authorization.AuthorizationDeniedException;
+import org.cesecore.authorization.AuthorizationSessionLocal;
+import org.cesecore.authorization.control.CryptoTokenRules;
+import org.cesecore.certificates.ca.CaSessionLocal;
+import org.cesecore.certificates.certificate.CertificateStoreSessionLocal;
+import org.cesecore.config.CesecoreConfiguration;
+import org.cesecore.internal.InternalResources;
+import org.cesecore.keybind.InternalKeyBindingMgmtSessionLocal;
+import org.cesecore.keybind.KeyBindingFinder;
+import org.cesecore.keys.util.PublicKeyWrapper;
+
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
 
 /**
  * @see CryptoTokenManagementSession
- * @version $Id$
+ *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CryptoTokenManagementSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSessionLocal, CryptoTokenManagementSessionRemote {
 
     private static final Logger log = Logger.getLogger(CryptoTokenManagementSessionBean.class);
     /** Internal localization of logs and errors */
     private static final InternalResources INTRES = InternalResources.getInstance();
-    private static final Random rnd = new SecureRandom();
+    private static final Random rnd = RandomHelper.getInstance(CesecoreConfiguration.getCaSerialNumberAlgorithm());
 
     @EJB
     private AuthorizationSessionLocal authorizationSession;
+    @EJB
+    private CaSessionLocal caSession;
     @EJB
     private SecurityEventsLoggerSessionLocal securityEventsLoggerSession;
     @EJB
@@ -96,7 +112,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
     @Override
     public List<Integer> getCryptoTokenIds(final AuthenticationToken authenticationToken) {
         final List<Integer> allCryptoTokenIds = cryptoTokenSession.getCryptoTokenIds();
-        final List<Integer> auhtorizedCryptoTokenIds = new ArrayList<Integer>();
+        final List<Integer> auhtorizedCryptoTokenIds = new ArrayList<>();
         for (final Integer current : allCryptoTokenIds) {
             if (authorizationSession.isAuthorizedNoLogging(authenticationToken, CryptoTokenRules.VIEW.resource() + "/" + current.toString())) {
                 auhtorizedCryptoTokenIds.add(current);
@@ -126,7 +142,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
     @Override
     public List<CryptoTokenInfo> getCryptoTokenInfos(final AuthenticationToken authenticationToken) {
-        final List<CryptoTokenInfo> cryptoTokenInfos = new ArrayList<CryptoTokenInfo>();
+        final List<CryptoTokenInfo> cryptoTokenInfos = new ArrayList<>();
         for (final Integer cryptoTokenId : getCryptoTokenIds(authenticationToken)) {
             cryptoTokenInfos.add(getCryptoTokenInfo(cryptoTokenId));
         }
@@ -143,7 +159,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         final boolean isActive = cryptoToken.getTokenStatus() == CryptoToken.STATUS_ACTIVE;
         final Properties cryptoTokenProperties = cryptoToken.getProperties();
         final boolean autoActivation = BaseCryptoToken.getAutoActivatePin(cryptoTokenProperties) != null;
-        return new CryptoTokenInfo(cryptoTokenId, cryptoToken.getTokenName(), isActive, autoActivation, cryptoToken.getClass(), cryptoTokenProperties);
+        return new CryptoTokenInfo(cryptoTokenId, cryptoToken.getTokenName(), isActive, autoActivation, cryptoToken.getConcreteClass(), cryptoTokenProperties);
     }
 
     @Override
@@ -157,11 +173,11 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         if (CryptoTokenFactory.instance().getAvailableCryptoToken(className) == null) {
             throw new CryptoTokenClassNotFoundException("Invalid token class name: " + className);
         }
-        // Creating a duplicate P11 crypto token can be destructive, ideally we would check all crypto tokens, 
-        // but we only check the ones the admin has access to in order to not leak information 
+        // Creating a duplicate P11 crypto token can be destructive, ideally we would check all crypto tokens,
+        // but we only check the ones the admin has access to in order to not leak information
         List<CryptoTokenInfo> infos = getCryptoTokenInfos(authenticationToken);
         List<String> providers = new ArrayList<>();
-        String tokenP11Lib = properties.getProperty(PKCS11CryptoToken.SHLIB_LABEL_KEY);
+        String tokenP11Lib = properties.getProperty(CryptoTokenConstants.SHLIB_LABEL_KEY);
         final String providerNameToCheck = createProviderName(tokenName, className, properties);
         if (log.isDebugEnabled()) {
             log.debug("isCryptoTokenUsed: Provider name to check for: "+providerNameToCheck);
@@ -182,7 +198,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
                     }
                 }
             }
-            // Check for database protection crypto tokens as well, these are not stored as crypto tokens in the database, but only 
+            // Check for database protection crypto tokens as well, these are not stored as crypto tokens in the database, but only
             // as parameters in databaseprotection.properties, and thus requires special handling
             Provider[] installedProviders = Security.getProviders();
             if (installedProviders != null) {
@@ -191,26 +207,26 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
                     if (log.isDebugEnabled()) {
                         log.debug("isCryptoTokenUsed: Checking installed provider: "+installedProviderName);
                     }
-                    if (StringUtils.equals(providerNameToCheck, installedProviderName)) {
+                    if (Strings.CS.equals(providerNameToCheck, installedProviderName)) {
                         // We found a match, but don't add duplicates
                         if (!providers.contains(installedProviderName)) {
                             log.debug("isCryptoTokenUsed: Found a match between "+providerNameToCheck+" and installed provider "+installedProviderName+", which was not already listed, must be a database protection token.");
                             ret.add(installedProviderName+" (database protection?)");
                         }
                     }
-                }                
+                }
             }
         }
         if (log.isTraceEnabled()) {
             log.trace("<isCryptoTokenUsed: " + tokenName + ", " + className + ", " + ret.size());
         }
-        return ret; 
+        return ret;
     }
 
     private boolean isP11SlotSame(String tokenP11Lib, String providerNameToCheck, String ctiP11lib, String ctiProviderName, String ctiName) throws NoSuchSlotException {
         boolean ret = false;
         if (StringUtils.isNotEmpty(ctiP11lib)) {
-            if (StringUtils.equalsIgnoreCase(tokenP11Lib, ctiP11lib)) {
+            if (Strings.CI.equals(tokenP11Lib, ctiP11lib)) {
                 // We have a match on the library, watch out...check if we are using the same slot as well
                 // Now it gets exciting, since you can address the slot through different things (slotID, slotName, p11Config)
                 // it is really hard to check easily, we need to create the provider and see if the provider name is the same
@@ -218,7 +234,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
                     log.debug("isCryptoTokenUsed: Provider for token we check for: "+providerNameToCheck);
                     log.debug("isCryptoTokenUsed Provider for existing token: "+ctiProviderName);
                 }
-                if (StringUtils.equals(providerNameToCheck, ctiProviderName)) {
+                if (Strings.CS.equals(providerNameToCheck, ctiProviderName)) {
                     // We had a match, the caller knows the crypto token name
                     ret = true;
                 }
@@ -229,15 +245,15 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
 
     private String createProviderName(final String tokenName, final String className, final Properties tokenprops) throws NoSuchSlotException {
         // Make a complete clone of the original properties, as we modify it to be non-addable-provider token properties below
-        // if we did that on the original tokenprops, this method would have a side effect in modifying caller parameters 
+        // if we did that on the original tokenprops, this method would have a side effect in modifying caller parameters
         // (which causes things to break since the provider is not installed)
         Properties properties = new Properties();
         properties.putAll(tokenprops);
-        properties.setProperty(PKCS11CryptoToken.DO_NOT_ADD_P11_PROVIDER, "true");                       
+        properties.setProperty(CryptoTokenConstants.DO_NOT_ADD_P11_PROVIDER, "true");
         CryptoToken cryptoToken;
-        if (className.equals(AzureCryptoToken.class.getName())) {
+        if (className.equals(CryptoTokenFactory.AZURE_NAME)) {
             cryptoToken = CryptoTokenFactory.createCryptoToken(className, properties, null, -1, tokenName, false,
-                    new KeyBindingFinder(internalKeyBindingSession, certificateStoreSession, cryptoTokenManagementSession));
+                    new KeyBindingFinder(internalKeyBindingSession, certificateStoreSession, cryptoTokenManagementSession, caSession));
         } else {
             cryptoToken = CryptoTokenFactory.createCryptoToken(className, properties, null, -1, tokenName, false);
         }
@@ -250,40 +266,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
 
     @Override
     public void keyAuthorizeInit(final AuthenticationToken authenticationToken, final int cryptoTokenId, final String alias, final int kakTokenid, final String kakTokenKeyAlias,
-            String selectedPaddingScheme) throws CryptoTokenOfflineException {
-        final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
-        final CryptoToken kakCryptoToken = cryptoTokenSession.getCryptoToken(kakTokenid);
-        if (cryptoToken == null || kakCryptoToken == null) {
-            throw new RuntimeException("No such CryptoToken for id " + cryptoTokenId);
-        }
-        final PrivateKey kakPrivateKey = kakCryptoToken.getPrivateKey(kakTokenKeyAlias);
-        final PublicKey kakPublicKey = kakCryptoToken.getPublicKey(kakTokenKeyAlias);
-        final String signProviderName = kakCryptoToken.getSignProviderName(); 
-        final KeyPair kakPair = new KeyPair(kakPublicKey, kakPrivateKey);
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
-        details.put("msg", "Initialized key in CryptoToken " + cryptoTokenId);
-        details.put("keyAlias", alias);
-        details.put("keyAuthorizationKeyToken", kakTokenid);
-        details.put("keyAuthorizationKeyAlias", kakTokenKeyAlias);
-
-        cryptoToken.keyAuthorizeInit(alias, kakPair, signProviderName, selectedPaddingScheme);
-        // Audit log immediately. Change has already occurred in HSM.
-        securityEventsLoggerSession.log(EventTypes.CRYPTOTOKEN_INITIALIZE_KEY, EventStatus.SUCCESS, ModuleTypes.CRYPTOTOKEN, ServiceTypes.CORE,
-                authenticationToken.toString(), null, null, null, details);
-        
-        // Persist KAK association for this key alias
-        final String kakAssociation =  kakTokenid + ";" + kakTokenKeyAlias;
-        cryptoToken.getProperties().setProperty(CryptoToken.KAK_ASSOCIATION_PREFIX + alias, kakAssociation);
-        try {
-            cryptoTokenSession.mergeCryptoToken(cryptoToken);
-        } catch (CryptoTokenNameInUseException e) {
-            throw new RuntimeException(e); // We have not changed the name of the CrytpoToken here, so this should never happen
-        }
-    }
-    
-    @Override
-    public void keyAuthorize(final AuthenticationToken authenticationToken, final int cryptoTokenId, final String alias, final int kakTokenid, final String kakTokenKeyAlias, 
-            final long maxOperationCount, String selectedPaddingScheme) throws CryptoTokenOfflineException {
+            String selectedPaddingScheme) throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException {
         final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
         final CryptoToken kakCryptoToken = cryptoTokenSession.getCryptoToken(kakTokenid);
         if (cryptoToken == null || kakCryptoToken == null) {
@@ -293,7 +276,40 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         final PublicKey kakPublicKey = kakCryptoToken.getPublicKey(kakTokenKeyAlias);
         final String signProviderName = kakCryptoToken.getSignProviderName();
         final KeyPair kakPair = new KeyPair(kakPublicKey, kakPrivateKey);
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+        final Map<String, Object> details = new LinkedHashMap<>();
+        details.put("msg", "Initialized key in CryptoToken " + cryptoTokenId);
+        details.put("keyAlias", alias);
+        details.put("keyAuthorizationKeyToken", kakTokenid);
+        details.put("keyAuthorizationKeyAlias", kakTokenKeyAlias);
+
+        cryptoToken.keyAuthorizeInit(alias, kakPair, signProviderName, selectedPaddingScheme);
+        // Audit log immediately. Change has already occurred in HSM.
+        securityEventsLoggerSession.log(EventTypes.CRYPTOTOKEN_INITIALIZE_KEY, EventStatus.SUCCESS, ModuleTypes.CRYPTOTOKEN, ServiceTypes.CORE,
+                authenticationToken.toString(), null, null, null, details);
+
+        // Persist KAK association for this key alias
+        final String kakAssociation =  kakTokenid + ";" + kakTokenKeyAlias;
+        cryptoToken.getProperties().setProperty(CryptoToken.KAK_ASSOCIATION_PREFIX + alias, kakAssociation);
+        try {
+            cryptoTokenSession.mergeCryptoToken(cryptoToken);
+        } catch (CryptoTokenNameInUseException e) {
+            throw new RuntimeException(e); // We have not changed the name of the CrytpoToken here, so this should never happen
+        }
+    }
+
+    @Override
+    public void keyAuthorize(final AuthenticationToken authenticationToken, final int cryptoTokenId, final String alias, final int kakTokenid, final String kakTokenKeyAlias,
+            final long maxOperationCount, String selectedPaddingScheme) throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException {
+        final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
+        final CryptoToken kakCryptoToken = cryptoTokenSession.getCryptoToken(kakTokenid);
+        if (cryptoToken == null || kakCryptoToken == null) {
+            throw new RuntimeException("No such CryptoToken for id " + cryptoTokenId);
+        }
+        final PrivateKey kakPrivateKey = kakCryptoToken.getPrivateKey(kakTokenKeyAlias);
+        final PublicKey kakPublicKey = kakCryptoToken.getPublicKey(kakTokenKeyAlias);
+        final String signProviderName = kakCryptoToken.getSignProviderName();
+        final KeyPair kakPair = new KeyPair(kakPublicKey, kakPrivateKey);
+        final Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", "Authorized key in CryptoToken " + cryptoTokenId);
         details.put("keyAlias", alias);
         details.put("keyAuthorizationKeyToken", kakTokenid);
@@ -302,7 +318,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         cryptoToken.keyAuthorize(alias, kakPair, signProviderName, maxOperationCount, selectedPaddingScheme);
         securityEventsLoggerSession.log(EventTypes.CRYPTOTOKEN_AUTHORIZE_KEY, EventStatus.SUCCESS, ModuleTypes.CRYPTOTOKEN, ServiceTypes.CORE,
                 authenticationToken.toString(), null, null, null, details);
-        
+
         // Persist KAK association for this key alias if not done already. Will occur e.g. if initiliaze was done "outside of" EJBCA.
         if (StringUtils.isEmpty(cryptoToken.getProperties().getProperty(CryptoToken.KAK_ASSOCIATION_PREFIX + alias))) {
             final String kakAssociation =  kakTokenid + ";" + kakTokenKeyAlias;
@@ -314,11 +330,11 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
             }
         }
     }
-    
+
     @Override
-    public void changeAuthData(final AuthenticationToken authenticationToken, final int cryptoTokenId, final String alias, 
-            final int currentKakTokenId, int newKakTokenId, final String currentKakTokenKeyAlias, 
-            final String newKakTokenKeyAlias, final String selectedPaddingScheme) throws CryptoTokenOfflineException {
+    public void changeAuthData(final AuthenticationToken authenticationToken, final int cryptoTokenId, final String alias,
+            final int currentKakTokenId, int newKakTokenId, final String currentKakTokenKeyAlias,
+            final String newKakTokenKeyAlias, final String selectedPaddingScheme) throws CryptoTokenOfflineException, CryptoTokenAuthenticationFailedException {
         final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
         final CryptoToken currentKakCryptoToken = cryptoTokenSession.getCryptoToken(currentKakTokenId);
         final CryptoToken newKakCryptoToken = cryptoTokenSession.getCryptoToken(newKakTokenId);
@@ -332,14 +348,14 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         final PrivateKey newKakPrivateKey = newKakCryptoToken.getPrivateKey(newKakTokenKeyAlias);
         final PublicKey newKakPublicKey = newKakCryptoToken.getPublicKey(newKakTokenKeyAlias);
         final KeyPair newKakPair = new KeyPair(newKakPublicKey, newKakPrivateKey);
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+        final Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", "Changed Authorization key in CryptoToken " + cryptoTokenId);
         details.put("keyAlias", alias);
         details.put("previousKeyAuthorizationKeyToken", currentKakTokenId);
         details.put("previousKeyAuthorizationKeyAlias", currentKakTokenKeyAlias);
         details.put("newKeyAuthorizationKeyToken", newKakTokenId);
         details.put("newKeyAuthorizationKeyAlias", newKakTokenKeyAlias);
-        
+
         // Update authorization data on HSM
         cryptoToken.changeAuthData(alias, currentkakPair, newKakPair, signProviderName, selectedPaddingScheme);
         // Audit log immediately. Change has already occurred in HSM.
@@ -353,20 +369,20 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         } catch (CryptoTokenNameInUseException e) {
             throw new RuntimeException(e); // We have not changed the name of the CrytpoToken here, so this should never happen
         }
-    }    
-    
+    }
+
     @Override
     public boolean isKeyInitialized(final AuthenticationToken authenticationToken, final int cryptoTokenId, final String alias) {
         final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
         return cryptoToken.isKeyInitialized(alias);
     }
-    
+
     @Override
     public long maxOperationCount(AuthenticationToken authenticationToken, int cryptoTokenId, final String alias) {
         final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
         return cryptoToken.maxOperationCount(alias);
     }
-    
+
     @Override
     public void createCryptoToken(final AuthenticationToken authenticationToken, final String tokenName, final Integer cryptoTokenId,
             final String className, final Properties properties, final byte[] data, final char[] authenticationCode)
@@ -385,9 +401,9 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         CryptoToken cryptoToken;
 
         // special case - azure crypto token can do public key authentication
-        if (className.equals(AzureCryptoToken.class.getName())) {
+        if (className.equals(CryptoTokenFactory.AZURE_NAME)) {
             cryptoToken = CryptoTokenFactory.createCryptoToken(className, properties, data, cryptoTokenId.intValue(), tokenName, false,
-                    new KeyBindingFinder(internalKeyBindingSession, certificateStoreSession, this));
+                    new KeyBindingFinder(internalKeyBindingSession, certificateStoreSession, cryptoTokenManagementSession, caSession));
         }
 
         // Standard crypto token initialization
@@ -404,7 +420,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
                 // If we entered the wrong PIN, we may have installed the P11 provider (if it is a P11 token)
                 // In that case, remove it again, so we don't have to warn about already used slot when entering the correct PIN
                 // if it was not already used by anyone else that is
-                if (isSlotUsed.isEmpty() && cryptoToken instanceof PKCS11CryptoToken) {
+                if (isSlotUsed.isEmpty() && isTokenType(cryptoToken, CryptoTokenFactory.PKCS11_NAME)) {
                     Security.removeProvider(cryptoToken.getSignProviderName());
                 }
                 throw e;
@@ -414,7 +430,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         // This property is used only once during crypto token creation
         properties.remove(CryptoToken.ALLOW_NONEXISTING_SLOT_PROPERTY);
 
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+        final Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", "Created CryptoToken with id " + cryptoTokenId);
         details.put("name", cryptoToken.getTokenName());
         details.put("encProviderName", cryptoToken.getEncProviderName());
@@ -477,7 +493,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
             throw new AuthorizationDeniedException(msg);
         }
         final CryptoToken currentCryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
-        final String className = currentCryptoToken.getClass().getName();
+        final String className = currentCryptoToken.getConcreteClass().getName();
         final byte[] tokendata = currentCryptoToken.getTokenData();
         // Handle presence of auto-activation indicators
         boolean keepAutoActivateIfPresent = Boolean.valueOf(String.valueOf(properties.get(CryptoTokenManagementSession.KEEP_AUTO_ACTIVATION_PIN)));
@@ -503,10 +519,10 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         // For SoftCryptoTokens, a new secret means that we should change it and it can only be done if the token is active
         CryptoToken newCryptoToken;
         try {
-            if (className.equals(AzureCryptoToken.class.getName())) {
+            if (className.equals(CryptoTokenFactory.AZURE_NAME)) {
                 // special case - pass in an object that can find the authentication key binding
-                newCryptoToken = CryptoTokenFactory.createCryptoToken(className, properties, tokendata, cryptoTokenId, tokenName, 
-                        new KeyBindingFinder(internalKeyBindingSession, certificateStoreSession, this));
+                newCryptoToken = CryptoTokenFactory.createCryptoToken(className, properties, tokendata, cryptoTokenId, tokenName,
+                        new KeyBindingFinder(internalKeyBindingSession, certificateStoreSession, cryptoTokenManagementSession, caSession));
             } else {
                 newCryptoToken = CryptoTokenFactory.createCryptoToken(className, properties, tokendata, cryptoTokenId, tokenName);
             }
@@ -523,7 +539,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
             newCryptoToken.setProperties(properties);
             newCryptoToken.setTokenName(tokenName);
         }
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+        final Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", "Modified CryptoToken with id " + cryptoTokenId);
         putDelta("name", currentCryptoToken.getTokenName(), newCryptoToken.getTokenName(), details);
         putDelta("encProviderName", currentCryptoToken.getEncProviderName(), newCryptoToken.getEncProviderName(), details);
@@ -556,7 +572,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         properties.setProperty(CryptoToken.KEYPLACEHOLDERS_PROPERTY, newPlaceholders);
         cryptoToken.setProperties(properties);
 
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+        final Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", "Modified name/placeholders of CryptoToken with id " + cryptoTokenId);
         putDelta("name", oldName, newName, details);
         putDelta("keyPlaceholders", oldPlaceholders, newPlaceholders, details);
@@ -628,17 +644,22 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
     @Override
     public void deactivate(final AuthenticationToken authenticationToken, final int cryptoTokenId) throws AuthorizationDeniedException {
         assertAuthorization(authenticationToken, cryptoTokenId, CryptoTokenRules.DEACTIVATE.resource() + "/" + cryptoTokenId);
-        final CryptoToken cryptoToken = getCryptoTokenAndAssertExistence(cryptoTokenId);
-        cryptoToken.deactivate();
-        securityEventsLoggerSession.log(EventTypes.CRYPTOTOKEN_DEACTIVATION, EventStatus.SUCCESS, ModuleTypes.CRYPTOTOKEN, ServiceTypes.CORE,
-                authenticationToken.toString(), String.valueOf(cryptoTokenId), null, null,
-                "Deactivated CryptoToken '" + cryptoToken.getTokenName() + "' with id " + cryptoTokenId);
-        if (cryptoToken.isAutoActivationPinPresent()) {
-            securityEventsLoggerSession.log(EventTypes.CRYPTOTOKEN_REACTIVATION, EventStatus.VOID, ModuleTypes.CRYPTOTOKEN, ServiceTypes.CORE,
-                    authenticationToken.toString(), String.valueOf(cryptoTokenId), null, null, "Reactivated CryptoToken '" + cryptoToken.getTokenName()
-                            + "' with id " + cryptoTokenId);
+        try {
+            final CryptoToken cryptoToken = getCryptoTokenAndAssertExistence(cryptoTokenId);
+            cryptoToken.deactivate();
+            securityEventsLoggerSession.log(EventTypes.CRYPTOTOKEN_DEACTIVATION, EventStatus.SUCCESS, ModuleTypes.CRYPTOTOKEN, ServiceTypes.CORE,
+                    authenticationToken.toString(), String.valueOf(cryptoTokenId), null, null,
+                    "Deactivated CryptoToken '" + cryptoToken.getTokenName() + "' with id " + cryptoTokenId);
+            if (cryptoToken.isAutoActivationPinPresent()) {
+                securityEventsLoggerSession.log(EventTypes.CRYPTOTOKEN_REACTIVATION, EventStatus.VOID, ModuleTypes.CRYPTOTOKEN, ServiceTypes.CORE,
+                        authenticationToken.toString(), String.valueOf(cryptoTokenId), null, null, "Reactivated CryptoToken '" + cryptoToken.getTokenName()
+                                + "' with id " + cryptoTokenId);
+            }
         }
+        catch (CryptoTokenOfflineException e) {
+            throw new IllegalStateException(e);
 
+        }
     }
 
     @TransactionAttribute(TransactionAttributeType.REQUIRED)
@@ -661,7 +682,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
             // This is a NOOP call that will not lead to any change
             return false;
         }
-        if (SoftCryptoToken.class.getName().equals(cryptoToken.getClass().getName())) {
+        if (SoftCryptoToken.class.getName().equals(cryptoToken.getConcreteClass().getName())) {
             CryptoProviderTools.installBCProviderIfNotAvailable();
             final KeyStore keystore;
             try {
@@ -675,20 +696,20 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
             if (newAuthenticationCode == null) {
                 // When no new pin is supplied, we will not modify the key-store and just remove the current auto-activation pin
                 cryptoTokenProperties.remove(CryptoToken.AUTOACTIVATE_PIN_PROPERTY);
-                // We'll also remove the default password option
-                cryptoTokenProperties.put(SoftCryptoToken.NODEFAULTPWD, Boolean.TRUE.toString());
                 cryptoToken.setProperties(cryptoTokenProperties);
             } else {
                 try {
-                    final ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    keystore.store(baos, newAuthenticationCode);
-                    baos.close();
+                    final byte[] ksBytes;
+                    try (final ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                        KeyStoreTools.storeKeyStore(keystore, baos, newAuthenticationCode);
+                        ksBytes = baos.toByteArray();
+                    }
                     if (oldAutoActivationPin != null || !updateOnly) {
                         BaseCryptoToken.setAutoActivatePin(cryptoTokenProperties, new String(newAuthenticationCode), true);
                     } else {
                         log.debug("Auto-activation will not be used. Only changing pin for soft CryptoToken keystore.");
                     }
-                    cryptoToken = CryptoTokenFactory.createCryptoToken(SoftCryptoToken.class.getName(), cryptoTokenProperties, baos.toByteArray(),
+                    cryptoToken = CryptoTokenFactory.createCryptoToken(SoftCryptoToken.class.getName(), cryptoTokenProperties, ksBytes,
                             cryptoTokenId, cryptoToken.getTokenName());
                 } catch (Exception e) {
                     log.info("Unable to store soft keystore with new PIN: " + e);
@@ -696,26 +717,6 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
                 }
             }
         } else {
-            if (oldAutoActivationPin != null) {
-                // If we have an old auto-activation pin we will compare the "current" with this value to avoid deactivating the token
-                if (!oldAutoActivationPin.equals(new String(currentAuthenticationCode))) {
-                    final String msg = "Supplied PIN did not match auto-activation PIN.";
-                    log.info(msg);
-                    throw new CryptoTokenAuthenticationFailedException(msg);
-                } else {
-                    log.debug("Successfully verified the PIN for non-soft CryptoToken by comparing supplied PIN to auto-activation PIN.");
-                }
-            } else {
-                // If we don't have an auto-activation pin to compare the supplied PIN to, we need to verify the supplied
-                // PIN can be used in a de-activation/activation cycle.
-                final boolean wasInactive = !isCryptoTokenStatusActive(authenticationToken, cryptoTokenId);
-                cryptoToken.deactivate();
-                cryptoToken.activate(currentAuthenticationCode);
-                if (wasInactive) {
-                    // Note that there is a small glitch here where the token was active, but we have no other options to verify the pin
-                    cryptoToken.deactivate();
-                }
-            }
             if (newAuthenticationCode == null) {
                 cryptoTokenProperties.remove(CryptoToken.AUTOACTIVATE_PIN_PROPERTY);
             } else {
@@ -743,15 +744,51 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
             throws CryptoTokenOfflineException, AuthorizationDeniedException {
         assertAuthorizationNoLog(authenticationToken, cryptoTokenId, CryptoTokenRules.VIEW.resource() + "/" + cryptoTokenId);
         final CryptoToken cryptoToken = getCryptoTokenAndAssertExistence(cryptoTokenId);
-        final List<KeyPairInfo> ret = new ArrayList<KeyPairInfo>();
+        final List<KeyPairInfo> ret = new ArrayList<>();
         for (final String alias : getKeyPairAliasesInternal(cryptoToken)) {
             final PublicKey publicKey = cryptoToken.getPublicKey(alias);
-            final String keyAlgorithm = AlgorithmTools.getKeyAlgorithm(publicKey);
-            final String keySpecification = AlgorithmTools.getKeySpecification(publicKey);
-            final String subjectKeyId = new String(Hex.encode(KeyTools.createSubjectKeyId(publicKey).getKeyIdentifier()));
-            ret.add(new KeyPairInfo(alias, keyAlgorithm, keySpecification, subjectKeyId));
+            if (publicKey != null) {
+                final String keyAlgorithm = AlgorithmTools.getKeyAlgorithm(publicKey);
+                final String keySpecification = AlgorithmTools.getKeySpecification(publicKey);
+                final String subjectKeyId = new String(Hex.encode(KeyTools.createSubjectKeyId(publicKey).getKeyIdentifier()));
+                Set<Long> keyUsageSet = cryptoToken.getKeyUsagesFromPrivateKey(alias);
+                final String keyUsage = getKeyUsageStringForKeyPairInfo(keyUsageSet);
+                if (keyUsage != null) {
+                    ret.add(new KeyPairInfo(alias, keyAlgorithm, keySpecification, subjectKeyId, KeyPairInfo.KeyUsage.valueOf(keyUsage)));
+                } else {
+                    ret.add(new KeyPairInfo(alias, keyAlgorithm, keySpecification, subjectKeyId, null));
+                }
+            } else {
+                log.warn("Could not read pubkey for alias '" + alias +"', got null, this is probably an unknown key type.");
+            }
         }
         return ret;
+    }
+
+    /*
+     CryptoToken.getKeyUsagesFromPrivateKey returns the following PKCS#11 attributes, depending on private key usage:
+     CKA_SIGN 0x00000108UL    (dec: 264)
+     CKA_DECRYPT 0x00000105UL (dec: 261)
+     http://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/os/pkcs11-base-v2.40-os.html
+    */
+    private String getKeyUsageStringForKeyPairInfo(final Set<Long> keyUsage) {
+        final long DECRYPT = 261;
+        final long SIGN = 264;
+        final Set<Long> ENCRYPT_DECRYPT  = new HashSet<>();
+        final Set<Long> SIGN_VERIFY  = new HashSet<>();
+        final Set<Long> SIGN_ENCRYPT  = new HashSet<>();
+        ENCRYPT_DECRYPT.add(DECRYPT);
+        SIGN_VERIFY.add(SIGN);
+        SIGN_ENCRYPT.add(DECRYPT);
+        SIGN_ENCRYPT.add(SIGN);
+        if (keyUsage.equals(ENCRYPT_DECRYPT)) {
+            return KeyPairTemplate.ENCRYPT.toString();
+        } else if (keyUsage.equals(SIGN_VERIFY)) {
+            return KeyPairTemplate.SIGN.toString();
+        }else if (keyUsage.equals(SIGN_ENCRYPT)) {
+            return KeyPairTemplate.SIGN_ENCRYPT.toString();
+        }
+        return null;
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
@@ -762,7 +799,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         final CryptoToken cryptoToken = getCryptoTokenAndAssertExistence(cryptoTokenId);
         PublicKey publicKey = null;
         // The fastest way to see if an key alias exists is to just to to get the public key, if the alias
-        // does not exist, we'll get an error. 
+        // does not exist, we'll get an error.
         // Succeed fast on the expected common case that the key actually exists, don't list all keys on the token which can take time
         try {
             publicKey = cryptoToken.getPublicKey(alias);
@@ -788,7 +825,12 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         final String keyAlgorithm = AlgorithmTools.getKeyAlgorithm(publicKey);
         final String keySpecification = AlgorithmTools.getKeySpecification(publicKey);
         final String subjectKeyId = new String(Hex.encode(KeyTools.createSubjectKeyId(publicKey).getKeyIdentifier()));
-        return new KeyPairInfo(alias, keyAlgorithm, keySpecification, subjectKeyId);
+        Set<Long> keyUsageSet = cryptoToken.getKeyUsagesFromPrivateKey(alias);
+        final String keyUsage = getKeyUsageStringForKeyPairInfo(keyUsageSet);
+        if (keyUsage != null) {
+            return new KeyPairInfo(alias, keyAlgorithm, keySpecification, subjectKeyId, KeyPairInfo.KeyUsage.valueOf(keyUsage));
+        }
+        return new KeyPairInfo(alias, keyAlgorithm, keySpecification, subjectKeyId, null);
     }
 
     @TransactionAttribute(TransactionAttributeType.SUPPORTS)
@@ -878,14 +920,14 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         // Check if keySpec is valid
         KeyTools.checkValidKeyLength(keySpecification);
         // Audit log before generation. If the token is an HSM the merge will not make a difference.
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+        final Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", "Generated new keypair in CryptoToken " + cryptoTokenId);
         details.put("keyAlias", alias);
         details.put("keySpecification", keySpecification);
         // Generate key pair
         cryptoToken.generateKeyPair(KeyGenParams.builder(keyGenParams).setKeySpecification(keySpecification).build(), alias);
         // We don't want to test CP5 keys on creation since they're not authorized yet (would fail).
-        if (!cryptoToken.getClass().getName().equals(CryptoTokenFactory.JACKNJI_NAME)) {
+        if (!cryptoToken.getConcreteClass().getName().equals(CryptoTokenFactory.JACKNJI_NAME)) {
             cryptoToken.testKeyPair(alias);
         }
         // Merge is important for soft tokens where the data is persisted in the database, but will also update lastUpdate
@@ -897,14 +939,6 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         securityEventsLoggerSession.log(EventTypes.CRYPTOTOKEN_GEN_KEYPAIR, EventStatus.SUCCESS, ModuleTypes.CRYPTOTOKEN, ServiceTypes.CORE,
                 authenticationToken.toString(), String.valueOf(cryptoTokenId), null, null, details);
     }
-    
-    @TransactionAttribute(TransactionAttributeType.REQUIRED)
-    @Override
-    public void createKeyPair(final AuthenticationToken authenticationToken, final int cryptoTokenId, final String alias,
-            final String keySpecificationParam) throws AuthorizationDeniedException, CryptoTokenOfflineException, InvalidKeyException,
-            InvalidAlgorithmParameterException {
-        createKeyPair(authenticationToken, cryptoTokenId, alias, KeyGenParams.builder(keySpecificationParam).build());
-    }
 
     @TransactionAttribute(TransactionAttributeType.REQUIRED)
     @Override
@@ -915,15 +949,9 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         final CryptoToken cryptoToken = getCryptoTokenAndAssertExistence(cryptoTokenId);
         assertAliasNotInUse(cryptoToken, newAlias);
         final PublicKey publicKey = cryptoToken.getPublicKey(currentAlias);
-        final String keyAlgorithm = AlgorithmTools.getKeyAlgorithm(publicKey);
-        final String keySpecification;
-        if (AlgorithmConstants.KEYALGORITHM_DSA.equals(keyAlgorithm)) {
-            keySpecification = AlgorithmConstants.KEYALGORITHM_DSA + AlgorithmTools.getKeySpecification(publicKey);
-        } else {
-            keySpecification = AlgorithmTools.getKeySpecification(publicKey);
-        }
+        final String keySpecification = AlgorithmTools.getKeySpecification(publicKey);
         KeyTools.checkValidKeyLength(keySpecification);
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+        final Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", "Generated new keypair in CryptoToken " + cryptoTokenId);
         details.put("keyAlias", newAlias);
         details.put("keySpecification", keySpecification);
@@ -940,9 +968,16 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
 
     @TransactionAttribute(TransactionAttributeType.REQUIRED)
     @Override
-    public void createKeyPairFromTemplate(AuthenticationToken authenticationToken, int cryptoTokenId, String alias, String keySpecification)
+    public void createKeyPairFromTemplate(AuthenticationToken authenticationToken, int cryptoTokenId, String alias, String keySpecification, KeyPairTemplate template)
             throws AuthorizationDeniedException, CryptoTokenOfflineException, InvalidKeyException, InvalidAlgorithmParameterException {
-        createKeyPair(authenticationToken, cryptoTokenId, alias, keySpecification);
+        final KeyGenParamsBuilder paramsBuilder = KeyGenParams.builder(keySpecification);
+        KeyGenParams params = null;
+        if (template != null) {
+            params = paramsBuilder.withKeyPairTemplate(template).build();
+        } else {
+            params = paramsBuilder.build();
+        }
+        createKeyPair(authenticationToken, cryptoTokenId, alias, params);
         removeKeyPairPlaceholder(authenticationToken, cryptoTokenId, alias);
     }
 
@@ -968,22 +1003,22 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         if (!cryptoToken.isAliasUsed(alias)) {
             throw new InvalidKeyException("Alias " + alias + " is not in use");
         }
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+        final Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", "Deleted key pair from CryptoToken " + cryptoTokenId);
         details.put("keyAlias", alias);
         try {
             cryptoToken.deleteEntry(alias);
         } catch (KeyStoreException | NoSuchAlgorithmException | CertificateException | IOException e) {
             throw new InvalidKeyException(e);
-        } 
-        
+        }
+
         assertAliasNotInUse(cryptoToken, alias);
 
         // If CP5, remove KAK association from database
-        if (CryptoTokenFactory.JACKNJI_SIMPLE_NAME.equals(cryptoToken.getClass().getSimpleName())) {
+        if (CryptoTokenFactory.JACKNJI_SIMPLE_NAME.equals(cryptoToken.getConcreteClass().getSimpleName())) {
             cryptoToken.getProperties().remove(CryptoToken.KAK_ASSOCIATION_PREFIX + alias);
         }
-        
+
         log.debug("cryptoTokenSession.mergeCryptoToken");
         // Merge is important for soft tokens where the data is persisted in the database, but will also update lastUpdate
         try {
@@ -1000,13 +1035,17 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
     public void removeKeyPairPlaceholder(final AuthenticationToken authenticationToken, final int cryptoTokenId, final String alias)
             throws AuthorizationDeniedException, InvalidKeyException {
         assertAuthorization(authenticationToken, cryptoTokenId, CryptoTokenRules.REMOVE_KEYS.resource() + "/" + cryptoTokenId);
-        final CryptoToken cryptoToken = getCryptoTokenAndAssertExistence(cryptoTokenId);
-
+        CryptoToken cryptoToken = null;
+        try {
+            cryptoToken = getCryptoTokenAndAssertExistence(cryptoTokenId);
+        } catch (CryptoTokenOfflineException e) {
+            throw new IllegalStateException(e);
+        }
         boolean removed = false;
         final Properties props = new Properties();
         props.putAll(cryptoToken.getProperties());
         final String placeholdersString = props.getProperty(CryptoToken.KEYPLACEHOLDERS_PROPERTY, "");
-        final List<String> entries = new ArrayList<String>(Arrays.asList(placeholdersString.split("["+CryptoToken.KEYPLACEHOLDERS_OUTER_SEPARATOR+"]")));
+        final List<String> entries = new ArrayList<>(Arrays.asList(placeholdersString.split("["+CryptoToken.KEYPLACEHOLDERS_OUTER_SEPARATOR+"]")));
         final Iterator<String> iter = entries.iterator();
         while (iter.hasNext()) {
             final String entry = iter.next();
@@ -1033,7 +1072,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
             throw new IllegalStateException(e); // We have not changed the name of the CrytpoToken here, so this should never happen
         }
 
-        final Map<String, Object> details = new LinkedHashMap<String, Object>();
+        final Map<String, Object> details = new LinkedHashMap<>();
         details.put("msg", "Deleted key pair placeholder from CryptoToken " + cryptoTokenId);
         details.put("keyAlias", alias);
         securityEventsLoggerSession.log(EventTypes.CRYPTOTOKEN_DELETE_ENTRY, EventStatus.SUCCESS, ModuleTypes.CRYPTOTOKEN, ServiceTypes.CORE,
@@ -1056,7 +1095,7 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
             throw new AuthorizationDeniedException(msg);
         }
     }
-    
+
     private void assertAuthorizationNoLog(final AuthenticationToken authenticationToken, final int cryptoTokenId, final String resource)
             throws AuthorizationDeniedException {
         if (!authorizationSession.isAuthorizedNoLogging(authenticationToken, resource)) {
@@ -1065,11 +1104,12 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
         }
     }
 
-    /** @return a CryptoToken for the requested Id if exists. Never returns null. */
-    private CryptoToken getCryptoTokenAndAssertExistence(int cryptoTokenId) {
+    /** @return a CryptoToken for the requested Id if exists. Never returns null.
+     * @throws CryptoTokenOfflineException */
+    private CryptoToken getCryptoTokenAndAssertExistence(int cryptoTokenId) throws CryptoTokenOfflineException {
         final CryptoToken cryptoToken = cryptoTokenSession.getCryptoToken(cryptoTokenId);
         if (cryptoToken == null) {
-            throw new RuntimeException("No such CryptoToken for id " + cryptoTokenId);
+            throw new CryptoTokenOfflineException("No such CryptoToken for id " + cryptoTokenId);
         }
         return cryptoToken;
     }
@@ -1119,6 +1159,15 @@ public class CryptoTokenManagementSessionBean implements CryptoTokenManagementSe
             } else {
                 details.put(key, newValue);
             }
+        }
+    }
+
+    private boolean isTokenType(final CryptoToken token, final String className) {
+        try {
+            Class<?> clazz = Class.forName(className);
+            return token.isInstanceOf((Class<? extends CryptoToken>) clazz);
+        } catch (ClassNotFoundException e) {
+            return false;
         }
     }
 }

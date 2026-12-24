@@ -19,27 +19,26 @@
 	<property name="systemtests.resources.dir" location="${systemtests.dir}/resources"/>
 	<property name="systemtests.src.interface.dir" location="${systemtests.dir}/src-interface"/>
 
-	<!-- Include endorsed jars from Glassfish -->
-	<condition property="tests.jvmargs.endorsed" value="-Djava.endorsed.dirs=${appserver.home}/modules/endorsed" else="">
-		<equals arg1="${appserver.subtype}" arg2="glassfish3"/>
-	</condition>
-
 	<!-- When running WS tests we don't want the JEE classes of the appserver, ws should be independent of that,
 	     and in the case of JBoss 6 it pulls in apache cxf that does not work with client certificates, at least the same way as sun ws does -->
 	<path id="systemtests.classpath.nojee">
 		<path refid="lib.commons-lang.classpath" />
+		<path refid="lib.commons-io.classpath" />
 		<path refid="lib.ctlog.classpath"/>
 		<path refid="lib.guava.classpath"/>
+		<path refid="lib.caffeine.classpath"/>
 		<path refid="lib.servlet.classpath"/>
-		<path refid="lib.mail.classpath"/>
 		<path refid="lib.easymock.classpath"/>
 		<path refid="lib.junit.classpath"/>
 		<path refid="lib.utils.classpath"/>
+		<path refid="lib.javassist.classpath"/>
 		<path refid="lib.jpa.classpath"/>
 		<path refid="lib.bouncycastle.classpath"/>
 		<path refid="lib.ldap.classpath"/>
 		<path refid="lib.xstream.classpath"/>
+		<path refid="lib.jaxb.core.classpath"/>
 		<path location="${mod.ejbca-common.lib}" />
+		<path location="${mod.ejbca-ws-client-gen.lib}" />
 		<!-- Use by ? -->
 		<path refid="lib.commons-logging.classpath"/>
 		<pathelement location="${mod.ejbca-ejb-interface.lib}"/>
@@ -65,27 +64,41 @@
 		<pathelement location="${mod.systemtest-ejb.lib}"/>
 		<pathelement location="${mod.systemtests.path}/resources"/>
 		<path location="${mod.ejbca-common.path}/build-test"/>
+		<path location="${mod.acme-common.jar}"/>
 	</path>
 
 	<path id="systemtests.classpath">
+	    <path refid="lib.json-simple.classpath"/>
 		<path refid="lib.jee.classpath"/>
 		<path refid="lib.jee-client.classpath"/>
+		<path refid="lib.angus.activation.classpath"/>
+		<path refid="lib.jakarta.mail.classpath"/>
+		<path refid="lib.jakarta.xml.ws-api.classpath"/>
+		<path refid="lib.jakarta.xml.soap-api.classpath"/>
         <path refid="systemtests.classpath.nojee"/>
 		<path location="${mod.cesecore-x509ca.lib}"/>
         <path location="${mod.cesecore-cvcca.lib}"/>
 		<path refid="lib.nimbus-jose-jwt.classpath"/>
-		<path refid="lib.json-smart.classpath"/>
+		<path refid="lib.p11ng.classpath" />
+		<path refid="lib.jackson2.classpath"/>
+		<pathelement location="${mod.ejbca-rest-common.lib}"/>
+		<path refid="lib.resteasy-jaxrs.classpath"/>
+		<path refid="lib.cryptotokens.classpath"/>
+		<path location="${systemtests.dir}/../ejbca-repository/build"/>
 	</path>
 
 	<path id="common.classpath">
+		<path refid="lib.json-simple.classpath"/>
 		<path refid="lib.log4j.classpath"/>
 		<path refid="lib.commons-lang.classpath" />
+		<path refid="lib.hc.classpath"/>
 		<path location="${mod.cesecore-common.lib}"/>
 		<path location="${mod.ejbca-common.lib}"/>
         <path refid="lib.bouncycastle.classpath"/>
 		<pathelement location="${mod.ejbca-ejb-interface.lib}"/>
 		<pathelement location="${mod.ejbca-ejb.lib}"/>
-
+		<path refid="lib.x509-common-util.classpath" />
+		<path refid="lib.cryptotokens.classpath"/>
 	</path>
 
 	<path id="interfaces.classpath">
@@ -104,18 +117,16 @@
 	</path>
 
 	<path id="compile-ejb.classpath">
+		<path refid="lib.json-simple.classpath"/>
 		<path refid="lib.cert-cvc.classpath" />
 		<path refid="lib.bouncycastle.classpath" />
 		<path refid="lib.log4j.classpath" />
 		<path refid="lib.commons-lang.classpath" />
 		<path refid="lib.commons-config.classpath" />
-		<path refid="lib.commons-collections.classpath" />
+		<path refid="lib.commons-collections4.classpath" />
 		<path refid="lib.commons-logging.classpath" />
-		<path refid="lib.commons-io.classpath" />
 		<path refid="lib.servlet.classpath" />
 		<path refid="lib.ldap.classpath" />
-		<path refid="lib.mail.classpath" />
-		<path refid="lib.batik.classpath" />
 		<path refid="lib.jee.classpath" />
 		<path refid="lib.ejbca-common-web.classpath" />
 		<pathelement location="${mod.ejbca-ejb.lib}"/>
@@ -127,9 +138,12 @@
 		<path location="${mod.cesecore-entity.lib}"/>
 		<path location="${mod.cesecore-common.lib}"/>
 		<path location="${mod.cesecore-ejb-interface.lib}"/>
+		<path location="${mod.peerconnector-common.lib}"/>
 		<pathelement location="${mod.edition-specific-interface.lib}"/>
 		<pathelement location="${mod.edition-specific-ejb.lib}"/>
 		<path refid="lib.junit.classpath"/>
+        <path location="${ejbca.home}/modules/statedump/build/classes/java/test"/>
+        <path location="${ejbca.home}/modules/statedump/build-ejb"/>
 	</path>
 	
 	<path id="manifest.classpath">
@@ -166,8 +180,8 @@
             <include name="org/cesecore/certificates/ca/TestExtendedCAServiceInfo.java"/>
             <include name="org/ejbca/core/ejb/ca/caadmin/UnAuthorizedCustomPublisherMock.java"/>			
             <include name="org/ejbca/core/ejb/ca/caadmin/AuthorizedCustomPublisherMock.java"/>	
-			<include name="org/ejbca/core/ejb/unidfnr/UnidFnrHandlerMock.java"/>	
 			<include name="org/ejbca/core/ejb/unidfnr/UnidFnrHandlerMock.java"/>
+			<include name="org/ejbca/ui/web/rest/api/resource/RestResourceSystemTestBase.java"/>
 		<!-- ECA-9129: Not included normally - doing so breaks the build unless this class is enabled in cesecore.properties
 			<include name="com/widget/WidgetCustomExtension.java"/> -->
 		</javac>
@@ -183,7 +197,8 @@
             <exclude name="org/ejbca/core/ejb/ca/caadmin/UnAuthorizedCustomPublisherMock.java"/>			
             <exclude name="org/ejbca/core/ejb/ca/caadmin/AuthorizedCustomPublisherMock.java"/>	
 			<exclude name="org/ejbca/core/ejb/unidfnr/UnidFnrHandlerMock.java"/>	
-			<exclude name="com/widget/WidgetCustomExtension.java"/>	
+			<exclude name="com/widget/WidgetCustomExtension.java"/>
+			<exclude name="org/ejbca/ui/web/rest/api/resource/RestResourceSystemTestBase.java"/>	
 		</javac>
 	</target>
 
@@ -213,7 +228,7 @@
 			<classpath path="${systemtests.build.test.dir}"/>
 		</javac>
 		<copy file="${log4j.test.file}" tofile="${systemtests.build.test.dir}/log4j.xml" failonerror="true"/>
-		<!-- jndi.properties needs to be in the classpath, if it exists (not for glassfish) -->
+		<!-- jndi.properties needs to be in the classpath, if it exists -->
 		<copy file="${jndi.properties.file}" todir="${systemtests.build.dir}" failonerror="false"/>
 		<copy file="${jboss-ejb-client.properties}" todir="${systemtests.build.dir}" failonerror="false"/>
 		<!-- needed by the cesecore tests -->
@@ -253,10 +268,10 @@
 	<target name="assert-appserverrunning" description="Check that the server is running">
 		<echo message="Verifying that the application server is up and running..."/>
 		<echo message="If it is not running at ${target.hostname}:${target.port.http}, then please change in systemtests.properties." level="verbose"/>
-		<waitfor maxwait="2" maxwaitunit="second" timeoutproperty="appserver.notrunning.publicweb">
-			<http url="http://${target.hostname}:${target.port.http}/ejbca/index.jsp"/>
+		<waitfor maxwait="2" maxwaitunit="second" timeoutproperty="appserver.notrunning.adminweb">
+			<http url="http://${target.hostname}:${target.port.http}/ejbca/publicweb/healthcheck/ejbcahealth"/>
 		</waitfor>
-		<fail message="Please start application server before running this script" if="appserver.notrunning.publicweb"/>
+		<fail message="Please start application server before running this script" if="appserver.notrunning.adminweb"/>
 	</target>
 
 	<target name="assert-appserverrunning-ocsp" description="Check that the server is at least running the OCSP service">
@@ -270,15 +285,13 @@
 
 	<!-- If using antcall you must use inheritrefs="true" in order for not having to call some setup every time -->
 	<target name="runone-internal" depends="build, assert-appserverrunning-ocsp">
-		<fail message="'test.runone' is not set. Example -Dtest.runone=LoggingStressTest . You can also use -Dtest.showoutput=true to send test output to console." unless="test.runone" />
+		<fail message="'test.runone' is not set. Example -Dtest.runone=LoggingStressSystemTest . You can also use -Dtest.showoutput=true to send test output to console." unless="test.runone" />
 		<property name="test.runoneexclude" value=""/>
 		<fail message="'test.runoneexclude' is not set. Example -Dtest.runoneclude=none" unless="test.runoneexclude" />
 		<fail message="'reports.dir' is not set." unless="reports.dir" />
 		<mkdir dir="${systemtests.dir}/p12"/>
 		<!-- Workaround for tests using BatchMakeP12 -->
 		<mkdir dir="${systemtests.build.test.dir}/conf"/>
-		<!-- Workaround for tests TestCertificateProfile -->
-		<copy todir="${systemtests.build.test.dir}/conf" file="${ejbca.home}/conf/extendedkeyusage.properties" failonerror="false"/>
 		<!-- Workaround for tests TestCertificateProfile -->
 		<property name="runone-internal.classpath" value="systemtests.classpath"/>
 		<echo message="runone-internal.classpath=${runone-internal.classpath}"/>
@@ -298,7 +311,6 @@
 			</classpath>
 			<sysproperty key="httpCmpProxyURL" value="${httpCmpProxyURL}"/>
 			<jvmarg line="${tests.jvmargs}"/>
-			<jvmarg line="${tests.jvmargs.endorsed}"/>
 			<jvmarg value="${remoteDebugJvmArgs}"/>
 			<formatter type="xml" />
 			<batchtest fork="yes" todir="${reports.dir}">
@@ -309,7 +321,7 @@
 		<!-- Workaround for tests using BatchMakeP12 -->
 	</target>
 
-	<condition property="p11exclude" value="" else="**/*PKCS11*Test.class **/*Pkcs11*Test.class">
+	<condition property="p11exclude" value="" else="**/*PKCS11*SystemTest.class **/*Pkcs11*SystemTest.class">
 		<isset property="test.includep11"/>
 	</condition>
 	<!-- =================================
@@ -319,9 +331,7 @@
 		<antcall target="showtime" inheritall="true" inheritrefs="true"/>
 		<mkdir dir="${systemtests.dir}/p12"/>
 		<!-- Workaround for tests using BatchMakeP12 -->
-		<mkdir dir="${systemtests.build.test.dir}/conf"/>
-		<!-- Workaround for tests TestCertificateProfile -->
-		<copy todir="${systemtests.build.test.dir}/conf" file="${ejbca.home}/conf/extendedkeyusage.properties" failonerror="false"/>		
+		<mkdir dir="${systemtests.build.test.dir}/conf"/>	
 		<!-- needed by the cesecore tests -->
 		<copy todir="${systemtests.build.test.dir}" file="${ejbca.home}/src/java/defaultvalues.properties"/>
 		<!-- The CMP unid test requires the mysql.lib property to be set -->
@@ -329,68 +339,66 @@
 			<isset property="mysql.lib"/>
 		</condition>
     	<echo message="pkcs11-exclude=${p11exclude}"/>
-		<junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}">
+		<junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}" fork="yes">
 			<classpath>
 				<path location="${systemtests.build.test.dir}" />
 				<path refid="systemtests.classpath" />
 			</classpath>
 			<jvmarg line="${tests.jvmargs}"/>
-			<jvmarg line="${tests.jvmargs.endorsed}"/>
 			<formatter type="xml" />
 			<batchtest fork="yes" todir="${reports.dir}">
-				<fileset dir="${systemtests.build.test.dir}" includes="org/ejbca/core/ejb/ca/caadmin/CAsTest.class"/>
+				<fileset dir="${systemtests.build.test.dir}" includes="org/ejbca/core/ejb/ca/caadmin/CAsSystemTest.class"/>
 			</batchtest>
-			<!-- Tests that require CAsTest to setup CAs -->
+			<!-- Tests that require CAsSystemTest to setup CAs -->
 			<batchtest fork="yes" todir="${reports.dir}">
-				<fileset dir="${systemtests.build.test.dir}" includes="org/ejbca/core/ejb/ca/sign/SignSessionTest.class"/>
+				<fileset dir="${systemtests.build.test.dir}" includes="org/ejbca/core/ejb/ca/sign/SignSessionSystemTest.class"/>
 			</batchtest>
 			<batchtest fork="yes" todir="${reports.dir}">
-				<fileset dir="${systemtests.build.test.dir}" includes="org/ejbca/core/ejb/ca/caadmin/RemoveCATest.class"/>
+				<fileset dir="${systemtests.build.test.dir}" includes="org/ejbca/core/ejb/ca/caadmin/RemoveCASystemTest.class"/>
 			</batchtest>
 			<!-- Most system tests -->
 			<batchtest fork="yes" todir="${reports.dir}">
 				<fileset dir="${systemtests.build.test.dir}">
-					<include name="**/*Test.class" />
+					<include name="**/*SystemTest.class" />
 					<!-- optionally include PKCS11 tests, requires PKCS11 emulator -->
 					<exclude name="${p11exclude}" />
 					<!-- Tests that require TestCAs to setup CAs -->
-					<exclude name="org/ejbca/core/ejb/ca/caadmin/CAsTest.class" />
-					<exclude name="org/ejbca/core/ejb/ca/sign/SignSessionTest.class" />
-					<exclude name="org/ejbca/core/ejb/ca/caadmin/RemoveCATest.class" />
+					<exclude name="org/ejbca/core/ejb/ca/caadmin/CAsSystemTest.class" />
+					<exclude name="org/ejbca/core/ejb/ca/sign/SignSessionSystemTest.class" />
+					<exclude name="org/ejbca/core/ejb/ca/caadmin/RemoveCASystemTest.class" />
 					<!-- Tests that take a very long time to complete -->
-					<exclude name="org/ejbca/core/ejb/ca/sign/SignLotsOfCertsTest.class" />
-					<exclude name="org/ejbca/core/ejb/ca/sign/SignLotsOfCertsTest$SignTester.class" />
-					<exclude name="org/ejbca/core/ejb/ca/sign/SignLotsOfCertsTest$1.class" />
-					<exclude name="org/ejbca/core/ejb/log/LoggingStressTest.class" />
-					<exclude name="org/ejbca/core/ejb/log/LoggingStressTest$LogTester.class" />
-					<exclude name="org/ejbca/core/ejb/ra/AddLotsofCertsPerUserTest.class" />
-					<exclude name="org/ejbca/core/ejb/ra/AddLotsofUsersTest.class" />
-					<exclude name="org/ejbca/core/ejb/ra/RaMasterApiStressTest.class" />
+					<exclude name="org/ejbca/core/ejb/ca/sign/SignLotsOfCertsSystemTest.class" />
+					<exclude name="org/ejbca/core/ejb/ca/sign/SignLotsOfCertsSystemTest$SignTester.class" />
+					<exclude name="org/ejbca/core/ejb/ca/sign/SignLotsOfCertsSystemTest$1.class" />
+					<exclude name="org/ejbca/core/ejb/log/LoggingStressSystemTest.class" />
+					<exclude name="org/ejbca/core/ejb/log/LoggingStressSystemTest$LogTester.class" />
+					<exclude name="org/ejbca/core/ejb/ra/AddLotsOfCertsPerUserSystemTest.class" />
+					<exclude name="org/ejbca/core/ejb/ra/AddLotsOfUsersSystemTest.class" />
+					<exclude name="org/ejbca/core/ejb/ra/RaMasterApiStressSystemTest.class" />
 					<!-- Tests that require special configuration to work -->
-					<exclude name="org/ejbca/ui/web/pub/AutoEnrollServletTest.class" />	
-					<exclude name="org/ejbca/core/protocol/cmp/CrmfRAPbeMultipleKeyIdRequestTest.class" />
-					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolLookupServerHttpTest.class" />
-					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolLookupServerHttpTest$SimpleVerifier.class" />
-					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolOcspHttpPerfTest.class" />
-					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolOcspHttpPerfTest$1.class" />
-					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolOcspHttpPerfTest$OcspTester.class" />
+					<exclude name="org/ejbca/ui/web/pub/AutoEnrollServletSystemTest.class" />
+					<exclude name="org/ejbca/core/protocol/cmp/CrmfRAPbeMultipleKeyIdRequestSystemTest.class" />
+					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolLookupServerHttpSystemTest.class" />
+					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolLookupServerHttpSystemTest$SimpleVerifier.class" />
+					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolOcspHttpPerfSystemTest.class" />
+					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolOcspHttpPerfSystemTest$1.class" />
+					<exclude name="org/ejbca/core/protocol/ocsp/ProtocolOcspHttpPerfSystemTest$OcspTester.class" />
 					<!--
-					<exclude name="org/ejbca/ui/cli/OcspMonitoringToolTest.class" />-->
-					<exclude name="org/ejbca/ejb/GlassfishVerifierReportParserTest.class" />
+					<exclude name="org/ejbca/ui/cli/OcspMonitoringToolSystemSystemTest.class" />-->
 					<!-- Tests that are unstable and should be corrected or require special configuration -->
 					<!-- Tests that require unique index in the database to work -->
-					<exclude name="org/ejbca/core/ejb/ca/sign/CustomCertSerialnumberTest.class" />
-					<exclude name="org/ejbca/core/protocol/cmp/CrmfRARequestCustomSerialNoTest.class" />
+					<exclude name="org/ejbca/core/ejb/ca/sign/CustomCertSerialnumberSystemTest.class" />
+					<exclude name="org/ejbca/core/protocol/cmp/CrmfRARequestCustomSerialNoSystemTest.class" />
 					<!-- Exclude WS, they are run from their own target, runws -->
 					<exclude name="**/protocol/ws/*" />
 					<!-- Exclude profiling test, since we want to run it later -->
-					<exclude name="org/ejbca/core/ejb/ProfilingTest.class" />
+					<exclude name="org/ejbca/core/ejb/ProfilingSystemTest.class" />
 				</fileset>
 			</batchtest>
 			<!-- Run the profiling test last to get stats of all the previous tests -->
 			<batchtest fork="yes" todir="${reports.dir}">
 				<fileset dir="${systemtests.build.test.dir}">
-					<include name="org/ejbca/core/ejb/ProfilingTest.class" />
+					<include name="org/ejbca/core/ejb/ProfilingSystemTest.class" />
 				</fileset>
 			</batchtest>
 		</junit>
@@ -398,7 +406,7 @@
 		<antcall target="showtime" inheritall="true" inheritrefs="true"/>
 	</target>
 
-	<target name="runweb" depends="build, assert-appserverrunning" description="Run web-realted system tests">
+	<target name="runweb" depends="build, assert-appserverrunning" description="Run web-related system tests">
 		<antcall target="showtime" inheritall="true" inheritrefs="true"/>
 		<junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}">
 			<classpath>
@@ -406,17 +414,16 @@
 				<path refid="systemtests.classpath" />
 			</classpath>
 			<jvmarg line="${tests.jvmargs}"/>
-			<jvmarg line="${tests.jvmargs.endorsed}"/>
 			<formatter type="xml" />
 			<batchtest fork="yes" todir="${reports.dir}">
 				<fileset dir="${systemtests.build.test.dir}">
-					<include name="org/ejbca/core/protocol/scep/ProtocolScepHttpTest.class" />
-					<include name="org/ejbca/core/protocol/scep/ProtocolOcspHttpTest.class" />
-					<include name="org/ejbca/core/protocol/cmp/CrmfRequestTest.class" />
-					<include name="org/ejbca/core/protocol/cmp/CrmfRARequestTest.class" />
-					<include name="org/ejbca/ui/web/pub/WebdistHttpTest.class" />
-					<include name="org/ejbca/ui/web/pub/CertRequestHttpTest.class" />
-					<include name="org/ejbca/ui/web/pub/WebEjbcaHealthCheckTest.class" />
+					<include name="org/ejbca/core/protocol/scep/ProtocolScepHttpSystemTest.class" />
+					<include name="org/ejbca/core/protocol/ocsp/ProtocolOcspHttpSystemTest.class" />
+					<include name="org/ejbca/core/protocol/cmp/CrmfRequestSystemTest.class" />
+					<include name="org/ejbca/core/protocol/cmp/CrmfRARequestSystemTest.class" />
+					<include name="org/ejbca/ui/web/pub/WebdistHttpSystemTest.class" />
+					<include name="org/ejbca/ui/web/pub/CertRequestHttpSystemTest.class" />
+					<include name="org/ejbca/ui/web/pub/WebEjbcaHealthCheckSystemTest.class" />
 				</fileset>
 			</batchtest>
 		</junit>
@@ -432,13 +439,12 @@
 				<path refid="systemtests.classpath" />
 			</classpath>
 			<jvmarg line="${tests.jvmargs}"/>
-			<jvmarg line="${tests.jvmargs.endorsed}"/>
 			<formatter type="xml" />
 			<batchtest fork="yes" todir="${reports.dir}">
 				<fileset dir="${systemtests.build.test.dir}">
-					<include name="org/ejbca/core/protocol/cmp/CrmfRARequestTest.class" />
-					<include name="org/ejbca/core/protocol/cmp/CrmfRAPbeRequestTest.class" />
-					<include name="org/ejbca/core/protocol/cmp/CmpRAUnidTest.class" />
+					<include name="org/ejbca/core/protocol/cmp/CrmfRARequestSystemTest.class" />
+					<include name="org/ejbca/core/protocol/cmp/CrmfRAPbeRequestSystemTest.class" />
+					<include name="org/ejbca/core/protocol/cmp/CmpRAUnidSystemTest.class" />
 				</fileset>
 			</batchtest>
 		</junit>
@@ -456,7 +462,7 @@
           Run the log stress test
          ================================= -->
 	<target name="runlogstress" description="Run the log stress test (runs for one hour)">
-		<property name="test.runone" value="LoggingStressTest"/>
+		<property name="test.runone" value="LoggingStressSystemTest"/>
 		<antcall target="runone-internal" inheritall="true" inheritrefs="true"/>
 	</target>
 
@@ -469,40 +475,16 @@
 	</target>
 
 	<target name="runlotsperuser" description="Run system tests that creates lots of users and certificates for each user">
-		<property name="test.runone" value="AddLotsofCertsPerUserTest"/>
+		<property name="test.runone" value="AddLotsOfCertsPerUserSystemTest"/>
 		<antcall target="runone-internal" inheritall="true" inheritrefs="true"/>
 	</target>
 
 	<target name="runlotsofusers" description="Run system tests that creates lots of users">
-		<property name="test.runone" value="AddLotsofUsersTest"/>
+		<property name="test.runone" value="AddLotsOfUsersSystemTest"/>
 	</target>
 
 	<target name="runperf" description="Run system tests that creates lots of certificates">
-		<property name="test.runone" value="SignLotsOfCertsTest"/>
+		<property name="test.runone" value="SignLotsOfCertsSystemTest"/>
 		<antcall target="runone-internal" inheritall="true" inheritrefs="true"/>
-	</target>
-
-	<target name="rungfver" depends="build">
-		<condition property="isglassfish">
-			<matches pattern="glassfish" string="${appserver.type}"/>
-		</condition>
-		<exec command="${appserver.home}/bin/verifier" failifexecutionfails="false">
-			<arg line="-p -d ${reports.dir} ${ejbca.home}/dist/ejbca.ear"/>
-		</exec>
-		<junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}">
-			<classpath>
-				<path location="${systemtests.build.test.dir}" />
-				<path refid="systemtests.classpath" />
-			</classpath>
-			<jvmarg line="${tests.jvmargs}"/>
-			<jvmarg line="${tests.jvmargs.endorsed}"/>
-			<jvmarg line="-Dvertest.report=${reports.dir}/ejbca.ear.xml -Dvertest.expectedErrors=0 -Dvertest.expectedFailures=3 -Dvertest.expectedWarnings=0"/>
-			<formatter type="xml" />
-			<batchtest fork="yes" todir="${reports.dir}" if="isglassfish">
-				<fileset dir="${systemtests.build.test.dir}">
-					<include name="org/ejbca/ejb/GlassfishVerifierReportParserTest.class" />
-				</fileset>
-			</batchtest>
-		</junit>
 	</target>
 </project>

@@ -12,27 +12,31 @@
  *************************************************************************/
 package org.cesecore.configuration;
 
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.jndi.JndiConstants;
+import org.cesecore.config.CesecoreConfiguration;
 
-/**
- * @version $Id$
- */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "GlobalConfigurationProxySessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.REQUIRED)
 public class GlobalConfigurationProxySessionBean implements GlobalConfigurationProxySessionRemote {
 
     @EJB
     private GlobalConfigurationSessionLocal globalConfigurationSession;
+    
+    @PersistenceContext(unitName = CesecoreConfiguration.PERSISTENCE_UNIT)
+    private EntityManager entityManager;
     
     @Override
     public ConfigurationBase getCachedConfiguration(String configID) {
@@ -41,6 +45,11 @@ public class GlobalConfigurationProxySessionBean implements GlobalConfigurationP
             throw new IllegalStateException("Missing configuration for ID " + configID);
         }
         return cb;
+    }
+
+    @Override
+    public ConfigurationBase getCachedConfigurationAndLockWrites(String configID) {
+        return globalConfigurationSession.getCachedConfigurationAndLockWrites(configID);
     }
 
     @Override
@@ -69,8 +78,24 @@ public class GlobalConfigurationProxySessionBean implements GlobalConfigurationP
     }
 
     @Override
+    public GlobalConfigurationData findByConfigurationId(String configurationId, LockModeType lockModeType, Map<String, Object> dbHints) {
+        return globalConfigurationSession.findByConfigurationId(configurationId, lockModeType, dbHints);
+    }
+
+    @Override
     public Set<String> getIds() {
         return globalConfigurationSession.getIds();
+    }
+
+    @Override
+    public void removeConfiguration(AuthenticationToken authenticationToken, String configurationId) throws AuthorizationDeniedException {
+        globalConfigurationSession.removeConfiguration(authenticationToken, configurationId);
+    }
+    
+    @Override
+    public void addConfiguration(ConfigurationBase configurationBase) {
+        final GlobalConfigurationData globalConfigurationData = new GlobalConfigurationData(configurationBase.getConfigurationId(), configurationBase);
+        entityManager.persist(globalConfigurationData);
     }
 
 }

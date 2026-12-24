@@ -1,10 +1,10 @@
 <?xml version='1.0' encoding='UTF-8' ?>
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml"
-    xmlns:f="http://xmlns.jcp.org/jsf/core"
-    xmlns:h="http://xmlns.jcp.org/jsf/html"
-    xmlns:ui="http://xmlns.jcp.org/jsf/facelets"
-    xmlns:composite="http://xmlns.jcp.org/jsf/composite">
+    xmlns:f="jakarta.faces.core"
+    xmlns:h="jakarta.faces.html"
+    xmlns:ui="jakarta.faces.facelets"
+    xmlns:composite="jakarta.faces.composite">
 <ui:remove>
 	<!--
     /*************************************************************************
@@ -19,8 +19,6 @@
      *  See terms of license at gnu.org.                                     *
      *                                                                       *
      *************************************************************************/
-
-     version: $Id$
      -->
 </ui:remove>
 <f:view locale="#{raLocaleBean.locale}" encoding="UTF-8">
@@ -47,11 +45,18 @@
 					value="#{cc.attrs.raRequestPreview.getUnescapedRdnValue(cc.attrs.raRequestPreview.issuerDn)}"
 					styleClass="#{cc.attrs.styleValue} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd} monospace" />
 					
-				<h:outputLabel for="subjectDn"
+				<h:outputLabel for="subjectDn" rendered="#{!cc.attrs.raRequestPreview.sshCertificatePreview}"
 					value="#{msg.component_certdetails_field_subjectdn}"
 					styleClass="#{cc.attrs.styleLabel} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd}" />
-				<h:outputText id="subjectDn"
+				<h:outputText id="subjectDn" rendered="#{!cc.attrs.raRequestPreview.sshCertificatePreview}"
 					value="#{cc.attrs.raRequestPreview.getUnescapedRdnValue(cc.attrs.raRequestPreview.subjectDn)}"
+					styleClass="#{cc.attrs.styleValue} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd} monospace" />
+
+				<h:outputLabel for="sshPrincipalsPreview" rendered="#{cc.attrs.raRequestPreview.sshCertificatePreview}"
+					value="#{msg.component_certdetails_field_ssh_princpals}"
+					styleClass="#{cc.attrs.styleLabel} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd}" />
+				<h:outputText id="sshPrincipalsPreview" rendered="#{cc.attrs.raRequestPreview.sshCertificatePreview}"
+					value="#{cc.attrs.raRequestPreview.sshPrincipals}"
 					styleClass="#{cc.attrs.styleValue} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd} monospace" />
 
 				<h:outputLabel for="subjectAlternativeName" rendered="#{cc.attrs.raRequestPreview.subjectAlternativeNameUsed}"
@@ -82,13 +87,31 @@
 					value="#{cc.attrs.raRequestPreview.validity}"
 					styleClass="#{cc.attrs.styleValue} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd} monospace" />
 
+				<h:outputLabel for="sshCertficateType" 
+					rendered="#{cc.attrs.raRequestPreview.more and cc.attrs.raRequestPreview.sshCertificatePreview}"
+					value="#{msg.component_certdetails_field_ssh_cert_type}"
+					styleClass="#{cc.attrs.styleLabel} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd}" />
+				<h:outputText id="sshCertficateType" 
+					rendered="#{cc.attrs.raRequestPreview.more and cc.attrs.raRequestPreview.sshCertificatePreview}"
+					value="#{cc.attrs.raRequestPreview.sshCertificateType}"
+					styleClass="#{cc.attrs.styleValue} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd} monospace" />
+
+				<h:outputLabel for="sshExtensions" 
+					rendered="#{cc.attrs.raRequestPreview.more and cc.attrs.raRequestPreview.sshCertificatePreview}"
+					value="#{msg.component_certdetails_field_ssh_extensions}"
+					styleClass="#{cc.attrs.styleLabel} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd}" />
+				<h:outputText id="sshExtensions" 
+					rendered="#{cc.attrs.raRequestPreview.more and cc.attrs.raRequestPreview.sshCertificatePreview}"
+					value="#{cc.attrs.raRequestPreview.sshExtensions}"
+					styleClass="#{cc.attrs.styleValue} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd} monospace" />
+
 				<h:outputLabel for="keyusage"
 					value="#{msg.component_certdetails_field_keyusage}"
 					styleClass="#{cc.attrs.styleLabel} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd}"
-					rendered="#{cc.attrs.raRequestPreview.more}" />
+					rendered="#{cc.attrs.raRequestPreview.more and !cc.attrs.raRequestPreview.sshCertificatePreview}" />
 				<h:panelGroup id="keyusage"
 					styleClass="#{cc.attrs.styleValue} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd}"
-					rendered="#{cc.attrs.raRequestPreview.more}">
+					rendered="#{cc.attrs.raRequestPreview.more and !cc.attrs.raRequestPreview.sshCertificatePreview}">
 					<ui:repeat var="keyUsageIndex"
 						value="#{cc.attrs.raRequestPreview.keyUsages}"
 						varStatus="status">
@@ -104,10 +127,10 @@
 				<h:outputLabel for="extendedkeyusage"
 					value="#{msg.component_certdetails_field_extendedkeyusage}"
 					styleClass="#{cc.attrs.styleLabel} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd}"
-					rendered="#{cc.attrs.raRequestPreview.more}" />
+					rendered="#{cc.attrs.raRequestPreview.more and !cc.attrs.raRequestPreview.sshCertificatePreview}" />
 				<h:panelGroup id="extendedkeyusage"
 					styleClass="#{cc.attrs.styleValue} #{cc.attrs.raRequestPreview.even ? cc.attrs.styleEven : cc.attrs.styleOdd}"
-					rendered="#{cc.attrs.raRequestPreview.more}">
+					rendered="#{cc.attrs.raRequestPreview.more and !cc.attrs.raRequestPreview.sshCertificatePreview}">
 					<ui:repeat var="extendedKeyUsageOid"
 						value="#{cc.attrs.raRequestPreview.extendedKeyUsages}"
 						varStatus="status">

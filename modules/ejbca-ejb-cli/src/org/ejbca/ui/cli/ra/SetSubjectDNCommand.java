@@ -13,7 +13,7 @@
 
 package org.ejbca.ui.cli.ra;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
@@ -102,9 +102,15 @@ public class SetSubjectDNCommand extends BaseRaCommand {
                 + "unstructuredName=<domain name>, postalCode=<string>, businessCategory=<organization type>, "
                 + "dnQualifier=<string>, postalAddress=<the postal address>, telephoneNumber=<telephone number>, "
                 + "pseudonym=<string>, streetAddress=<string>, name=<string>, role=<string>, CIF=<tax ID code for companies in Spain>, "
-                + "NIF=<tax ID number for companied in Spain>";
+                + "NIF=<tax ID number for companied in Spain>, "
+                + "VID=<Matter IoT VID>, PID=<Matter IoT PID>, NODEID=<Matter NodeID>, "
+                + "FABRICID=>Matter Fabric ID>, NOCCAT=<Matter Noc Cat>, FirmwareSigningID=<Matter Firmware Signing ID>, "
+                + "CertificationID=<in form BSI-K-TR-'four digit number'-'year as four digit'>, "
+                + "legalEntityIdentifier=<for Mark Certificates>, markType=<for Mark Certificates>, and other fields for Mark Certificates";
+        // UniqueIdentifier is left out, because we don't want people to use that
     }
 
+    @Override
     protected Logger getLogger() {
         return log;
     }

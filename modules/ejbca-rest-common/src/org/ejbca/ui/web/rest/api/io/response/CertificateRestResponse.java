@@ -13,11 +13,15 @@
 package org.ejbca.ui.web.rest.api.io.response;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import org.cesecore.util.CertTools;
-import org.ejbca.core.model.SecConst;
+import com.keyfactor.util.CertTools;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import org.cesecore.certificates.endentity.EndEntityConstants;
 
 import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -25,14 +29,20 @@ import java.util.stream.Collectors;
  * A class representing general information about certificate. Is used for REST services' responses.
  */
 public class CertificateRestResponse {
+    @Schema(description = "Certificate", example = "MIIDXzCCA...eW1Zro0=")
     private byte[] certificate;
+    @Schema(description = "Hex Serial Number", example = "1234567890ABCDEF")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String serialNumber;
+    @Schema(description = "Response format", example = "DER")
     private String responseFormat;
+    @Schema(description = "Certificate chain", example = "[\"ABC123efg...345xyz0=\"]")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private List<byte[]> certificateChain;
+    @Schema(description = "Certificate profile name", example = "ENDUSER")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String certificateProfile;
+    @Schema(description = "End Entity profile name", example = "ExampleEEP")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String endEntityProfile;
     
@@ -93,7 +103,6 @@ public class CertificateRestResponse {
         private List<byte[]> certificateChain;
         private String certificateProfile;
         private String endEntityProfile;
-
         
         private CertificateRestResponseBuilder() {
         }
@@ -125,16 +134,17 @@ public class CertificateRestResponse {
 
         public CertificateRestResponseBuilder setResponseFormat(int keystoreType) {
             switch (keystoreType) {
-            case SecConst.TOKEN_SOFT_JKS:
+            case EndEntityConstants.TOKEN_SOFT_JKS:
                 this.responseFormat = "JKS";
                 break;
-            case SecConst.TOKEN_SOFT_PEM:
+            case EndEntityConstants.TOKEN_SOFT_PEM:
                 this.responseFormat = "PEM";
                 break;
-            case SecConst.TOKEN_SOFT_P12:
+            case EndEntityConstants.TOKEN_SOFT_P12:
+            case EndEntityConstants.TOKEN_USERGEN:
                 this.responseFormat = "PKCS12";
                 break;
-            case SecConst.TOKEN_SOFT_BCFKS:
+            case EndEntityConstants.TOKEN_SOFT_BCFKS:
                 this.responseFormat = "BCFKS";
                 break;
             default:
@@ -174,7 +184,24 @@ public class CertificateRestResponse {
                     .setResponseFormat("DER")
                     .build();
         }
-        
+
+        public CertificateRestResponse toRestResponse(final byte[] certificateBytes, final byte[] certificateChainBytes,
+                Certificate certificate, String responseFormat){
+            return CertificateRestResponse.builder()
+                    .setCertificate(certificateBytes)
+                    .setSerialNumber(CertTools.getSerialNumberAsString(certificate))
+                    .setCertificateChain(Collections.singletonList(certificateChainBytes))
+                    .setResponseFormat(responseFormat)
+                    .build();
+        }
+
+        public CertificateRestResponse toRestResponse(final byte[] certificateBytes, Certificate certificate, String responseFormat){
+            return CertificateRestResponse.builder()
+                    .setCertificate(certificateBytes)
+                    .setSerialNumber(CertTools.getSerialNumberAsString(certificate))
+                    .setResponseFormat(responseFormat)
+                    .build();
+        }
         public CertificateRestResponse toRestResponse(final byte[] keyStoreBytes, final int keystoreType)  {
             return CertificateRestResponse.builder()
                     .setCertificate(keyStoreBytes)

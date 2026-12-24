@@ -13,13 +13,20 @@
 
 package org.ejbca.ui.web.admin.configuration;
 
+import static org.ejbca.core.ejb.authorization.AuthorizationSystemSession.SUPERADMIN_ROLE;
+import static org.primefaces.util.Constants.SEMICOLON;
+
 import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.Serializable;
 import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyManagementException;
+import java.security.NoSuchAlgorithmException;
 import java.security.cert.X509Certificate;
 import java.sql.SQLException;
 import java.text.DateFormat;
@@ -28,7 +35,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -39,16 +45,21 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
-import javax.ejb.EJBException;
-import javax.servlet.ServletContext;
-import javax.servlet.http.HttpServletRequest;
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.TrustManager;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.math.NumberUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.util.encoders.Hex;
 import org.cesecore.audit.enums.EventStatus;
@@ -61,12 +72,12 @@ import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authentication.tokens.OAuth2AuthenticationToken;
 import org.cesecore.authentication.tokens.OAuth2Principal;
 import org.cesecore.authentication.tokens.PublicAccessAuthenticationToken;
+import org.cesecore.authorization.AuthorizationCache;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificates.ca.CACommon;
 import org.cesecore.certificates.ca.CAConstants;
-import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificate.CertificateConstants;
@@ -78,11 +89,13 @@ import org.cesecore.config.AvailableExtendedKeyUsagesConfiguration;
 import org.cesecore.config.EABConfiguration;
 import org.cesecore.config.OAuthConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.keys.util.KeyTools;
+import org.cesecore.dto.RoleDataDto;
 import org.cesecore.roles.management.RoleSessionLocal;
-import org.cesecore.util.CertTools;
-import org.cesecore.util.StringTools;
+import org.cesecore.roles.member.RoleMember;
+import org.cesecore.roles.member.RoleMemberSessionLocal;
+import org.cesecore.util.LogRedactionUtils;
 import org.cesecore.util.ValidityDate;
+import org.cesecore.util.provider.X509TrustManagerAcceptAll;
 import org.ejbca.config.CmpConfiguration;
 import org.ejbca.config.EstConfiguration;
 import org.ejbca.config.GlobalConfiguration;
@@ -108,6 +121,7 @@ import org.ejbca.core.model.ra.raadmin.AdminPreference;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.core.model.util.EjbLocalHelper;
 import org.ejbca.core.model.util.EnterpriseEjbLocalHelper;
+import org.ejbca.ui.web.StaticResourceVersioning;
 import org.ejbca.ui.web.configuration.WebLanguage;
 import org.ejbca.ui.web.configuration.exception.AdminDoesntExistException;
 import org.ejbca.ui.web.configuration.exception.AdminExistsException;
@@ -115,6 +129,14 @@ import org.ejbca.ui.web.configuration.exception.CacheClearException;
 import org.ejbca.ui.web.jsf.configuration.EjbcaWebBean;
 import org.ejbca.util.HTMLTools;
 import org.ejbca.util.HttpTools;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.keys.KeyTools;
+
+import jakarta.ejb.EJBException;
+import jakarta.servlet.ServletContext;
+import jakarta.servlet.http.HttpServletRequest;
 
 /**
  * The main bean for the web interface, it contains all basic functions.
@@ -128,24 +150,28 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     private static Logger log = Logger.getLogger(EjbcaWebBeanImpl.class);
 
-    private final EjbBridgeSessionLocal ejbLocalHelper;
-    private final EnterpriseEditionEjbBridgeSessionLocal enterpriseEjbLocalHelper;
-    private final AdminPreferenceSessionLocal adminPreferenceSession;
-    private final ApprovalProfileSessionLocal approvalProfileSession;
-    private final AuthorizationSessionLocal authorizationSession;
-    private final CAAdminSessionLocal caAdminSession;
-    private final CaSessionLocal caSession;
-    private final CertificateProfileSessionLocal certificateProfileSession;
-    private final CertificateStoreSessionLocal certificateStoreSession;
-    private final EndEntityManagementSessionLocal endEntityManagementSession;
-    private final EndEntityProfileSessionLocal endEntityProfileSession;
-    private final PublisherSessionLocal publisherSession;
-    private final SecurityEventsLoggerSessionLocal auditSession;
-    private final RoleSessionLocal roleSession;
-    private final UpgradeSessionLocal upgradeSession;
-    private final GlobalConfigurationSessionLocal globalConfigurationSession;
-    private final WebAuthenticationProviderSessionLocal authenticationSession;
-    private final ClearCacheSessionLocal clearCacheSession;
+    private static final char SINGLE_SPACE_CHAR = ' ';
+    private static final String PUBLIC_ACCESS_AUTHENTICATION_TOKEN = "PublicAccessAuthenticationToken";
+
+    private transient EjbBridgeSessionLocal ejbLocalHelper;
+    private transient EnterpriseEditionEjbBridgeSessionLocal enterpriseEjbLocalHelper;
+    private transient AdminPreferenceSessionLocal adminPreferenceSession;
+    private transient ApprovalProfileSessionLocal approvalProfileSession;
+    private transient AuthorizationSessionLocal authorizationSession;
+    private transient CAAdminSessionLocal caAdminSession;
+    private transient CaSessionLocal caSession;
+    private transient CertificateProfileSessionLocal certificateProfileSession;
+    private transient CertificateStoreSessionLocal certificateStoreSession;
+    private transient EndEntityManagementSessionLocal endEntityManagementSession;
+    private transient EndEntityProfileSessionLocal endEntityProfileSession;
+    private transient PublisherSessionLocal publisherSession;
+    private transient SecurityEventsLoggerSessionLocal auditSession;
+    private transient RoleSessionLocal roleSession;
+    private transient RoleMemberSessionLocal roleMemberSession;
+    private transient UpgradeSessionLocal upgradeSession;
+    private transient GlobalConfigurationSessionLocal globalConfigurationSession;
+    private transient WebAuthenticationProviderSessionLocal authenticationSession;
+    private transient ClearCacheSessionLocal clearCacheSession;
 
     private AdminPreference currentAdminPreference;
     private GlobalConfiguration globalconfiguration;
@@ -157,20 +183,34 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     private MSAutoEnrollmentConfiguration msAutoenrollmentConfigForEdit = null;
     private AvailableExtendedKeyUsagesConfiguration availableExtendedKeyUsagesConfig = null;
     private AvailableCustomCertificateExtensionsConfiguration availableCustomCertExtensionsConfig = null;
-    private OAuthConfiguration oAuthConfiguration = null;
     private EABConfiguration eabConfiguration = null;
-    private ServletContext servletContext = null;
     private WebLanguagesImpl adminsweblanguage;
-    private String usercommonname = "";
-    private String certificateFingerprint; // Unique key to identify the admin in this session. Usually a hash of the admin's certificate
-    private String authenticationTokenTlsSessionId; // Keep the currect TLS session ID so we can detect changes
-    private boolean isAuthenticatedWithToken; // a flag to detect authentication path used
-    private String oauthAuthenticationToken; // Keep token used for authentication so we can detect changes
-    private boolean initialized = false;
-    private boolean errorpage_initialized = false;
-    private AuthenticationToken administrator;
-    private String requestServerName;
-    private String currentRemoteIp;
+
+    // this is initialized when needed
+    private transient ServletContext servletContext = null;
+
+    /** Wraps all authentication state, so it can be replaced atomically (i.e. other threads won't see "half-updated" state) */
+    private class AuthState implements Serializable {
+        private static final long serialVersionUID = 1L;
+        String usercommonname = "";
+        String certificateFingerprint; // Unique key to identify the admin in this session. Usually a hash of the admin's certificate
+        String authenticationTokenTlsSessionId; // Keep the currect TLS session ID so we can detect changes
+        boolean isAuthenticatedWithToken; // a flag to detect authentication path used
+        String oauthAuthenticationToken; // Keep token used for authentication so we can detect changes
+        String oauthIdToken;
+        boolean initialized = false;
+        boolean errorpage_initialized = false;
+        AuthenticationToken administrator;
+        String requestServerName;
+        String currentRemoteIp;
+        int authenticatedAtUpdateNumber;
+    }
+
+    // these are transient to trigger re-authentication logic when transferred
+    // to a new JVM.  This is required because authentication tokens, although
+    // serializable, cannot be transferred to a new JVM.
+    private transient AuthState authState = new AuthState();
+    private transient AuthState stagingState = new AuthState();
 
     /*
      * We should make this configurable, so GUI client can use their own time zone rather than the
@@ -189,6 +229,10 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     protected EjbcaWebBeanImpl(final EjbBridgeSessionLocal ejbBridge, final EnterpriseEditionEjbBridgeSessionLocal enterpriseEjbBridge) {
         ejbLocalHelper = ejbBridge;
         enterpriseEjbLocalHelper = enterpriseEjbBridge;
+        setEjbReferences();
+    }
+
+    private void setEjbReferences() {
         adminPreferenceSession = ejbLocalHelper.getAdminPreferenceSession();
         approvalProfileSession = ejbLocalHelper.getApprovalProfileSession();
         authorizationSession = ejbLocalHelper.getAuthorizationSession();
@@ -201,10 +245,25 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         publisherSession = ejbLocalHelper.getPublisherSession();
         auditSession = ejbLocalHelper.getSecurityEventsLoggerSession();
         roleSession = ejbLocalHelper.getRoleSession();
+        roleMemberSession = ejbLocalHelper.getRoleMemberSession();
         upgradeSession = ejbLocalHelper.getUpgradeSession();
         globalConfigurationSession = ejbLocalHelper.getGlobalConfigurationSession();
         authenticationSession = ejbLocalHelper.getWebAuthenticationProviderSession();
         clearCacheSession = ejbLocalHelper.getClearCacheSession();
+    }
+
+    /**
+     * Implementing this ensures that transient fields will exist after serialization.
+     */
+    private void readObject(ObjectInputStream ois) throws ClassNotFoundException, IOException {
+        // default deserialization
+        ois.defaultReadObject();
+        ejbLocalHelper = new EjbLocalHelper();
+        enterpriseEjbLocalHelper = new EnterpriseEjbLocalHelper();
+        authState = new AuthState();
+        stagingState = new AuthState();
+
+        setEjbReferences();
     }
 
     private void commonInit() {
@@ -216,13 +275,13 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     @Override
     public X509Certificate getClientX509Certificate(final HttpServletRequest httpServletRequest) {
-        final X509Certificate[] certificates = (X509Certificate[]) httpServletRequest.getAttribute("javax.servlet.request.X509Certificate");
+        final X509Certificate[] certificates = (X509Certificate[]) httpServletRequest.getAttribute("jakarta.servlet.request.X509Certificate");
         return certificates == null || certificates.length==0 ? null : certificates[0];
     }
 
     private String getTlsSessionId(final HttpServletRequest httpServletRequest) {
         final String sslSessionIdServletsStandard;
-        final Object sslSessionIdServletsStandardObject = httpServletRequest.getAttribute("javax.servlet.request.ssl_session_id");
+        final Object sslSessionIdServletsStandardObject = httpServletRequest.getAttribute("jakarta.servlet.request.ssl_session_id");
         if (sslSessionIdServletsStandardObject!=null && sslSessionIdServletsStandardObject instanceof byte[]) {
             // Wildfly 9 stores the TLS sessions as a raw byte array. Convert it to a hex String.
             sslSessionIdServletsStandard = new String(Hex.encode((byte[]) sslSessionIdServletsStandardObject), StandardCharsets.UTF_8);
@@ -234,14 +293,17 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     }
 
     @Override
-    public GlobalConfiguration initialize(final HttpServletRequest httpServletRequest, final String... resources) throws Exception {
+    public synchronized GlobalConfiguration initialize(final HttpServletRequest httpServletRequest, final String... resources) throws Exception {
         try {
+            stagingState = new AuthState();
             return initializeInternal(httpServletRequest, resources);
         } finally {
-            if (!initialized) {
+            if (!stagingState.initialized && !stagingState.errorpage_initialized) {
                 // Make sure we at least have the needed information (default language strings etc.) to show an error page
-                initialize_errorpage(httpServletRequest);
+                initializeErrorPageInternal(httpServletRequest);
             }
+            authState = stagingState;
+            stagingState = new AuthState(); // make sure any half-initialized state is never used
         }
     }
 
@@ -252,29 +314,32 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         final String fingerprint = CertTools.getFingerprintAsString(certificate);
         final String currentTlsSessionId = getTlsSessionId(httpServletRequest);
         final String oauthBearerToken = getBearerToken(httpServletRequest);
+        final String oauthIdToken = getOauthIdToken(httpServletRequest);
+        final int lastUpdateNumber = AuthorizationCache.INSTANCE.getLastUpdateNumber();
         // Re-initialize if we are not initialized (new session) or if authentication parameters change within an existing session (TLS session ID or client certificate).
         // If authentication parameters change it can be an indication of session hijacking, which should be denied if we re-auth, or just session re-use in web browser such as what FireFox 57 seems to do even after browser re-start
-        if (!initialized || !StringUtils.equals(authenticationTokenTlsSessionId, currentTlsSessionId)
-                || (isAuthenticatedWithToken && !StringUtils.equals(oauthAuthenticationToken, oauthBearerToken))
-                || (!isAuthenticatedWithToken && !StringUtils.equals(fingerprint, certificateFingerprint))) {
-            if (log.isDebugEnabled() && initialized) {
+        if (!authState.initialized || !Strings.CS.equals(authState.authenticationTokenTlsSessionId, currentTlsSessionId)
+                || (authState.isAuthenticatedWithToken && !Strings.CS.equals(authState.oauthAuthenticationToken, oauthBearerToken))
+                || (authState.isAuthenticatedWithToken && !Strings.CS.equals(authState.oauthIdToken, oauthIdToken))
+                || (!authState.isAuthenticatedWithToken && !Strings.CS.equals(fingerprint, authState.certificateFingerprint))
+                || authState.authenticatedAtUpdateNumber != lastUpdateNumber) {
+            if (log.isDebugEnabled() && authState.initialized) {
                 // Only log this if we are not initialized, i.e. if we entered here because session authentication parameters changed
-                log.debug("TLS session authentication changed withing the HTTP Session, re-authenticating admin. Old TLS session ID: "+authenticationTokenTlsSessionId+", new TLS session ID: "+currentTlsSessionId+", old cert fp: "+certificateFingerprint+", new cert fp: "+fingerprint);
+                log.debug("TLS session authentication changed withing the HTTP Session, re-authenticating admin. Old TLS session ID: "+authState.authenticationTokenTlsSessionId+", new TLS session ID: "+currentTlsSessionId+", old cert fp: "+authState.certificateFingerprint+", new cert fp: "+fingerprint);
             }
-            resetAuthSessionState();
             // Escape value taken from the request, just to be sure there can be no XSS
             HTMLTools.htmlescape(httpServletRequest.getScheme());
-            requestServerName = HTMLTools.htmlescape(httpServletRequest.getServerName());
-            currentRemoteIp = httpServletRequest.getRemoteAddr();
+            stagingState.requestServerName = HTMLTools.htmlescape(httpServletRequest.getServerName());
+            stagingState.currentRemoteIp = httpServletRequest.getRemoteAddr();
             if (log.isDebugEnabled()) {
-                log.debug("requestServerName: "+requestServerName);
+                log.debug("requestServerName: "+stagingState.requestServerName);
             }
             if (WebConfiguration.isAdminAuthenticationRequired() && certificate == null && oauthBearerToken == null) {
                 throw new AuthenticationNotProvidedException("Client certificate or OAuth bearer token required.");
             }
             if (certificate != null) {
-                administrator = authenticationSession.authenticateUsingClientCertificate(certificate);
-                if (administrator == null) {
+                stagingState.administrator = authenticationSession.authenticateUsingClientCertificate(certificate);
+                if (stagingState.administrator == null) {
                     if (oauthBearerToken == null) {
                         throw new AuthenticationFailedException("Authentication failed for certificate: " + CertTools.getSubjectDN(certificate));
                     } else {
@@ -284,15 +349,15 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                     // Check if certificate and user is an RA Admin
                     final String userdn = CertTools.getSubjectDN(certificate);
                     final DNFieldExtractor dn = new DNFieldExtractor(userdn, DNFieldExtractor.TYPE_SUBJECTDN);
-                    usercommonname = dn.getField(DNFieldExtractor.CN, 0);
+                    stagingState.usercommonname = dn.getField(DNFieldExtractor.CN, 0);
                     if (log.isDebugEnabled()) {
-                        log.debug("Verifying authorization of '" + userdn + "'");
+                        log.debug("Verifying authorization of '" + LogRedactionUtils.getSubjectDnLogSafe(userdn) + "'");
                     }
                     final String issuerDN = CertTools.getIssuerDN(certificate);
                     final String sernostr = CertTools.getSerialNumberAsString(certificate);
                     final BigInteger serno = CertTools.getSerialNumber(certificate);
                     // Set current TLS certificate fingerprint
-                    certificateFingerprint = fingerprint;
+                    stagingState.certificateFingerprint = fingerprint;
                     // Check if certificate belongs to a user. checkIfCertificateBelongToUser will always return true if WebConfiguration.getRequireAdminCertificateInDatabase is set to false (in properties file)
                     if (!endEntityManagementSession.checkIfCertificateBelongToUser(serno, issuerDN)) {
                         throw new AuthenticationFailedException("Certificate with SN " + serno + " and issuerDN '" + issuerDN + "' did not belong to any user in the database.");
@@ -305,36 +370,43 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                         if (oauthBearerToken == null) {
                             throw new AuthenticationFailedException("Authentication failed for certificate with no access: " + CertTools.getSubjectDN(certificate));
                         } else {
-                            administrator = null;
-                            certificateFingerprint = null;
+                            stagingState.administrator = null;
+                            stagingState.certificateFingerprint = null;
                             log.info("Authentication failed for certificate with no access: " + CertTools.getSubjectDN(certificate));
                         }
                     }
                 }
             }
-            if (oauthBearerToken != null && administrator == null) {
+            if (oauthBearerToken != null && stagingState.administrator == null) {
+                OAuthConfiguration oAuthConfiguration = getOAuthConfiguration();
                 try {
-                    administrator = authenticationSession.authenticateUsingOAuthBearerToken(getOAuthConfiguration(), oauthBearerToken);
+                    stagingState.administrator = authenticationSession.authenticateUsingOAuthBearerToken(oAuthConfiguration, oauthBearerToken, oauthIdToken);
                 } catch (TokenExpiredException e) {
                     String refreshToken = getRefreshToken(httpServletRequest);
                     if (refreshToken != null) {
-                        OAuthGrantResponseInfo token = authenticationSession.refreshOAuthBearerToken(getOAuthConfiguration(), oauthBearerToken, refreshToken);
+                        String requestUrl = httpServletRequest.getRequestURL().toString();
+                        OAuthGrantResponseInfo token = authenticationSession.refreshOAuthBearerToken(oAuthConfiguration, oauthBearerToken, oauthIdToken, refreshToken, requestUrl);
                         if (token != null) {
                             httpServletRequest.getSession(true).setAttribute("ejbca.bearer.token", token.getAccessToken());
+                            if (token.getIdToken() != null) {
+                                httpServletRequest.getSession(true).setAttribute("ejbca.id.token", token.getIdToken());
+                            }
                             if (token.getRefreshToken() != null) {
                                 httpServletRequest.getSession(true).setAttribute("ejbca.refresh.token", token.getRefreshToken());
                             }
-                            administrator = authenticationSession.authenticateUsingOAuthBearerToken(getOAuthConfiguration(), token.getAccessToken());
+                            stagingState.administrator = authenticationSession.authenticateUsingOAuthBearerToken(oAuthConfiguration,
+                                    token.getAccessToken(), token.getIdToken());
                         }
                     }
                 }
-                if (administrator == null) {
+                if (stagingState.administrator == null) {
                     throw new AuthenticationFailedException("Authentication failed using OAuth Bearer Token");
                 }
-                isAuthenticatedWithToken = true;
-                oauthAuthenticationToken = oauthBearerToken;
+                stagingState.isAuthenticatedWithToken = true;
+                stagingState.oauthAuthenticationToken = oauthBearerToken;
+                stagingState.oauthIdToken = oauthIdToken;
                 final Map<String, Object> details = new LinkedHashMap<>();
-                final OAuth2AuthenticationToken oauth2Admin = (OAuth2AuthenticationToken) administrator;
+                final OAuth2AuthenticationToken oauth2Admin = (OAuth2AuthenticationToken) stagingState.administrator;
                 final OAuth2Principal principal = oauth2Admin.getClaims();
                 details.put("keyhash", oauth2Admin.getPublicKeyBase64Fingerprint());
                 putOauthTokenDetails(details, principal);
@@ -344,10 +416,10 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                 if (!checkRoleMembershipAndLog(httpServletRequest, "OAuth Bearer Token", null, principal.getSubject(), details)) {
                     throw new AuthenticationFailedException("Authentication failed for bearer token with no access: " + principal.getName());
                 }
-                usercommonname = principal.getDisplayName();
+                stagingState.usercommonname = principal.getDisplayName();
             }
-            if (administrator == null) {
-                administrator = authenticationSession.authenticateUsingNothing(currentRemoteIp, currentTlsSessionId!=null);
+            if (stagingState.administrator == null) {
+                stagingState.administrator = authenticationSession.authenticateUsingNothing(stagingState.currentRemoteIp, httpServletRequest.isSecure());
                 final Map<String, Object> details = new LinkedHashMap<>();
                 if (!checkRoleMembershipAndLog(httpServletRequest, "AuthenticationToken", null, null, details)) {
                     throw new AuthenticationFailedException("Authentication failed for certificate with no access");
@@ -355,12 +427,16 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
             }
             commonInit();
             // Set the current TLS session
-            authenticationTokenTlsSessionId = currentTlsSessionId;
+            stagingState.authenticationTokenTlsSessionId = currentTlsSessionId;
             // Set ServletContext for reading language files from resources
             servletContext = httpServletRequest.getSession(true).getServletContext();
+            stagingState.authenticatedAtUpdateNumber = lastUpdateNumber;
+        } else {
+            // No need to authenticate again
+            stagingState = authState;
         }
         try {
-            if (resources.length > 0 && !authorizationSession.isAuthorized(administrator, resources)) {
+            if (resources.length > 0 && !authorizationSession.isAuthorized(stagingState.administrator, resources)) {
                 throw new AuthorizationDeniedException("You are not authorized to view this page.");
             }
         } catch (final EJBException e) {
@@ -374,13 +450,13 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
             }
             throw e;
         }
-        if (!initialized) {
-            currentAdminPreference = adminPreferenceSession.getAdminPreference(administrator);
+        if (!stagingState.initialized) {
+            currentAdminPreference = adminPreferenceSession.getAdminPreference(stagingState.administrator);
             if (currentAdminPreference == null) {
                 currentAdminPreference = getDefaultAdminPreference();
             }
             adminsweblanguage = new WebLanguagesImpl(servletContext, globalconfiguration, currentAdminPreference.getPreferedLanguage(), currentAdminPreference.getSecondaryLanguage());
-            initialized = true;
+            stagingState.initialized = true;
         }
 
         return globalconfiguration;
@@ -407,20 +483,6 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         }
     }
 
-    private void resetAuthSessionState() {
-        authenticationTokenTlsSessionId = null;
-        isAuthenticatedWithToken = false;
-        certificateFingerprint = null;
-        oauthAuthenticationToken = null;
-        administrator = null;
-        usercommonname = null;
-        servletContext = null;
-        currentAdminPreference = null;
-        adminsweblanguage = null;
-        initialized = false;
-        errorpage_initialized = false;
-    }
-
     /**
      * Gets bearer token from Authorization header or from session
      * @param httpServletRequest
@@ -432,6 +494,15 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
             oauthBearerToken = (String) httpServletRequest.getSession(true).getAttribute("ejbca.bearer.token");
         }
         return oauthBearerToken;
+    }
+
+    private String getOauthIdToken(final HttpServletRequest httpServletRequest) {
+        final String oauthBearerToken = HttpTools.extractBearerAuthorization(httpServletRequest.getHeader(HttpTools.AUTHORIZATION_HEADER));
+        if (oauthBearerToken != null) {
+            // Can't mix an ID Token with an access token from an HTTP header (it would be insecure)
+            return null;
+        }
+        return (String) httpServletRequest.getSession(true).getAttribute("ejbca.id.token");
     }
 
     /**
@@ -454,16 +525,16 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
             final String searchDetail1, Map<String, Object> details) {
         final String caIdString = issuerDN != null ? Integer.toString(issuerDN.hashCode()) : null;
         if (WebConfiguration.getAdminLogRemoteAddress()) {
-            details.put("remoteip", currentRemoteIp);
+            details.put("remoteip", stagingState.currentRemoteIp);
         }
         if (WebConfiguration.getAdminLogForwardedFor()) {
             details.put("forwardedip", StringTools.getCleanXForwardedFor(httpServletRequest.getHeader("X-Forwarded-For")));
         }
         // Also check if this administrator is present in any role, if not, login failed
-        if (roleSession.getRolesAuthenticationTokenIsMemberOf(administrator).isEmpty()) {
+        if (roleSession.getRolesAuthenticationTokenIsMemberOf(stagingState.administrator).isEmpty()) {
             details.put("reason", tokenDescription + " has no access");
             auditSession.log(EjbcaEventTypes.ADMINWEB_ADMINISTRATORLOGGEDIN, EventStatus.FAILURE, EjbcaModuleTypes.ADMINWEB, EjbcaServiceTypes.EJBCA,
-                    administrator.toString(), caIdString, searchDetail1, null, details);
+                    stagingState.administrator.toString(), caIdString, searchDetail1, null, details);
             return false;
         }
         // Continue with login
@@ -471,52 +542,65 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
             details = null;
         }
         auditSession.log(EjbcaEventTypes.ADMINWEB_ADMINISTRATORLOGGEDIN, EventStatus.SUCCESS, EjbcaModuleTypes.ADMINWEB, EjbcaServiceTypes.EJBCA,
-                administrator.toString(), caIdString, searchDetail1, null, details);
+                stagingState.administrator.toString(), caIdString, searchDetail1, null, details);
         return true;
     }
 
     @Override
-    public GlobalConfiguration initialize_errorpage(final HttpServletRequest request) throws Exception {
-        if (!errorpage_initialized) {
-            if (administrator == null) {
-                final String remoteAddr = request.getRemoteAddr();
-                administrator = new PublicAccessAuthenticationToken(remoteAddr, true);
-            }
-            commonInit();
-            // Set ServletContext for reading language files from resources
-            servletContext = request.getSession(true).getServletContext();
-            if (currentAdminPreference == null) {
-                currentAdminPreference = getDefaultAdminPreference();
-            }
-            adminsweblanguage = new WebLanguagesImpl(servletContext, globalconfiguration, currentAdminPreference.getPreferedLanguage(), currentAdminPreference.getSecondaryLanguage());
-            errorpage_initialized = true;
+    public synchronized GlobalConfiguration initialize_errorpage(final HttpServletRequest request) {
+        if (!authState.errorpage_initialized) {
+            stagingState = new AuthState();
+            initializeErrorPageInternal(request);
+            authState = stagingState;
+            stagingState = new AuthState();
         }
         return globalconfiguration;
+    }
+
+    private void initializeErrorPageInternal(final HttpServletRequest request) {
+        if (stagingState.administrator == null) {
+            final String remoteAddr = request.getRemoteAddr();
+            stagingState.administrator = new PublicAccessAuthenticationToken(remoteAddr, true);
+        }
+        commonInit();
+        // Set ServletContext for reading language files from resources
+        servletContext = request.getSession(true).getServletContext();
+        if (currentAdminPreference == null) {
+            currentAdminPreference = getDefaultAdminPreference();
+        }
+        adminsweblanguage = new WebLanguagesImpl(servletContext, globalconfiguration, currentAdminPreference.getPreferedLanguage(), currentAdminPreference.getSecondaryLanguage());
+        stagingState.errorpage_initialized = true;
     }
 
     /** Returns the current users common name */
     @Override
     public String getUsersCommonName() {
-        return usercommonname;
+        return authState.usercommonname;
     }
 
     /** Returns the users certificate serialnumber, user to id the adminpreference. */
     @Override
     public String getCertificateFingerprint() {
-        return certificateFingerprint;
+        return authState.certificateFingerprint;
     }
 
     /** Return the admins selected theme including its trailing '.css' */
     @Override
     public String getCssFile() {
-        return globalconfiguration == null ? null : globalconfiguration.getAdminWebPath() + globalconfiguration.getThemePath() + "/" + currentAdminPreference.getTheme() + ".css";
+        return globalconfiguration == null ? null : GlobalConfiguration.ADMIN_WEB_PATH + "themes/" + currentAdminPreference.getTheme() + ".css";
     }
 
     /** Return the IE fixes CSS of the admins selected theme including it's trailing '.css' */
     @Override
     public String getIeFixesCssFile() {
-        return globalconfiguration == null ? null : globalconfiguration.getAdminWebPath() + globalconfiguration.getThemePath() + "/" + currentAdminPreference.getTheme()
-                + globalconfiguration.getIeCssFilenamePostfix() + ".css";
+        return globalconfiguration == null ? null : GlobalConfiguration.ADMIN_WEB_PATH + "themes/" + currentAdminPreference.getTheme()
+                + "_ie-fixes.css";
+    }
+
+    /** Returns a version string for JavaScript and CSS file cache control */
+    @Override
+    public String getVersion() {
+        return StaticResourceVersioning.VERSION;
     }
 
     /** Returns the admins prefered language */
@@ -571,14 +655,14 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     @Override
     public boolean existsAdminPreference() {
-        return adminPreferenceSession.existsAdminPreference(administrator);
+        return adminPreferenceSession.existsAdminPreference(authState.administrator);
     }
 
     @Override
     public void addAdminPreference(final AdminPreference adminPreference) throws AdminExistsException {
         currentAdminPreference = adminPreference;
-        if (!(administrator instanceof PublicAccessAuthenticationToken)) {
-            if (!adminPreferenceSession.addAdminPreference(administrator, adminPreference)) {
+        if (!(authState.administrator instanceof PublicAccessAuthenticationToken)) {
+            if (!adminPreferenceSession.addAdminPreference(authState.administrator, adminPreference)) {
                 throw new AdminExistsException("Admin already exists in the database.");
             }
         } else {
@@ -591,8 +675,8 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public void changeAdminPreference(final AdminPreference adminPreference) throws AdminDoesntExistException {
         currentAdminPreference = adminPreference;
-        if (!(administrator instanceof PublicAccessAuthenticationToken)) {
-            if (!adminPreferenceSession.changeAdminPreference(administrator, adminPreference)) {
+        if (!(authState.administrator instanceof PublicAccessAuthenticationToken)) {
+            if (!adminPreferenceSession.changeAdminPreference(authState.administrator, adminPreference)) {
                 throw new AdminDoesntExistException("Admin does not exist in the database.");
             }
         } else {
@@ -606,7 +690,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public AdminPreference getAdminPreference() {
         if (currentAdminPreference==null) {
-            currentAdminPreference = adminPreferenceSession.getAdminPreference(administrator);
+            currentAdminPreference = adminPreferenceSession.getAdminPreference(authState.administrator);
             if (currentAdminPreference == null) {
                 currentAdminPreference = getDefaultAdminPreference();
             }
@@ -615,13 +699,13 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     }
 
     private void saveCurrentAdminPreference() throws AdminDoesntExistException, AdminExistsException {
-        if (!(administrator instanceof PublicAccessAuthenticationToken)) {
+        if (!(authState.administrator instanceof PublicAccessAuthenticationToken)) {
             if (existsAdminPreference()) {
-                if (!adminPreferenceSession.changeAdminPreferenceNoLog(administrator, currentAdminPreference)) {
+                if (!adminPreferenceSession.changeAdminPreferenceNoLog(authState.administrator, currentAdminPreference)) {
                     throw new AdminDoesntExistException("Admin does not exist in the database.");
                 }
             } else {
-                if (!adminPreferenceSession.addAdminPreference(administrator, currentAdminPreference)) {
+                if (!adminPreferenceSession.addAdminPreference(authState.administrator, currentAdminPreference)) {
                     throw new AdminExistsException("Admin already exists in the database.");
                 }
             }
@@ -643,32 +727,14 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     @Override
     public void saveDefaultAdminPreference(final AdminPreference adminPreference) throws AuthorizationDeniedException {
-        adminPreferenceSession.saveDefaultAdminPreference(administrator, adminPreference);
+        adminPreferenceSession.saveDefaultAdminPreference(authState.administrator, adminPreference);
         // Reload preferences
-        currentAdminPreference = adminPreferenceSession.getAdminPreference(administrator);
+        currentAdminPreference = adminPreferenceSession.getAdminPreference(authState.administrator);
         if (currentAdminPreference == null) {
             currentAdminPreference = getDefaultAdminPreference();
         }
         adminsweblanguage = new WebLanguagesImpl(servletContext, globalconfiguration, currentAdminPreference.getPreferedLanguage(),
                 currentAdminPreference.getSecondaryLanguage());
-    }
-
-    /**
-     * Checks if the admin have authorization to view the resource without performing any logging. Used by menu page Does not return false if not
-     * authorized, instead throws an AuthorizationDeniedException.
-     *
-     * @deprecated Don't use as is in a new admin GUI. Use {@link #isAuthorizedNoLogSilent(String...)} instead.
-     *
-     * @return true if is authorized to resource, throws AuthorizationDeniedException if not authorized, never returns false.
-     * @throws AuthorizationDeniedException is not authorized to resource
-     */
-    @Override
-    @Deprecated
-    public boolean isAuthorizedNoLog(final String... resources) throws AuthorizationDeniedException { // still used by JSP/JSF code (viewcertificate.xhtml)
-        if (!authorizationSession.isAuthorizedNoLogging(administrator, resources)) {
-            throw new AuthorizationDeniedException("Not authorized to " + Arrays.toString(resources));
-        }
-        return true;
     }
 
     /**
@@ -679,7 +745,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
      */
     @Override
     public boolean isAuthorizedNoLogSilent(final String... resources) {
-        return authorizationSession.isAuthorizedNoLogging(administrator, resources);
+        return authorizationSession.isAuthorizedNoLogging(authState.administrator, resources);
     }
 
     @Override
@@ -689,12 +755,12 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     @Override
     public String getAdminWebBaseUrl() {
-        return globalconfiguration == null ? null : globalconfiguration.getRelativeUri() + globalconfiguration.getAdminWebPath();
+        return globalconfiguration == null ? null : globalconfiguration.getRelativeUri() + GlobalConfiguration.ADMIN_WEB_PATH;
     }
 
     @Override
     public String getReportsPath() {
-        return globalconfiguration == null ? null : globalconfiguration.getReportsPath();
+        return globalconfiguration == null ? null : GlobalConfiguration.ADMIN_WEB_PATH + "reports";
     }
 
     /* Returns the global configuration */
@@ -703,17 +769,9 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         return globalconfiguration;
     }
 
-    /**
-     * @return Public application base URL (e.g. 'http://localhost:8080/ejbca')
-     */
-    @Override
-    public String getBaseUrlPublic() {
-        return globalconfiguration == null ? null : globalconfiguration.getBaseUrlPublic();
-    }
-
     @Override
     public String getCurrentRemoteIp() {
-        return currentRemoteIp;
+        return authState.currentRemoteIp;
     }
 
     /**
@@ -741,25 +799,26 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         final String theme = currentAdminPreference.getTheme().toLowerCase();
         final String postfix = imagefilename.substring(imagefilename.lastIndexOf('.') + 1);
 
+        final String imagePath = "images";
+
         final String[] filepaths = new String[] {
-                "/" + globalconfiguration.getImagesPath() + "/" + imagefile + "." + theme + "." + prefered + "." + postfix,
-                "/" + globalconfiguration.getImagesPath() + "/" + imagefile + "." + theme + "." + secondary + "." + postfix,
-                "/" + globalconfiguration.getImagesPath() + "/" + imagefile + "." + theme + "." + postfix,
-                "/" + globalconfiguration.getImagesPath() + "/" + imagefile + "." + prefered + "." + postfix,
-                "/" + globalconfiguration.getImagesPath() + "/" + imagefile + "." + secondary + "." + postfix,
+                "/" + imagePath + "/" + imagefile + "." + theme + "." + prefered + "." + postfix,
+                "/" + imagePath + "/" + imagefile + "." + theme + "." + secondary + "." + postfix,
+                "/" + imagePath + "/" + imagefile + "." + theme + "." + postfix,
+                "/" + imagePath + "/" + imagefile + "." + prefered + "." + postfix,
+                "/" + imagePath + "/" + imagefile + "." + secondary + "." + postfix,
         };
         for (final String filepath : filepaths) {
             if (this.getClass().getResourceAsStream(filepath) != null) {
                 return filepath;
             }
         }
-        return "/" + globalconfiguration.getImagesPath() + "/" + imagefile + "." + postfix;
+        return "/" + imagePath + "/" + imagefile + "." + postfix;
     }
 
-    @Deprecated
     @Override
-    public String getImagefileInfix(final String imagefilename) {
-        return getAdminWebBaseUrl() + getImagePath(imagefilename);
+    public String getEditionFolder() {
+        return isRunningEnterprise() ? "EE" : "CE";
     }
 
     @Override
@@ -893,13 +952,13 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     @Override
     public void saveGlobalConfiguration(final GlobalConfiguration gc) throws AuthorizationDeniedException {
-        globalConfigurationSession.saveConfiguration(administrator, gc);
+        globalConfigurationSession.saveConfiguration(authState.administrator, gc);
         reloadGlobalConfiguration();
     }
 
     @Override
     public void saveGlobalConfiguration() throws Exception {
-        globalConfigurationSession.saveConfiguration(administrator, globalconfiguration);
+        globalConfigurationSession.saveConfiguration(authState.administrator, globalconfiguration);
     }
 
     /**
@@ -911,21 +970,21 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public void saveCmpConfiguration(final CmpConfiguration cmpconfiguration) throws AuthorizationDeniedException {
         this.cmpconfiguration = cmpconfiguration;
-        globalConfigurationSession.saveConfiguration(administrator, cmpconfiguration);
+        globalConfigurationSession.saveConfiguration(authState.administrator, cmpconfiguration);
     }
 
     /**
      * Save the given MSAutoEnrollmentConfiguration configuration.
      *
-     * @param msAutoenrollmentConfig A MSAutoEnrollmentConfiguration
+     * @param msAutoEnrollmentConfiguration A MSAutoEnrollmentConfiguration
      * @throws AuthorizationDeniedException if the current admin doesn't have access to global configurations
      */
     @Override
     public void saveMSAutoenrollmentConfiguration(final MSAutoEnrollmentConfiguration msAutoEnrollmentConfiguration) throws AuthorizationDeniedException {
         this.msAutoenrollmentConfig = msAutoEnrollmentConfiguration;
-        globalConfigurationSession.saveConfiguration(administrator, msAutoEnrollmentConfiguration);
+        globalConfigurationSession.saveConfiguration(authState.administrator, msAutoEnrollmentConfiguration);
     }
-    
+
     /**
      * Save the given EST configuration.
      *
@@ -935,7 +994,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public void saveEstConfiguration(final EstConfiguration estconfiguration) throws AuthorizationDeniedException {
         this.estconfiguration = estconfiguration;
-        globalConfigurationSession.saveConfiguration(administrator, estconfiguration);
+        globalConfigurationSession.saveConfiguration(authState.administrator, estconfiguration);
     }
 
     /**
@@ -948,39 +1007,18 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     @Override
     public void reloadAutoenrollmentConfiguration() {
-        msAutoenrollmentConfig = (MSAutoEnrollmentConfiguration) globalConfigurationSession.getCachedConfiguration(MSAutoEnrollmentConfiguration.CONFIGURATION_ID);
+        msAutoenrollmentConfig =  (MSAutoEnrollmentConfiguration) globalConfigurationSession.getCachedConfiguration(MSAutoEnrollmentConfiguration.CONFIGURATION_ID);
     }
-    
+
     @Override
     public void reloadEstConfiguration() {
         estconfiguration = (EstConfiguration) globalConfigurationSession.getCachedConfiguration(EstConfiguration.EST_CONFIGURATION_ID);
     }
 
-    /** @deprecated Since EJBCA 7.0.0. Use CaSession.getCAIdToNameMap instead. */
-    @Override
-    @Deprecated
-    public Map<Integer,String> getCAIdToNameMap() {
-        return caSession.getCAIdToNameMap();
-    }
-
-    /** @deprecated Since EJBCA 7.0.0. Use CaSession.getAuthorizedCaIds instead. */
-    @Override
-    @Deprecated
-    public List<Integer> getAuthorizedCAIds() {
-        return caSession.getAuthorizedCaIds(administrator);
-    }
-
-    /** @deprecated Since EJBCA 7.0.0. Use CaSession.getAuthorizedCaNamesToIds instead. */
-    @Override
-    @Deprecated
-    public TreeMap<String,Integer> getCANames() {
-        return caSession.getAuthorizedCaNamesToIds(administrator);
-    }
-
     @Override
     public TreeMap<String,Integer> getExternalCANames() {
         final TreeMap<String,Integer> ret = new TreeMap<>();
-        for (final CAInfo caInfo : caSession.getAuthorizedCaInfos(administrator)) {
+        for (final CAInfo caInfo : caSession.getAuthorizedCaInfos(authState.administrator)) {
             if (caInfo.getStatus() == CAConstants.CA_EXTERNAL) {
                 ret.put(caInfo.getName(), caInfo.getCAId());
             }
@@ -991,7 +1029,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public TreeMap<String,Integer> getActiveCANames() {
         final TreeMap<String, Integer> ret = new TreeMap<>();
-        final Map<Integer, String> idtonamemap = this.caSession.getActiveCAIdToNameMap(administrator);
+        final Map<Integer, String> idtonamemap = this.caSession.getActiveCAIdToNameMap(authState.administrator);
         for (final Integer id : idtonamemap.keySet()) {
             ret.put(idtonamemap.get(id), id);
         }
@@ -1005,7 +1043,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public TreeMap<String, Integer> getAuthorizedEndEntityCertificateProfileNames() {
         final TreeMap<String,Integer> ret = new TreeMap<>();
-        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(administrator, CertificateConstants.CERTTYPE_ENDENTITY);
+        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(authState.administrator, CertificateConstants.CERTTYPE_ENDENTITY);
 
         final Map<Integer, String> idtonamemap = certificateProfileSession.getCertificateProfileIdToNameMap();
         for (final int id : authorizedIds) {
@@ -1020,18 +1058,18 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public TreeMap<String, Integer> getAuthorizedSubCACertificateProfileNames() {
         final TreeMap<String,Integer> ret = new TreeMap<>();
-        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(administrator, CertificateConstants.CERTTYPE_SUBCA);
+        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(authState.administrator, CertificateConstants.CERTTYPE_SUBCA);
         final Map<Integer, String> idtonamemap = certificateProfileSession.getCertificateProfileIdToNameMap();
         for (final int id : authorizedIds) {
             ret.put(idtonamemap.get(id),id);
         }
         return ret;
     }
-    
+
     @Override
     public TreeMap<String, Integer>  getAuthorizedSshCertificateProfileNames() {
         final TreeMap<String,Integer> ret = new TreeMap<>();
-        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(administrator, CertificateConstants.CERTTYPE_SSH);
+        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(authState.administrator, CertificateConstants.CERTTYPE_SSH);
         final Map<Integer, String> idtonamemap = certificateProfileSession.getCertificateProfileIdToNameMap();
         for (final int id : authorizedIds) {
             ret.put(idtonamemap.get(id),id);
@@ -1042,7 +1080,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public TreeMap<String, Integer>  getAuthorizedItsCertificateProfileNames() {
         final TreeMap<String,Integer> ret = new TreeMap<>();
-        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(administrator, CertificateConstants.CERTTYPE_ITS);
+        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(authState.administrator, CertificateConstants.CERTTYPE_ITS);
         final Map<Integer, String> idtonamemap = certificateProfileSession.getCertificateProfileIdToNameMap();
         for (final int id : authorizedIds) {
             ret.put(idtonamemap.get(id),id);
@@ -1056,21 +1094,21 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public TreeMap<String, Integer> getAuthorizedRootCACertificateProfileNames() {
         final TreeMap<String,Integer> ret = new TreeMap<>();
-        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(administrator, CertificateConstants.CERTTYPE_ROOTCA);
+        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(authState.administrator, CertificateConstants.CERTTYPE_ROOTCA);
         final Map<Integer, String> idtonamemap = certificateProfileSession.getCertificateProfileIdToNameMap();
         for (final int id : authorizedIds) {
             ret.put(idtonamemap.get(id),id);
         }
         return ret;
     }
-    
+
     /**
      * Returns authorized ITS CA certificate profile names as a treemap of name (String) -> id (Integer)
      */
     @Override
     public TreeMap<String, Integer> getAuthorizedItsCACertificateProfileNames() {
         final TreeMap<String,Integer> ret = new TreeMap<>();
-        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(administrator, CertificateConstants.CERTTYPE_ITS);
+        final List<Integer> authorizedIds = certificateProfileSession.getAuthorizedCertificateProfileIds(authState.administrator, CertificateConstants.CERTTYPE_ITS);
         final Map<Integer, String> idtonamemap = certificateProfileSession.getCertificateProfileIdToNameMap();
         for (final int id : authorizedIds) {
             ret.put(idtonamemap.get(id),id);
@@ -1117,7 +1155,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     public TreeMap<String,Integer> getAuthorizedPublisherNamesAndIds() {
         final TreeMap<String,Integer> result = new TreeMap<>();
         final Map<Integer, String> idToNameMap = publisherSession.getPublisherIdToNameMap();
-        for(final int id : caAdminSession.getAuthorizedPublisherIds(administrator)) {
+        for(final int id : caAdminSession.getAuthorizedPublisherIds(authState.administrator)) {
             if (idToNameMap.get(id) == null) {
                 log.warn("Publisher with ID " + id + " exists but can not be accessed. There may be a duplicate name. Please rename or delete.");
                 continue; // prevent NPE below
@@ -1136,16 +1174,13 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     public Map<Integer, String> getPublisherIdToNameMapByValue() {
         final Map<Integer,String> publisheridtonamemap = publisherSession.getPublisherIdToNameMap();
         final List<Map.Entry<Integer, String>> publisherIdToNameMapList = new LinkedList<>(publisheridtonamemap.entrySet());
-        publisherIdToNameMapList.sort(new Comparator<Entry<Integer, String>>() {
-            @Override
-            public int compare(final Entry<Integer, String> o1, final Entry<Integer, String> o2) {
-                if (o1 == null) {
-                    return o2 == null ? 0 : -1;
-                } else if (o2 == null) {
-                    return 1;
-                }
-                return o1.getValue().compareToIgnoreCase(o2.getValue());
+        publisherIdToNameMapList.sort((o1, o2) -> {
+            if (o1 == null) {
+                return o2 == null ? 0 : -1;
+            } else if (o2 == null) {
+                return 1;
             }
+            return o1.getValue().compareToIgnoreCase(o2.getValue());
         });
         final Map<Integer, String> sortedMap = new LinkedHashMap<>();
         for (final Map.Entry<Integer, String> entry : publisherIdToNameMapList) {
@@ -1159,13 +1194,13 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
      */
     @Override
     public TreeMap<String, String> getAuthorizedEndEntityProfileNames(final String endentityAccessRule) {
-        final RAAuthorization raAuthorization = new RAAuthorization(administrator, globalConfigurationSession, authorizationSession, caSession, endEntityProfileSession);
+        final RAAuthorization raAuthorization = new RAAuthorization(authState.administrator, globalConfigurationSession, authorizationSession, caSession, endEntityProfileSession);
         return raAuthorization.getAuthorizedEndEntityProfileNames(endentityAccessRule);
     }
 
     @Override
     public AuthenticationToken getAdminObject() {
-        return this.administrator;
+        return authState.administrator;
     }
 
     /**
@@ -1307,19 +1342,19 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                     localhostName = host;
                 } else {
                     if (checkHost(host, excludeActiveCryptoTokens)) {
-                        succeededHost.append(' ').append(host);
+                        succeededHost.append(SINGLE_SPACE_CHAR).append(host);
                     } else {
-                        failedHosts.append(' ').append(host);
+                        failedHosts.append(SINGLE_SPACE_CHAR).append(host);
                     }
                 }
             }
         }
-        succeededHost.append(' ').append(localhostName);
+        succeededHost.append(SINGLE_SPACE_CHAR).append(localhostName);
         // Invalidate local GUI cache
-        initialized = false;
+        authState.initialized = false;
         if (failedHosts.length() > 0) {
             // The below will print hosts starting with a blank (space), but it's worth it to not have to consider error handling if toString is empty
-            throw new CacheClearException("Failed to clear cache on hosts (" + failedHosts.toString() + "), but succeeded on (" + succeededHost.toString() + ").");
+            throw new CacheClearException("Failed to clear cache on hosts (" + failedHosts + "), but succeeded on (" + succeededHost + ").");
         }
         if (log.isTraceEnabled()) {
             log.trace("<clearClusterCache");
@@ -1346,6 +1381,11 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                 final int responseCode = con.getResponseCode();
                 if (responseCode == HttpURLConnection.HTTP_OK) {
                     return true;
+                } else if(responseCode == HttpURLConnection.HTTP_MOVED_TEMP || 
+                        responseCode == HttpURLConnection.HTTP_MOVED_PERM) { 
+                    // only happens if redirect is https
+                    // https redirects may be setup by wildfly filters or (reverse-)proxies
+                    return followHttpsRedirect(con.getHeaderField("Location"), 0, hostname);
                 }
                 log.info("Failed to clear caches for host: " + hostname + ", responseCode=" + responseCode);
             } catch (final IOException e) {
@@ -1355,6 +1395,51 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
             log.info("Not clearing cache for host with empty hostname.");
         }
         return false;
+    }
+
+    private boolean followHttpsRedirect(String redirectUri, int redirectAttempt, String hostname) {
+
+        if(StringUtils.isBlank(redirectUri)) {
+            return false;
+        }
+        SSLContext context = null;
+        try {
+            context = SSLContext.getInstance("TLS");
+            context.init(null, new TrustManager[] { new X509TrustManagerAcceptAll() }, null);
+        } catch (NoSuchAlgorithmException | KeyManagementException e) {
+            throw new IllegalStateException(e);
+        }
+
+        HttpsURLConnection conn = null;
+        try {
+            URL url = new URL(redirectUri);
+            conn = (HttpsURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setSSLSocketFactory(context.getSocketFactory());
+            conn.setHostnameVerifier(new HostnameVerifier() {
+                @Override
+                public boolean verify(String arg0, SSLSession arg1) {
+                    return true;
+                }
+            });
+            conn.connect();
+
+            int responseCode = conn.getResponseCode();
+            log.info("Cache clearance redirect attempt: " + redirectAttempt  + " at: " + redirectUri + 
+                                    " response: " + responseCode);
+            if (responseCode == HttpURLConnection.HTTP_OK) {
+                return true;
+            } else if((responseCode == HttpURLConnection.HTTP_MOVED_TEMP || 
+                responseCode == HttpURLConnection.HTTP_MOVED_PERM) && redirectAttempt < 3) {
+                return followHttpsRedirect(conn.getHeaderField("Location"), redirectAttempt+1, hostname);
+            }
+        } catch (IOException e) {
+            log.error("Cache clearance redirect attempt failed with exception: " + e.getMessage());
+        }
+
+        log.info("Failed to clear caches for host: " + hostname);
+        return false;
+
     }
 
     /** @return true if the provided hostname matches the name reported by the system for localhost */
@@ -1406,7 +1491,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         }
         reloadCmpConfiguration();
         cmpConfigForEdit = new CmpConfiguration();
-        cmpConfigForEdit.setAliasList(new LinkedHashSet<String>());
+        cmpConfigForEdit.setAliasList(new LinkedHashSet<>());
         cmpConfigForEdit.addAlias(alias);
         for(final String key : CmpConfiguration.getAllAliasKeys(alias)) {
             final String value = cmpconfiguration.getValue(key, alias);
@@ -1511,7 +1596,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                 subjectDnToCaNameMap.put(caInfo.getSubjectDN(), caInfo.getName());
             }
         }
-        final Set<Integer> authorizedProfileIds = new HashSet<>(endEntityProfileSession.getAuthorizedEndEntityProfileIds(administrator, ""));
+        final Set<Integer> authorizedProfileIds = new HashSet<>(endEntityProfileSession.getAuthorizedEndEntityProfileIds(authState.administrator, ""));
         //Exclude all aliases which refer to CAs that current admin doesn't have access to
         aliasloop: for (final String alias : new ArrayList<>(cmpConfiguration.getAliasList())) {
             //Collect CA names
@@ -1532,7 +1617,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                 }
                 final String eeProfileIdString = cmpconfiguration.getRAEEProfile(alias);
                 // If value is set to KeyId we will not hide it, because it can be any EE profile
-                if (!StringUtils.equals(CmpConfiguration.PROFILE_USE_KEYID, eeProfileIdString)) {
+                if (!Strings.CS.equals(CmpConfiguration.PROFILE_USE_KEYID, eeProfileIdString)) {
                     if (eeProfileIdString != null && endEntityProfileSession.getEndEntityProfile(Integer.valueOf(eeProfileIdString)) != null) {
                         if (!authorizedProfileIds.contains(Integer.valueOf(eeProfileIdString))) {
                             if (log.isDebugEnabled()) {
@@ -1547,12 +1632,12 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                 }
                 //Certificate Profiles are tested implicitly, since we can't choose any CP which isn't part of the EEP, and we can't choose the EEP if we don't have access to its CPs.
             }
-            final TreeMap<String, Integer> caNameToIdMap = caSession.getAuthorizedCaNamesToIds(administrator);
+            final TreeMap<String, Integer> caNameToIdMap = caSession.getAuthorizedCaNamesToIds(authState.administrator);
             for (final String caName : caNames) {
                 if(caName != null) { //CA might have been removed
                     final Integer caId = caNameToIdMap.get(caName);
                     if (caId != null) {
-                        if (!caSession.authorizedToCANoLogging(administrator, caId)) {
+                        if (!caSession.authorizedToCANoLogging(authState.administrator, caId)) {
                             if (log.isDebugEnabled()) {
                                 log.debug("CMP alias " + alias + " hidden because admin lacks access to CA rule: " + StandardRules.CAACCESS.resource()
                                         + caNameToIdMap.get(caName));
@@ -1578,7 +1663,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
      */
     @Override
     public Map<String, String> getAuthorizedEEProfileNamesAndIds(final String endEntityAccessRule) {
-        final RAAuthorization raAuthorization = new RAAuthorization(administrator, globalConfigurationSession, authorizationSession, caSession, endEntityProfileSession);
+        final RAAuthorization raAuthorization = new RAAuthorization(authState.administrator, globalConfigurationSession, authorizationSession, caSession, endEntityProfileSession);
         final TreeMap<String, String> authorizedEEProfileNamesAndIds = new TreeMap<>(
                 raAuthorization.getAuthorizedEndEntityProfileNames(endEntityAccessRule));
         // Add KeyId option. If used, extract the EE profile name from the senderKID field of the CMP request.
@@ -1590,7 +1675,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     @Override
     public Map<String, String> getAuthorizedEEProfilesAndIdsNoKeyId(final String endEntityAccessRule) {
-        final RAAuthorization raAuthorization = new RAAuthorization(administrator, globalConfigurationSession, authorizationSession, caSession, endEntityProfileSession);
+        final RAAuthorization raAuthorization = new RAAuthorization(authState.administrator, globalConfigurationSession, authorizationSession, caSession, endEntityProfileSession);
         return new TreeMap<>(raAuthorization.getAuthorizedEndEntityProfileNames(endEntityAccessRule));
     }
 
@@ -1600,14 +1685,13 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
      * @param endEntityProfileId the id of an end entity profile
      * @return a sorted list of certificate authorities for the specified end entity profile
      * @throws NumberFormatException if the end entity profile id is not a number
-     * @throws CADoesntExistsException if the certificate authority pointed to by an end entity profile does not exist
      * @throws AuthorizationDeniedException if we were denied access control
      */
     @Override
     public Collection<String> getAvailableCAsOfEEProfile(final String endEntityProfileId)
-            throws NumberFormatException, CADoesntExistsException, AuthorizationDeniedException {
-        if (StringUtils.equals(endEntityProfileId, CmpConfiguration.PROFILE_USE_KEYID)) {
-            final List<String> certificateAuthorities = new ArrayList<>(getCANames().keySet());
+            throws NumberFormatException, AuthorizationDeniedException {
+        if (Strings.CS.equals(endEntityProfileId, CmpConfiguration.PROFILE_USE_KEYID)) {
+            final List<String> certificateAuthorities = new ArrayList<>(caSession.getAuthorizedCaNamesToIds(authState.administrator).keySet());
             return addKeyIdAndSort(certificateAuthorities);
         }
         final EndEntityProfile endEntityProfile = endEntityProfileSession.getEndEntityProfile(Integer.valueOf(endEntityProfileId));
@@ -1617,12 +1701,12 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         final Collection<Integer> certificateAuthorityIds = endEntityProfile.getAvailableCAs();
         if (certificateAuthorityIds.contains(CAConstants.ALLCAS)) {
             // End entity contains "Any CA"
-            final List<String> certificateAuthorities = new ArrayList<>(getCANames().keySet());
+            final List<String> certificateAuthorities = new ArrayList<>(caSession.getAuthorizedCaNamesToIds(authState.administrator).keySet());
             return addKeyIdAndSort(certificateAuthorities);
         }
         final List<String> certificateAuthorities = new ArrayList<>();
         for (final int id : certificateAuthorityIds) {
-            final CACommon ca = caSession.getCANoLog(administrator, id, null);
+            final CACommon ca = caSession.getCANoLog(authState.administrator, id, null);
             certificateAuthorities.add(ca.getName());
         }
         return addKeyIdAndSort(certificateAuthorities);
@@ -1636,8 +1720,8 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
      */
     @Override
     public Collection<String> getAvailableCertProfilesOfEEProfile(final String endEntityProfileId) {
-        if (StringUtils.equals(endEntityProfileId, CmpConfiguration.PROFILE_USE_KEYID)) {
-            final List<Integer> allCertificateProfileIds = certificateProfileSession.getAuthorizedCertificateProfileIds(administrator, 0);
+        if (Strings.CS.equals(endEntityProfileId, CmpConfiguration.PROFILE_USE_KEYID)) {
+            final List<Integer> allCertificateProfileIds = certificateProfileSession.getAuthorizedCertificateProfileIds(authState.administrator, 0);
             final List<String> allCertificateProfiles = new ArrayList<>(allCertificateProfileIds.size());
             for (final int id : allCertificateProfileIds) {
                 allCertificateProfiles.add(certificateProfileSession.getCertificateProfileName(id));
@@ -1702,26 +1786,18 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         return entries;
     }
 
-    /** @deprecated Since EJBCA 7.0.0. Use CaSession.getAuthorizedCaNamesToIds instead. */
-    @Override
-    @Deprecated
-    public TreeMap<String, Integer> getCAOptions() {
-        return getCANames();
-    }
-
     /**
      * Gets the list of CA names by the list of CA IDs.
      * @param idString the semicolon separated list of CA IDs.
      * @return the list of CA names as semicolon separated String.
      * @throws NumberFormatException if a CA ID could not be parsed.
-     * @throws AuthorizationDeniedException if authorization was denied.
      */
     @Override
-    public String getCaNamesString(final String idString) throws NumberFormatException, AuthorizationDeniedException {
-        final TreeMap<String, Integer> availableCas = getCAOptions();
+    public String getCaNamesString(final String idString) throws NumberFormatException {
+        final TreeMap<String, Integer> availableCas = caSession.getAuthorizedCaNamesToIds(authState.administrator);
         final List<String> result = new ArrayList<>();
         if (StringUtils.isNotBlank(idString)) {
-            for (final String id : idString.split(";")) {
+            for (final String id : idString.split(SEMICOLON)) {
                 if (availableCas.containsValue(Integer.valueOf(id))) {
                     for (final Entry<String,Integer> entry : availableCas.entrySet()) {
                         if (entry.getValue() != null && entry.getValue().equals( Integer.valueOf(id))) {
@@ -1731,7 +1807,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                 }
             }
         }
-        return StringUtils.join(result, ";");
+        return StringUtils.join(result, SEMICOLON);
     }
 
     /** @return true if we are running in the enterprise mode otherwise false. */
@@ -1743,12 +1819,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     /** @return true if we are running an EJBCA build that has CA functionality enabled. */
     @Override
     public boolean isRunningBuildWithCA() {
-        try {
-            Class.forName("org.cesecore.certificates.ca.X509CAImpl");
-            return true;
-        } catch (ClassNotFoundException e) {
-            return false;
-        }
+        return isRunningBuildWith("org.cesecore.certificates.ca.X509CAImpl");
     }
 
     /** @return true if we are running an EJBCA build that has RA functionality enabled.
@@ -1759,8 +1830,18 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
      * */
     @Override
     public boolean isRunningBuildWithRA() {
+        return isRunningBuildWith("org.ejbca.peerconnector.ra.RaMasterApiPeerImpl");
+    }
+
+    /** @return true if we are running EJBCA build that has VA functionality enabled. */
+    @Override
+    public boolean isRunningBuildWithVA() {
+        return isRunningBuildWithCA() || !isRunningBuildWithRA();
+    }
+
+    private static boolean isRunningBuildWith(String className) {
         try {
-            Class.forName("org.ejbca.peerconnector.ra.RaMasterApiPeerImpl");
+            Class.forName(className);
             return true;
         } catch (ClassNotFoundException e) {
             return false;
@@ -1779,7 +1860,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         }
         return msAutoenrollmentConfig;
     }
-    
+
     /**
      * Merges together an alias from the editing clone into the proper configuration cache and saves it to the database.
      *
@@ -1857,7 +1938,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         globalConfigurationSession.flushConfigurationCache(MSAutoEnrollmentConfiguration.CONFIGURATION_ID);
         reloadAutoenrollmentConfiguration();
     }
-    
+
     @Override
     public EstConfiguration getEstConfiguration() {
         if (estconfiguration == null) {
@@ -1867,7 +1948,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         //Clear EST config of unauthorized aliases (aliases referring to CA, EEP or CPs that the current admin doesn't have access to)
         return clearEstConfigurationFromUnauthorizedAliases(estconfiguration);
     }
-    
+
     /**
      * Returns a clone of the current EstConfiguration containing only the given alias. Also caches the clone locally.
      *
@@ -1882,7 +1963,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
         }
         reloadEstConfiguration();
         estConfigForEdit = new EstConfiguration();
-        estConfigForEdit.setAliasList(new LinkedHashSet<String>());
+        estConfigForEdit.setAliasList(new LinkedHashSet<>());
         estConfigForEdit.addAlias(alias);
         for(final String key : EstConfiguration.getAllAliasKeys(alias)) {
             final String value = estconfiguration.getValue(key, alias);
@@ -1984,7 +2065,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
             Integer caId = 0;
             // To be backward compatible with EJBCA 6.11, where this was stored as the name instead of ID, we make it possible to use both. See ECA-6556
             final String defaultCAIDStr = estConfiguration.getDefaultCAID(alias);
-            if (NumberUtils.isNumber(defaultCAIDStr)) {
+            if (NumberUtils.isCreatable(defaultCAIDStr)) {
                 caId = Integer.valueOf(defaultCAIDStr);
             } else if (StringUtils.isNotEmpty(defaultCAIDStr)) {
                 // We have a caName, and want the Id
@@ -2002,7 +2083,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
                 }
             }
             if (caId != 0) {
-                if (!caSession.authorizedToCANoLogging(administrator, caId)) {
+                if (!caSession.authorizedToCANoLogging(authState.administrator, caId)) {
                     if (log.isDebugEnabled()) {
                         log.debug("EST alias " + alias + " hidden because admin lacks access to CA rule: " + StandardRules.CAACCESS.resource() + caId);
                     }
@@ -2035,7 +2116,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     @Override
     public void saveAvailableExtendedKeyUsagesConfiguration(final AvailableExtendedKeyUsagesConfiguration ekuConfig) throws AuthorizationDeniedException {
-        globalConfigurationSession.saveConfiguration(administrator, ekuConfig);
+        globalConfigurationSession.saveConfiguration(authState.administrator, ekuConfig);
         availableExtendedKeyUsagesConfig = ekuConfig;
     }
 
@@ -2044,22 +2125,13 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     //*************************************************
     @Override
     public OAuthConfiguration getOAuthConfiguration() {
-        if (oAuthConfiguration == null) {
-            reloadOAuthConfiguration();
-        }
-        return oAuthConfiguration;
-    }
-
-    @Override
-    public void reloadOAuthConfiguration() {
-        oAuthConfiguration = (OAuthConfiguration) globalConfigurationSession
+        return (OAuthConfiguration) globalConfigurationSession
                 .getCachedConfiguration(OAuthConfiguration.OAUTH_CONFIGURATION_ID);
     }
 
     @Override
     public void saveOAuthConfiguration(final OAuthConfiguration oAuthConfig) throws AuthorizationDeniedException {
-        globalConfigurationSession.saveConfiguration(administrator, oAuthConfig);
-        oAuthConfiguration = oAuthConfig;
+        globalConfigurationSession.saveConfiguration(authState.administrator, oAuthConfig);
     }
     //*************************************************
     //      External Account Binding  configurations
@@ -2081,7 +2153,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
 
     @Override
     public void saveEABConfiguration(EABConfiguration eabConfiguration) throws AuthorizationDeniedException {
-        globalConfigurationSession.saveConfiguration(administrator, eabConfiguration);
+        globalConfigurationSession.saveConfiguration(authState.administrator, eabConfiguration);
         this.eabConfiguration = eabConfiguration;
     }
 
@@ -2107,7 +2179,7 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
     @Override
     public void saveAvailableCustomCertExtensionsConfiguration(final AvailableCustomCertificateExtensionsConfiguration cceConfig)
             throws AuthorizationDeniedException {
-        globalConfigurationSession.saveConfiguration(administrator, cceConfig);
+        globalConfigurationSession.saveConfiguration(authState.administrator, cceConfig);
         availableCustomCertExtensionsConfig = cceConfig;
     }
 
@@ -2129,6 +2201,47 @@ public class EjbcaWebBeanImpl implements EjbcaWebBean {
             }
         }
         return peerConnectorPresent.booleanValue();
+    }
+
+    public boolean getRenderPublicAccessRemoval() {
+        if (!isAuthorizedNoLogSilent(new String[]{String.valueOf(StandardRules.ROLE_ROOT)})) {
+            return false;
+        }
+
+        List<RoleMember> members;
+        try {
+            RoleDataDto superAdminRole = roleSession.getRole(authState.administrator, null, SUPERADMIN_ROLE);
+            if (Objects.isNull(superAdminRole)) {
+                return false;
+            }
+            List<RoleDataDto> currentUserRoles = roleSession.getRolesAuthenticationTokenIsMemberOf(authState.administrator);
+            boolean isSuperAdmin = currentUserRoles.stream().anyMatch(role -> role.equals(superAdminRole));
+            if (!isSuperAdmin) {
+                return false;
+            }
+            members = roleMemberSession.getRoleMembersByRoleId(authState.administrator,superAdminRole.id());
+        } catch (AuthorizationDeniedException e) {
+            return false;
+        }
+        boolean hasPublicAccessMember = false;
+        if(members.size() > 0) {
+            hasPublicAccessMember = members.stream().anyMatch(member -> member.getTokenType().equals(PUBLIC_ACCESS_AUTHENTICATION_TOKEN));
+        }
+        return hasPublicAccessMember;
+    }
+
+    public void removePublicAccessRoleMember() throws AuthorizationDeniedException {
+        RoleDataDto superAdminRole = roleSession.getRole(authState.administrator, null, SUPERADMIN_ROLE);
+        List<RoleMember> members = roleMemberSession.getRoleMembersByRoleId(authState.administrator,superAdminRole.id());
+
+        List<Integer> publicAccessMembers = members.stream()
+            .filter(member -> member.getTokenType().equals(PUBLIC_ACCESS_AUTHENTICATION_TOKEN))
+            .map(member -> member.getId())
+            .collect(Collectors.toList());
+
+        for (int member: publicAccessMembers) {
+            roleMemberSession.remove(authState.administrator, member);
+        }
     }
 
 }

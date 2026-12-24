@@ -12,19 +12,12 @@
  *************************************************************************/
 package org.ejbca.core.ejb.authentication.cli;
 
-import java.security.NoSuchAlgorithmException;
 import java.security.Principal;
 import java.security.SecureRandom;
 import java.util.AbstractMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-
-import javax.annotation.PostConstruct;
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
-import javax.ejb.TransactionAttribute;
-import javax.ejb.TransactionAttributeType;
 
 import org.apache.log4j.Logger;
 import org.cesecore.audit.enums.EventStatus;
@@ -34,8 +27,8 @@ import org.cesecore.audit.log.SecurityEventsLoggerSessionLocal;
 import org.cesecore.authentication.tokens.AuthenticationSubject;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authentication.tokens.UsernamePrincipal;
+import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.jndi.JndiConstants;
 import org.ejbca.config.EjbcaConfiguration;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.ejb.audit.enums.EjbcaServiceTypes;
@@ -46,15 +39,23 @@ import org.ejbca.core.model.ra.NotFoundException;
 import org.ejbca.util.crypto.BCrypt;
 import org.ejbca.util.crypto.SupportedPasswordHashAlgorithm;
 
+import com.keyfactor.util.RandomHelper;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
+import jakarta.ejb.TransactionAttribute;
+import jakarta.ejb.TransactionAttributeType;
+
+
 /**
  * This session bean provides authentication for CLI users. Notable features are that it interfaces against the
  * CliAuthenticationTokenReferenceRegistry to register tokens so that they are single use only, and in order to avoid sending passwords or password
  * hashes in cleartext over remote connections.
  * 
- * @version $Id$
- * 
+ *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CliAuthenticationProviderSessionRemote")
+@Stateless
 @TransactionAttribute(TransactionAttributeType.SUPPORTS)
 public class CliAuthenticationProviderSessionBean implements CliAuthenticationProviderSessionLocal, CliAuthenticationProviderSessionRemote {
 
@@ -75,12 +76,10 @@ public class CliAuthenticationProviderSessionBean implements CliAuthenticationPr
     private SecurityEventsLoggerSessionLocal securityEventsLoggerSession;
     
     @PostConstruct
-    public void initialize() throws RuntimeException {
-        try {
-            randomGenerator = SecureRandom.getInstance("SHA1PRNG");
-        } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException(e);
-        }
+    public void initialize() {
+        final String algorithm = CesecoreConfiguration.getCaSerialNumberAlgorithm();
+        randomGenerator = RandomHelper.getInstance(algorithm);
+
     }
 
     @Override
@@ -113,6 +112,7 @@ public class CliAuthenticationProviderSessionBean implements CliAuthenticationPr
             }
 
             try {               
+                //Supported to allow for CLI users created back in 5.0
                 AbstractMap.SimpleEntry<String, SupportedPasswordHashAlgorithm> passwordAndAlgorithm = endEntityAccessSession
                         .getPasswordAndHashAlgorithmForUser(usernamePrincipal.getName());
                 CliAuthenticationToken result = new CliAuthenticationToken(usernamePrincipal, passwordAndAlgorithm.getKey(),
@@ -122,9 +122,7 @@ public class CliAuthenticationProviderSessionBean implements CliAuthenticationPr
                     log.debug("User " + usernamePrincipal.getName() + " authenticated.");
                 }
                 /*
-                 * It is imperative that a cloned version of the
-                 * CliAuthenticationToken is returned, not containing the SHA1
-                 * hash.
+                 * It is imperative that a cloned version of the CliAuthenticationToken is returned, not containing the SHA1 hash.
                  */
                 return result.clone();
             } catch (NotFoundException e) {         

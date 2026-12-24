@@ -12,35 +12,42 @@
  *************************************************************************/
 package org.ejbca.ra;
 
+import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
-import org.apache.commons.lang.StringUtils;
+import com.keyfactor.util.certificate.DnComponents;
+
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x500.X500NameStyle;
 import org.cesecore.certificates.util.DNFieldExtractor;
-import org.cesecore.certificates.util.DnComponents;
-import org.cesecore.util.CeSecoreNameStyle;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile;
 import org.ejbca.core.model.ra.raadmin.EndEntityProfile.Field;
+import org.ejbca.util.CeSecoreNameStyleEnumSingleton;
 
 /**
  * Represents two APIs: list (needed for JSF) and map
  * for the DN fields of the specified end entity profile. It is
  * extended by Subject DN, SubjectAlternateName and Subject Directory Attributes
  */
-public abstract class RaAbstractDn {
+public abstract class RaAbstractDn implements Serializable {
+    private static final long serialVersionUID = 263071874125880307L;
 
     private static final Logger log = Logger.getLogger(RaAbstractDn.class);
     
     private final Collection<EndEntityProfile.FieldInstance> requiredFieldInstances = new ArrayList<>();
     private final Collection<EndEntityProfile.FieldInstance> optionalFieldInstances = new ArrayList<>();
+    private final Collection<EndEntityProfile.FieldInstance> fullListOfInstances = new ArrayList<>();
+    
+    // we use a "provider" here because X500NameStyle isn't serializable
+    private NameStyleProvider nameStyleProvider = () -> CeSecoreNameStyleEnumSingleton.CE_SECORE_NAME_STYLE.getStyle();
 
     private final Map<String, Map<Integer, EndEntityProfile.FieldInstance>> fieldInstancesMap = new HashMap<>();
     protected String value;
-    protected X500NameStyle nameStyle = CeSecoreNameStyle.INSTANCE;
     protected boolean ldapOrder = true;
 
     /**
@@ -51,7 +58,7 @@ public abstract class RaAbstractDn {
     /**
      * @return one of the DnComponents.getDnProfileFields, DnComponents.getAltNameFields() or DnComponents.getDirAttrFields
      */
-    protected abstract ArrayList<String> getAbstractDnFields();
+    protected abstract List<String> getAbstractDnFields();
     
     /**
      * Intended to be used for Subject DN: ;
@@ -74,7 +81,7 @@ public abstract class RaAbstractDn {
         }
         for (final String key : getAbstractDnFields()) {
             final Field field = endEntityProfile.new Field(key);
-            fieldInstancesMap.put(key, new HashMap<Integer, EndEntityProfile.FieldInstance>());
+            fieldInstancesMap.put(key, new HashMap<>());
             for (final EndEntityProfile.FieldInstance fieldInstance : field.getInstances()) {
                 if (dnFieldExtractor!=null) {
                     fieldInstance.setValue(dnFieldExtractor.getField(DnComponents.profileIdToDnId(fieldInstance.getProfileId()), fieldInstance.getNumber()));
@@ -84,6 +91,7 @@ public abstract class RaAbstractDn {
                 } else {
                     optionalFieldInstances.add(fieldInstance);
                 }
+                fullListOfInstances.add(fieldInstance);
                 fieldInstancesMap.get(key).put(fieldInstance.getNumber(), fieldInstance);
             }
         }
@@ -110,7 +118,7 @@ public abstract class RaAbstractDn {
         Collection<EndEntityProfile.FieldInstance> allFieldInstances = new ArrayList<>();
         allFieldInstances.addAll(requiredFieldInstances);
         allFieldInstances.addAll(optionalFieldInstances);
-        
+
         return allFieldInstances;
     }
 
@@ -126,9 +134,6 @@ public abstract class RaAbstractDn {
      */
     public void update() {
         StringBuilder dn = new StringBuilder();
-        Collection<EndEntityProfile.FieldInstance> fullListOfInstances = new ArrayList<>();
-        fullListOfInstances.addAll(requiredFieldInstances);
-        fullListOfInstances.addAll(optionalFieldInstances);
         
         for (EndEntityProfile.FieldInstance fieldInstance : fullListOfInstances) {
             if (fieldInstance != null) {
@@ -159,7 +164,7 @@ public abstract class RaAbstractDn {
      * @see RaAbstractDn.update()
      */
     public String getValue() {
-        if(value == null){
+        if (value == null) {
             update();
         }
         return value;
@@ -193,18 +198,16 @@ public abstract class RaAbstractDn {
         this.ldapOrder = ldapOrder;
     }
 
-    /**
-     * @return the nameStyle
-     */
-    public X500NameStyle getNameStyle() {
-        return nameStyle;
-    }
 
-    /**
-     * @param nameStyle the nameStyle to set
-     */
-    public void setNameStyle(X500NameStyle nameStyle) {
-        this.nameStyle = nameStyle;
+    public X500NameStyle getNameStyle() {
+        return nameStyleProvider.get();
+    }
+    
+    public void setNameStyleProvider(NameStyleProvider nameStyleProvider) {
+        this.nameStyleProvider = nameStyleProvider;
+    }    
+
+    interface NameStyleProvider extends java.util.function.Supplier<X500NameStyle>, Serializable {
     }
 
 }

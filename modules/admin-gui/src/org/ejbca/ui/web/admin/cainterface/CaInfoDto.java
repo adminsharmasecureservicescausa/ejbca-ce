@@ -12,22 +12,39 @@
  *************************************************************************/
 package org.ejbca.ui.web.admin.cainterface;
 
-import org.apache.commons.lang.StringUtils;
+import java.io.Serializable;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import com.keyfactor.util.StringTools;
+
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.tuple.MutablePair;
+import org.apache.commons.lang3.tuple.MutableTriple;
+import org.cesecore.certificates.KeyEncryptionPaddingAlgorithm;
 import org.cesecore.certificates.ca.CAInfo;
+import org.cesecore.certificates.ca.KeepExpiredCertsOnCrlFormat;
 import org.cesecore.certificates.ca.catoken.CAToken;
+import org.cesecore.certificates.ca.kfenroll.ProxyCaInfo;
+import org.cesecore.util.ConverterUtils;
 import org.cesecore.util.SimpleTime;
-import org.cesecore.util.StringTools;
-import org.ejbca.ui.web.admin.ca.EditCaUtil;
 
 /**
  * Wrapper class for holding CaInfo properties.
  */
-public class CaInfoDto {
-    
+public class CaInfoDto implements Serializable {
+
+    private static final long serialVersionUID = 8205287605160605300L;
+
     private String caName;
     private String signatureAlgorithmParam = StringUtils.EMPTY;
-    private String signKeySpec = EditCaUtil.DEFAULT_KEY_SIZE;
+    private String alternativeSignatureAlgorithmParam = StringUtils.EMPTY;
     private int keySequenceFormat = StringTools.KEY_SEQUENCE_FORMAT_NUMERIC;
+    private KeyEncryptionPaddingAlgorithm keyEncryptionPaddingAlgorithm = KeyEncryptionPaddingAlgorithm.RSA_OAEP;
     private String keySequence = CAToken.DEFAULT_KEYSEQUENCE;
     private int caType = CAInfo.CATYPE_X509;
     private String caSubjectDN;
@@ -38,12 +55,15 @@ public class CaInfoDto {
     private String caSerialNumberOctetSize;
     private String caEncodedValidity;
     private boolean doEnforceUniqueSubjectDNSerialnumber;
+    private boolean doEnforceNameConstraints = true; // Since EJBCA 9.4, default to true
     private boolean useCertReqHistory;
     private boolean finishUser = true; // Default
     private boolean useUserStorage = true;
     private boolean useCertificateStorage = true;
     private boolean acceptRevocationsNonExistingEntry;
     private boolean doPreProduceOcspResponses = false;
+    private boolean addCompromisedKeysToBlockList = false;
+    private boolean doPreProduceOcspResponseUponIssuanceAndRevocation = false;
     private boolean doStoreOcspResponsesOnDemand = false;
     private String caSubjectAltName;
     private String policyId;
@@ -66,14 +86,16 @@ public class CaInfoDto {
     private boolean useCrlDistributiOnPointOnCrl;
     private boolean crlDistributionPointOnCrlCritical;
     private boolean includeInHealthCheck;
-    private boolean serviceCmsActive;
     private String sharedCmpRaSecret = StringUtils.EMPTY;
-    private boolean keepExpiredOnCrl;
+    private boolean keepExpiredCertsOnCrl = false;
+    private int keepExpiredCertsOnCrlFormat = KeepExpiredCertsOnCrlFormat.CA_DATE.getValue();
+    private long keepExpiredCertsOnCrlDate = 0L;
     private boolean usePartitionedCrl;
     private int crlPartitions;
     private int suspendedCrlPartitions;
     private String cryptoTokenIdParam = StringUtils.EMPTY;
     private String cryptoTokenCertSignKey = StringUtils.EMPTY; // Initialize to empty
+    private String cryptoTokenAlternativeCertSignKey = StringUtils.EMPTY; // Initialize to empty
     private String cryptoTokenDefaultKey = StringUtils.EMPTY; // Initialize to empty
     private String selectedKeyEncryptKey = StringUtils.EMPTY; // Initialize to empty
     private String testKey = StringUtils.EMPTY; // Initialize to empty;
@@ -86,17 +108,30 @@ public class CaInfoDto {
     private String crlCaOverlapTime;
     private String crlCaDeltaCrlPeriod;
     private boolean generateCrlUponRevocation = false;
+    private boolean allowChangingRevocationReason = false;
+    private boolean allowInvalidityDate = false;
     private String requestPreProcessor;
-    
+    private Map<String, List<String>> alternateCertificateChains;
+
     //cits
     private String certificateId;
     private String region;
-    
-    long getDeltaCrlPeriod() {
+
+    //proxy-ca
+    private String upstreamUrl;
+    private String oauthTokenUrl;
+    private String oauthClientName;
+    private String oauthClientSecret;
+    private List<MutableTriple<Boolean, String, String>> headers;
+    private String upstreamCa;
+    private String upstreamTemplate;
+    private String sansJson; // Subject Attribute Names in JSON format for Upstream CA
+
+    public long getDeltaCrlPeriod() {
         return SimpleTime.getInstance(crlCaDeltaCrlPeriod, "0" + SimpleTime.TYPE_MINUTES).getLong();
     }
 
-    long getcrlOverlapTime() {
+    public long getcrlOverlapTime() {
         return SimpleTime.getInstance(crlCaOverlapTime, "10" + SimpleTime.TYPE_MINUTES).getLong();
     }
 
@@ -104,7 +139,7 @@ public class CaInfoDto {
         return SimpleTime.getInstance(crlCaIssueInterval, "0" + SimpleTime.TYPE_MINUTES).getLong();
     }
 
-    long getCrlPeriod() {
+    public long getCrlPeriod() {
         return SimpleTime.getInstance(crlCaCrlPeriod, "1" + SimpleTime.TYPE_DAYS).getLong();
     }
 
@@ -115,17 +150,21 @@ public class CaInfoDto {
     public boolean isCaTypeCVC() {
         return caType == CAInfo.CATYPE_CVC;
     }
-    
+
     public boolean isCaTypeSsh() {
         return caType == CAInfo.CATYPE_SSH;
     }
-    
+
     public boolean isCaTypeCits() {
         return caType == CAInfo.CATYPE_CITS;
     }
 
+    public boolean isCaTypeProxy() {
+        return caType == CAInfo.CATYPE_PROXY;
+    }
 
-    String getKeySequenceFormatAsString() {
+
+    public String getKeySequenceFormatAsString() {
         return String.valueOf(this.keySequenceFormat);
     }
 
@@ -153,18 +192,20 @@ public class CaInfoDto {
         this.signatureAlgorithmParam = signatureAlgorithmParam;
     }
 
-    /** Key specification for extended CA services, used to generate the soft key used for i.e. the CMS Service 
-     * @return a key specification, for example 2048.
-     */
-    public String getSignKeySpec() {
-        return signKeySpec;
+    public String getAlternativeSignatureAlgorithmParam() {
+        return alternativeSignatureAlgorithmParam;
     }
 
-    /** Key specification for extended CA services, used to generate the soft key used for i.e. the CMS Service 
-     * @param signKeySpec a key specification, for example 2048.
-     */
-    public void setSignKeySpec(String signKeySpec) {
-        this.signKeySpec = signKeySpec;
+    public void setAlternativeSignatureAlgorithmParam(final String alternativeSignatureAlgorithmParam) {
+        this.alternativeSignatureAlgorithmParam = alternativeSignatureAlgorithmParam;
+    }
+
+    public KeyEncryptionPaddingAlgorithm getKeyEncryptionPaddingAlgorithm() {
+        return keyEncryptionPaddingAlgorithm;
+    }
+
+    public void setKeyEncryptionPaddingAlgorithm(KeyEncryptionPaddingAlgorithm keyEncryptionPaddingAlgorithm) {
+        this.keyEncryptionPaddingAlgorithm = keyEncryptionPaddingAlgorithm;
     }
 
     public int getKeySequenceFormat() {
@@ -255,6 +296,15 @@ public class CaInfoDto {
         this.doEnforceUniqueSubjectDNSerialnumber = doEnforceUniqueSubjectDNSerialnumber;
     }
 
+    /** @since 9.4, default to true */
+    public boolean isDoEnforceNameConstraints() {
+        return doEnforceNameConstraints;
+    }
+
+    public void setDoEnforceNameConstraints(boolean doEnforceNameConstraints) {
+        this.doEnforceNameConstraints = doEnforceNameConstraints;
+    }
+
     public boolean isUseCertReqHistory() {
         return useCertReqHistory;
     }
@@ -294,13 +344,29 @@ public class CaInfoDto {
     public void setAcceptRevocationsNonExistingEntry(boolean acceptRevocationsNonExistingEntry) {
         this.acceptRevocationsNonExistingEntry = acceptRevocationsNonExistingEntry;
     }
-    
+
     public boolean isDoPreProduceOcspResponses() {
         return doPreProduceOcspResponses;
     }
-    
+
     public void setDoPreProduceOcspResponses(boolean preProduceOcspResponses) {
         this.doPreProduceOcspResponses = preProduceOcspResponses;
+    }
+
+    public boolean isAddCompromisedKeysToBlockList() {
+        return addCompromisedKeysToBlockList;
+    }
+
+    public void setAddCompromisedKeysToBlockList(boolean addCompromisedKeysToBlockList) {
+        this.addCompromisedKeysToBlockList = addCompromisedKeysToBlockList;
+    }
+
+    public boolean isDoPreProduceOcspResponseUponIssuanceAndRevocation() {
+        return doPreProduceOcspResponseUponIssuanceAndRevocation;
+    }
+
+    public void setDoPreProduceOcspResponseUponIssuanceAndRevocation(boolean preProduceIndividualOcspResponse) {
+        this.doPreProduceOcspResponseUponIssuanceAndRevocation = preProduceIndividualOcspResponse;
     }
 
     public boolean isDoStoreOcspResponsesOnDemand() {
@@ -484,14 +550,6 @@ public class CaInfoDto {
         this.includeInHealthCheck = includeInHealthCheck;
     }
 
-    public boolean isServiceCmsActive() {
-        return serviceCmsActive;
-    }
-
-    public void setServiceCmsActive(boolean serviceCmsActive) {
-        this.serviceCmsActive = serviceCmsActive;
-    }
-
     public String getSharedCmpRaSecret() {
         return sharedCmpRaSecret;
     }
@@ -500,12 +558,40 @@ public class CaInfoDto {
         this.sharedCmpRaSecret = sharedCmpRaSecret;
     }
 
-    public boolean isKeepExpiredOnCrl() {
-        return keepExpiredOnCrl;
+    public boolean isKeepExpiredCertsOnCrl() {
+        return keepExpiredCertsOnCrl;
     }
 
-    public void setKeepExpiredOnCrl(boolean keepExpiredOnCrl) {
-        this.keepExpiredOnCrl = keepExpiredOnCrl;
+    public void setKeepExpiredCertsOnCrl(boolean keepExpiredCertsOnCrl) {
+        this.keepExpiredCertsOnCrl = keepExpiredCertsOnCrl;
+    }
+
+    public int getKeepExpiredCertsOnCrlFormat() {
+        return keepExpiredCertsOnCrlFormat;
+    }
+
+    public void setKeepExpiredCertsOnCrlFormat(int keepExpiredCertsOnCrlFormat) {
+        this.keepExpiredCertsOnCrlFormat = KeepExpiredCertsOnCrlFormat.fromValue(keepExpiredCertsOnCrlFormat).ordinal();
+    }
+
+    public String getCurrentTimezone() {
+        return ZoneId.systemDefault().toString();
+    }
+
+    public LocalDateTime getKeepExpiredCertsOnCrlDateAsLocalDateTime() {
+        return ConverterUtils.epochUtcToLocalDateTime(keepExpiredCertsOnCrlDate);
+    }
+
+    public void setKeepExpiredCertsOnCrlDateAsLocalDateTime(LocalDateTime keepExpiredCertsOnCrlDate) {
+        this.keepExpiredCertsOnCrlDate = ConverterUtils.localDateTimeToEpochUtc(keepExpiredCertsOnCrlDate);
+    }
+
+    public long getKeepExpiredCertsOnCrlDate() {
+        return keepExpiredCertsOnCrlDate;
+    }
+
+    public void setKeepExpiredCertsOnCrlDate(long keepExpiredCertsOnCrlDate) {
+        this.keepExpiredCertsOnCrlDate = keepExpiredCertsOnCrlDate;
     }
 
     public boolean isUsePartitionedCrl() {
@@ -548,6 +634,13 @@ public class CaInfoDto {
         this.cryptoTokenCertSignKey = cryptoTokenCertSignKey;
     }
 
+    public String getCryptoTokenAlternativeCertSignKey() {
+        return cryptoTokenAlternativeCertSignKey;
+    }
+
+    public void setCryptoTokenAlternativeCertSignKey(String cryptoTokenAlternativeCertSignKey) {
+        this.cryptoTokenAlternativeCertSignKey = cryptoTokenAlternativeCertSignKey;
+    }
     public String getCryptoTokenDefaultKey() {
         return cryptoTokenDefaultKey;
     }
@@ -635,13 +728,29 @@ public class CaInfoDto {
     public void setCrlCaDeltaCrlPeriod(String crlCaDeltaCrlPeriod) {
         this.crlCaDeltaCrlPeriod = crlCaDeltaCrlPeriod;
     }
-    
+
     public boolean isGenerateCrlUponRevocation() {
         return generateCrlUponRevocation;
     }
-    
+
     public void setGenerateCrlUponRevocation(boolean generate) {
         generateCrlUponRevocation = generate;
+    }
+
+    public boolean isAllowChangingRevocationReason() {
+        return allowChangingRevocationReason;
+    }
+
+    public void setAllowChangingRevocationReason(boolean allowChangingRevocationReason) {
+        this.allowChangingRevocationReason = allowChangingRevocationReason;
+    }
+
+    public boolean isAllowInvalidityDate() {
+        return allowInvalidityDate;
+    }
+
+    public void setAllowInvalidityDate(boolean allowInvalidityDate) {
+        this.allowInvalidityDate = allowInvalidityDate;
     }
 
     public String getRequestPreProcessor() {
@@ -652,12 +761,20 @@ public class CaInfoDto {
         this.requestPreProcessor = requestPreProcessor;
     }
 
+    public Map<String, List<String>> getAlternateCertificateChains() {
+        return alternateCertificateChains;
+    }
+
+    public void setAlternateCertificateChains(Map<String, List<String>> alternateCertificateChains) {
+        this.alternateCertificateChains = alternateCertificateChains;
+    }
+
     private void resetUseCrlPartitionsSettings() {
         this.usePartitionedCrl = false;
         this.crlPartitions = 0;
         this.suspendedCrlPartitions = 0;
     }
-    
+
     public String getCertificateId() {
         return certificateId;
     }
@@ -673,5 +790,92 @@ public class CaInfoDto {
     public void setRegion(String region) {
         this.region = region;
     }
+
+    public String getUpstreamUrl() {
+        return upstreamUrl;
+    }
+
+    public void setUpstreamUrl(String upstreamUrl) {
+        this.upstreamUrl = upstreamUrl;
+    }
+
+    public String getOauthTokenUrl() {
+        return oauthTokenUrl;
+    }
+
+    public void setOauthTokenUrl(String oauthTokenUrl) {
+        this.oauthTokenUrl = oauthTokenUrl;
+    }
+
+    public String getOauthClientName() {
+        return oauthClientName;
+    }
+
+    public void setOauthClientName(String oauthClientName) {
+        this.oauthClientName = oauthClientName;
+    }
+
+    public String getOauthClientSecret() {
+        return oauthClientSecret;
+    }
+
+    public void setOauthClientSecret(String oauthClientSecret) {
+        this.oauthClientSecret = oauthClientSecret;
+    }
+
+    public List<MutableTriple<Boolean, String, String>> getHeaders() {
+        if (headers == null) {
+            headers = new ArrayList<>();
+        }
+        return headers;
+    }
+
+    public void setHeaders(List<MutableTriple<Boolean, String, String>> headers) {
+        this.headers = headers;
+    }
+
+    public String getUpstreamCa() {
+        return upstreamCa;
+    }
+
+    public void setUpstreamCa(String upstreamCa) {
+        this.upstreamCa = upstreamCa;
+    }
+
+    public String getUpstreamTemplate() {
+        return upstreamTemplate;
+    }
+
+    public void setUpstreamTemplate(String upstreamTemplate) {
+        this.upstreamTemplate = upstreamTemplate;
+    }
+
+    public String getSansJson() {
+        return sansJson;
+    }
+
+    public void setSansJson(String sansJson) {
+        this.sansJson = sansJson;
+    }
+
+    public ProxyCaInfo buildProxyCaInfo() {
+        List<MutablePair<String, String>> pairs = getHeaders().stream().map(triple -> new MutablePair<String, String>(triple.getMiddle(), triple.getRight())).collect(Collectors.toList());
+        ProxyCaInfo proxyCaInfo = new ProxyCaInfo.ProxyCaInfoBuilder()
+            .setCaId(getCaSubjectDN().hashCode())
+            .setName(getCaName())
+            .setSubjectDn(getCaSubjectDN())
+            .setEnrollWithCsrUrl(getUpstreamUrl())
+            .setHeaders(pairs)
+            .setOauthTokenUrl(getOauthTokenUrl())
+            .setOauthClientName(getOauthClientName())
+            .setOauthClientSecret(getOauthClientSecret())
+            .setCa(getUpstreamCa())
+            .setSans(getSansJson())
+            .build();
+
+        return proxyCaInfo;
+    }
+
+
 }
 

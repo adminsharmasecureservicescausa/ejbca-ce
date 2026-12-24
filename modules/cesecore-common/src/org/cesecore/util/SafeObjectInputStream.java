@@ -92,7 +92,8 @@ public final class SafeObjectInputStream extends ObjectInputStream {
                 .allowPackage("java")
                 .allowPackage("org.cesecore")
                 .allowPackage("org.ejbca")
-                .allowPackage("org.signserver");
+                .allowPackage("org.signserver")
+                .allowPackage("com.keyfactor");
     }
 
     private SafeObjectInputStream(final Builder builder, final InputStream inputStream) throws IOException {
@@ -132,7 +133,7 @@ public final class SafeObjectInputStream extends ObjectInputStream {
                 classType.equals(Void.class)) {
             return resolvedClass;
         }
-        if (allowedClasses.stream().anyMatch(clazz -> classType.equals(clazz))) {
+        if (allowedClasses.stream().anyMatch(classType::equals)) {
             return resolvedClass;
         }
         if (allowedPackagePrefixes.stream().anyMatch(packagePrefix -> classType.getName().startsWith(packagePrefix))) {

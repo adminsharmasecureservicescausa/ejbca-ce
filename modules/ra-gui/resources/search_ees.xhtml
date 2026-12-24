@@ -1,10 +1,10 @@
 <?xml version='1.0' encoding='UTF-8' ?>
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml"
-    xmlns:f="http://xmlns.jcp.org/jsf/core"
-    xmlns:h="http://xmlns.jcp.org/jsf/html"
-    xmlns:ui="http://xmlns.jcp.org/jsf/facelets"
-    xmlns:component="http://xmlns.jcp.org/jsf/composite/component">
+    xmlns:f="jakarta.faces.core"
+    xmlns:h="jakarta.faces.html"
+    xmlns:ui="jakarta.faces.facelets"
+    xmlns:component="jakarta.faces.composite/component">
     <ui:remove>
     <!--
     /*************************************************************************
@@ -19,8 +19,6 @@
      *  See terms of license at gnu.org.                                     *
      *                                                                       *
      *************************************************************************/
-
-     version: $Id$
      -->
     </ui:remove>
     <ui:composition template="/WEB-INF/include/template.xhtml">
@@ -70,13 +68,26 @@
                             </h:inputText>
                         </h:panelGroup>
                         
+                        <h:panelGroup id="parentSelectSearchType">
+                                <h:panelGroup id="selectSearchTermScope" styleClass="pure-u-1 pure-u-lg-4-5">
+                                    <h:selectOneMenu id="selectSearchTermScopeOptions"
+                                        value="#{raSearchEesBean.selectSearchTermScope}">
+                                        <f:selectItems value="#{raSearchEesBean.availableSearchScopes}" 
+                                        	itemDescription="#{raSearchEesBean.availableSearchScopes.description}"/>
+                                        <f:validateRequired/>
+                                        <f:ajax event="change" execute="@this" render=":contentForm:pageButtons :contentForm:filteredResults"/>
+                                    </h:selectOneMenu>
+                                    <h:message for="selectSearchTermScope" id="selectSearchTermScopeMessage" styleClass="showErrorMessage"/>
+                                </h:panelGroup>
+                        </h:panelGroup>
+                        
                         <noscript>
-                            <h:panelGroup id="parentGenericSearchButton" styleClass="pure-u-1 pure-u-lg-1-5">
+                            <h:panelGroup id="parentGenericSearchButton" styleClass="pure-u-1 parentCriteriaDropdown">
                                 <h:commandButton action="#{raSearchEesBean.searchAndFilterAction}" value="#{msg.search_ees_page_search_command}" styleClass="pure-button pure-button-primary searchButton jsHide"/>
                             </h:panelGroup>
                         </noscript>
                         
-                        <h:panelGroup id="parentCriteriaEepId" styleClass="pure-u-1 pure-u-lg-1-5">
+                        <h:panelGroup id="parentCriteriaEepId" styleClass="pure-u-1 parentCriteriaDropdown">
                             <h:selectOneMenu id="criteriaEepId" value="#{raSearchEesBean.criteriaEepId}" styleClass="pure-input-1" rendered="#{!raSearchEesBean.onlyOneEepAvailable}">
                                 <f:selectItems value="#{raSearchEesBean.availableEeps}"/>
                                 <f:ajax event="change" execute="@this" render=":contentForm:pageButtons :contentForm:filteredResults" listener="#{raSearchEesBean.searchAndFilterAjaxListener}"
@@ -85,7 +96,7 @@
                             </h:selectOneMenu>
                         </h:panelGroup>
                         
-                        <h:panelGroup id="parentCriteriaCpId" styleClass="pure-u-1 pure-u-lg-1-5">
+                        <h:panelGroup id="parentCriteriaCpId" styleClass="pure-u-1 parentCriteriaDropdown">
                             <h:selectOneMenu id="criteriaCpId" value="#{raSearchEesBean.criteriaCpId}" styleClass="pure-input-1" rendered="#{!raSearchEesBean.onlyOneCpAvailable}">
                                 <f:selectItems value="#{raSearchEesBean.availableCps}"/>
                                 <f:ajax event="change" execute="@this" render=":contentForm:pageButtons :contentForm:filteredResults" listener="#{raSearchEesBean.searchAndFilterAjaxListener}"
@@ -94,7 +105,7 @@
                             </h:selectOneMenu>
                         </h:panelGroup>
                         
-                        <h:panelGroup id="parentCriteriaCaId" styleClass="pure-u-1 pure-u-lg-1-5">
+                        <h:panelGroup id="parentCriteriaCaId" styleClass="pure-u-1 parentCriteriaDropdown">
                             <h:selectOneMenu id="criteriaCaId" value="#{raSearchEesBean.criteriaCaId}" styleClass="pure-input-1" rendered="#{!raSearchEesBean.onlyOneCaAvailable}">
                                 <f:selectItems value="#{raSearchEesBean.availableCas}"/>
                                 <f:ajax event="change" execute="@this" render=":contentForm:pageButtons :contentForm:filteredResults" listener="#{raSearchEesBean.searchAndFilterAjaxListener}"
@@ -103,7 +114,7 @@
                             </h:selectOneMenu>
                         </h:panelGroup>
                         
-                        <h:panelGroup id="parentCriteriaStatus" styleClass="pure-u-1 pure-u-lg-1-5">
+                        <h:panelGroup id="parentCriteriaStatus" styleClass="pure-u-1 parentCriteriaDropdown">
                             <h:selectOneMenu id="criteriaStatus" value="#{raSearchEesBean.criteriaStatus}" styleClass="pure-input-1">
                                 <f:selectItems value="#{raSearchEesBean.availableStatuses}"/>
                                 <f:ajax event="change" execute="@this" render=":contentForm:pageButtons :contentForm:filteredResults" listener="#{raSearchEesBean.searchAndFilterAjaxListener}"
@@ -167,7 +178,7 @@
                     <h:panelGroup id="filteredResults" layout="block" style="margin-top: 10px;">
                         <h:outputText styleClass="fineprint" rendered="#{raSearchEesBean.resultsNone}" value="#{msg.search_ees_page_info_noresult}"/>
                         <h:outputText styleClass="fineprint" rendered="#{raSearchEesBean.resultsMoreAvailable}" value="#{msg.search_ees_page_info_moreresults}"/>
-                        <h:outputText styleClass="fineprint" rendered="#{raSearchEesBean.resultsTimeout}" value="#{msg.search_ees_page_info_timeout}"/>
+                        <h:outputText styleClass="monospace" rendered="#{raSearchEesBean.resultsTimeout}" value="#{msg.search_ees_page_info_timeout}"/>
                         <h:dataTable id="searchEntityTable" rendered="#{not empty raSearchEesBean.filteredResults}" value="#{raSearchEesBean.filteredResults}" var="raSearchEndEntity"
                             styleClass="pure-table" rowClasses=",pure-table-odd">
                             <h:column>
@@ -214,9 +225,26 @@
                                     </h:commandButton>
                                 </f:facet>
                                 <h:panelGrid columns="1" styleClass="nopadding noborder">
-                                    <h:outputText styleClass="fineprintMono" value="#{raSearchEndEntity.subjectDnUnescapedValue.length() gt 100 ? raSearchEndEntity.subjectDnUnescapedValue.substring(0,97).concat('&lt;br/&gt;...')  : raSearchEndEntity.subjectDnUnescapedValue}" escape="false"/>
-	                                <ui:fragment rendered="#{raSearchEndEntity.subjectAn.length() gt 0}"><hr /></ui:fragment>
-                                    <h:outputText styleClass="fineprintMono" value="#{raSearchEndEntity.subjectAn.length() gt 100 ? raSearchEndEntity.subjectAn.substring(0,97).concat('&lt;br/&gt;...') : raSearchEndEntity.subjectAn}" escape="false"/>
+                                    <h:outputText rendered="#{not raSearchEndEntity.sshTypeEndEntity}" styleClass="fineprintMono"
+                                            value="#{raSearchEndEntity.subjectDnUnescapedValue.length() gt 100 ? raSearchEndEntity.subjectDnUnescapedValue.substring(0,95).concat('.....')  : raSearchEndEntity.subjectDnUnescapedValue}"/>
+                                    <h:outputText rendered="#{raSearchEndEntity.sshTypeEndEntity}" styleClass="fineprintMono"
+                                            value="Key id: #{raSearchEndEntity.sshKeyId.length() gt 100 ? raSearchEndEntity.sshKeyId.substring(0,95).concat('.....')  : raSearchEndEntity.sshKeyId}"/>
+	                                <ui:fragment rendered="#{not raSearchEndEntity.sshTypeEndEntity and raSearchEndEntity.subjectAn.length() gt 0}">
+                                            <hr />
+                                    </ui:fragment>
+	                                <ui:fragment rendered="#{raSearchEndEntity.sshTypeEndEntity and
+                                            (raSearchEndEntity.sshPrincipalsPretty.length() gt 0 or raSearchEndEntity.sshComment.length() gt 0)}">
+                                            <hr />
+                                    </ui:fragment>
+                                    <h:outputText rendered="#{not raSearchEndEntity.sshTypeEndEntity}" styleClass="fineprintMono"
+                                            value="#{raSearchEndEntity.subjectAn.length() gt 100 ? raSearchEndEntity.subjectAn.substring(0,95).concat('.....') : raSearchEndEntity.subjectAn}"/>
+                                    <h:outputText rendered="#{raSearchEndEntity.sshTypeEndEntity and raSearchEndEntity.sshPrincipalsPretty.length() gt 0}" styleClass="fineprintMono"
+                                            value="Principals: #{raSearchEndEntity.sshPrincipalsPretty.length() gt 100 ? raSearchEndEntity.sshPrincipalsPretty.substring(0,95).concat('.....') : raSearchEndEntity.sshPrincipalsPretty}"/>
+	                                <ui:fragment rendered="#{raSearchEndEntity.sshComment.length() gt 0 and
+                                            raSearchEndEntity.sshPrincipalsPretty.length() gt 0}"><hr />
+                                    </ui:fragment>
+                                    <h:outputText rendered="#{raSearchEndEntity.sshTypeEndEntity and raSearchEndEntity.sshComment.length() gt 0}" styleClass="fineprintMono"
+                                            value="Comment: #{raSearchEndEntity.sshComment.length() gt 100 ? raSearchEndEntity.sshComment.substring(0,95).concat('.....') : raSearchEndEntity.sshComment}"/>
                                 </h:panelGrid>
                             </h:column>
                             <h:column>

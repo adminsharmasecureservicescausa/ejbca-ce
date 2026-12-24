@@ -16,6 +16,10 @@ import java.io.Serializable;
 import java.math.BigInteger;
 import java.util.List;
 
+import jakarta.xml.bind.annotation.XmlAccessType;
+import jakarta.xml.bind.annotation.XmlAccessorType;
+import jakarta.xml.bind.annotation.XmlType;
+
 import org.cesecore.certificates.endentity.EndEntityType;
 import org.cesecore.certificates.endentity.EndEntityTypes;
 
@@ -42,9 +46,30 @@ import org.cesecore.certificates.endentity.EndEntityTypes;
  *   ei.add(new ExtendedInformationWS (ExtendedInformation.SUBJECTDIRATTRIBUTES, "DATEOFBIRTH=19761123"));
  *   user.setExtendedInformation(ei);
  *</pre>
- * 
- * @version $Id$
+ *  namespace = "server",
  */
+@XmlAccessorType(XmlAccessType.FIELD)
+@XmlType(name = "userDataVOWS", propOrder = {
+        "caName",
+        "cardNumber",
+        "certificateProfileName",
+        "certificateSerialNumber",
+        "clearPwd",
+        "email",
+        "endEntityProfileName",
+        "endTime",
+        "extendedInformation",
+        "hardTokenIssuerName",
+        "keyRecoverable",
+        "password",
+        "sendNotification",
+        "startTime",
+        "status",
+        "subjectAltName",
+        "subjectDN",
+        "tokenType",
+        "username",
+})
 public class UserDataVOWS implements Serializable{
 	
 	private static final long serialVersionUID = 7557071186257332026L;

@@ -14,17 +14,21 @@ package org.cesecore.keys.token;
 
 import java.security.PrivateKey;
 
-import javax.ejb.EJB;
-import javax.ejb.Stateless;
+import jakarta.ejb.EJB;
+import jakarta.ejb.Stateless;
 
-import org.cesecore.jndi.JndiConstants;
+import org.cesecore.authentication.tokens.AlwaysAllowLocalAuthenticationToken;
+import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.keys.util.PublicKeyWrapper;
+
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * @see CryptoTokenManagementProxySessionRemote
- * @version $Id$
+ *
  */
-@Stateless(mappedName = JndiConstants.APP_JNDI_PREFIX + "CryptoTokenManagementProxySessionRemote")
+@Stateless
 public class CryptoTokenManagementProxySessionBean implements CryptoTokenManagementProxySessionRemote {
 
     @EJB
@@ -35,6 +39,13 @@ public class CryptoTokenManagementProxySessionBean implements CryptoTokenManagem
     @Override
     public CryptoToken getCryptoToken(int cryptoTokenId) {
         return cryptoTokenManagementSession.getCryptoToken(cryptoTokenId);
+    }
+    
+    @Override
+    public void deleteCryptoToken(String cryptoTokenName) throws AuthorizationDeniedException {
+        cryptoTokenManagementSession.deleteCryptoToken(
+                new AlwaysAllowLocalAuthenticationToken("CryptoTokenManagementProxySessionBean"), 
+                            cryptoTokenManagementSession.getIdFromName(cryptoTokenName));
     }
 
     @Override

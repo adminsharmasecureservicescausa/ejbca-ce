@@ -23,21 +23,28 @@ import org.ejbca.core.model.services.workers.PublishQueueProcessWorker;
  * Class managing the view of the Renew CA Worker
  * 
  *
- * @version $Id$
  */
-public class PublishQueueWorkerType extends BaseEmailNotifyingWorkerType {
+public class PublishQueueWorkerType extends BaseWorkerType {
 	
 	private static final long serialVersionUID = -5012349995138960737L;
 
     public static final String NAME = "PUBLISHQUEUEWORKER";
 
+    private static final String PUBLISHQUEUEPROCESSWORKER_SUB_PAGE = "publishqueueprocessworker.xhtml";
+    
+    private static final long MAX_JOBS_PER_QUEUE_WORKER = 200000L;
+    
 	private List<String> selectedPublisherIdsToCheck = new ArrayList<>();
+	
+	private long maxNumberOfEntriesToPublish = PublishQueueProcessWorker.DEFAULT_QUEUE_WORKER_JOBS;
+	
 
 	public PublishQueueWorkerType(){
-		super(NAME, ServiceTypeUtil.PUBLISHQUEUEPROCESSWORKER_SUB_PAGE, PublishQueueProcessWorker.class.getName());
+		super(PUBLISHQUEUEPROCESSWORKER_SUB_PAGE, NAME, true,  PublishQueueProcessWorker.class.getName());
 		// No action available for this worker
 		deleteAllCompatibleActionTypes();
-		addCompatibleActionTypeName(NoActionType.NAME);				
+		addCompatibleActionTypeName(NoActionType.NAME);
+		addCompatibleIntervalTypeName(PeriodicalIntervalType.NAME);
 	}
 	
 	
@@ -57,7 +64,12 @@ public class PublishQueueWorkerType extends BaseEmailNotifyingWorkerType {
 			  }
 			}
 		}
+		if(maxNumberOfEntriesToPublish > MAX_JOBS_PER_QUEUE_WORKER) {
+		    errorMessages.add("Number of entries to publish per interval may not exceed " + MAX_JOBS_PER_QUEUE_WORKER);
+		}
+		
 		ret.setProperty(PublishQueueProcessWorker.PROP_PUBLISHER_IDS, publisherIdString);
+		ret.setProperty(PublishQueueProcessWorker.PROP_MAX_WORKER_JOBS, Long.toString(maxNumberOfEntriesToPublish));
 		return ret;
 	}
 	
@@ -72,6 +84,10 @@ public class PublishQueueWorkerType extends BaseEmailNotifyingWorkerType {
 		for(int i=0;i<publisherIdsToCheck.length;i++){
 			selectedPublisherIdsToCheck.add(publisherIdsToCheck[i]);
 		}
+		//Soft upgrade for this value introduced in 7.12.0. The default prior to this version was 20000, so the value will be set to the default. 
+        if (properties.containsKey(PublishQueueProcessWorker.PROP_MAX_WORKER_JOBS)) {
+            maxNumberOfEntriesToPublish = Integer.valueOf(properties.getProperty(PublishQueueProcessWorker.PROP_MAX_WORKER_JOBS));
+        }
 	}
 
     public List<String> getSelectedPublisherIdsToCheck() {
@@ -80,6 +96,16 @@ public class PublishQueueWorkerType extends BaseEmailNotifyingWorkerType {
 
     public void setSelectedPublisherIdsToCheck(List<String> selectedPublisherIdsToCheck) {
         this.selectedPublisherIdsToCheck = selectedPublisherIdsToCheck;
+    }
+
+
+    public long getMaxNumberOfEntriesToPublish() {
+        return maxNumberOfEntriesToPublish;
+    }
+
+
+    public void setMaxNumberOfEntriesToPublish(long maxNumberOfEntriesToPublish) {
+        this.maxNumberOfEntriesToPublish = maxNumberOfEntriesToPublish;
     }
 
 }

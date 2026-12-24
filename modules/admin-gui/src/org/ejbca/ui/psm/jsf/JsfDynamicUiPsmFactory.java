@@ -19,31 +19,31 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 
-import javax.faces.component.UIComponentBase;
-import javax.faces.component.UIInput;
-import javax.faces.component.UIOutput;
-import javax.faces.component.UISelectItems;
-import javax.faces.component.behavior.AjaxBehavior;
-import javax.faces.component.html.HtmlCommandButton;
-import javax.faces.component.html.HtmlInputText;
-import javax.faces.component.html.HtmlInputTextarea;
-import javax.faces.component.html.HtmlOutputLabel;
-import javax.faces.component.html.HtmlOutputText;
-import javax.faces.component.html.HtmlPanelGrid;
-import javax.faces.component.html.HtmlPanelGroup;
-import javax.faces.component.html.HtmlSelectBooleanCheckbox;
-import javax.faces.component.html.HtmlSelectManyListbox;
-import javax.faces.component.html.HtmlSelectOneMenu;
-import javax.faces.context.FacesContext;
-import javax.faces.convert.BigIntegerConverter;
-import javax.faces.convert.FloatConverter;
-import javax.faces.convert.IntegerConverter;
-import javax.faces.model.SelectItem;
+import jakarta.faces.component.UIComponentBase;
+import jakarta.faces.component.UIInput;
+import jakarta.faces.component.UIOutput;
+import jakarta.faces.component.UISelectItems;
+import jakarta.faces.component.behavior.AjaxBehavior;
+import jakarta.faces.component.html.HtmlCommandButton;
+import jakarta.faces.component.html.HtmlInputFile;
+import jakarta.faces.component.html.HtmlInputText;
+import jakarta.faces.component.html.HtmlInputTextarea;
+import jakarta.faces.component.html.HtmlOutputLabel;
+import jakarta.faces.component.html.HtmlOutputText;
+import jakarta.faces.component.html.HtmlPanelGrid;
+import jakarta.faces.component.html.HtmlPanelGroup;
+import jakarta.faces.component.html.HtmlSelectBooleanCheckbox;
+import jakarta.faces.component.html.HtmlSelectManyListbox;
+import jakarta.faces.component.html.HtmlSelectOneMenu;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.convert.BigIntegerConverter;
+import jakarta.faces.convert.FloatConverter;
+import jakarta.faces.convert.IntegerConverter;
+import jakarta.faces.model.SelectItem;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.apache.myfaces.custom.fileupload.HtmlInputFileUpload;
 import org.cesecore.util.ui.DynamicUiModel;
 import org.cesecore.util.ui.DynamicUiModelException;
 import org.cesecore.util.ui.DynamicUiProperty;
@@ -71,11 +71,11 @@ public class JsfDynamicUiPsmFactory {
             final String... prefix) throws DynamicUiModelException {
         
         String i18nPrefix = "";
-        if (prefix != null | prefix.length > 0) {
+        if (prefix != null && prefix.length > 0) {
             i18nPrefix = prefix[0];
         }
         String keyPrefix = "";
-        if (prefix != null | prefix.length > 1) {
+        if (prefix != null && prefix.length > 1) {
             keyPrefix = prefix[1];
         }
         if (log.isDebugEnabled()) {
@@ -141,6 +141,8 @@ public class JsfDynamicUiPsmFactory {
         } else if (property.isStringType()) {
             if (DynamicUiProperty.RENDER_TEXTFIELD.equals(hint)) {
                 component = createTextFieldInstance(keyPrefix, property);
+            } else if (DynamicUiProperty.RENDER_SECRET.equals(hint)) {
+                component = createSecretTextFieldInstance(keyPrefix, property);
             } else if (DynamicUiProperty.RENDER_TEXTAREA.equals(hint)) {
                 component = createTextAreaInstance(keyPrefix, property);
             } else if (DynamicUiProperty.RENDER_SELECT_ONE.equals(hint)) {
@@ -247,6 +249,19 @@ public class JsfDynamicUiPsmFactory {
         return result;
     }
 
+    /**
+     * Creates a secret text field component by the given dynamic UI property.
+     * @param property the dynamic UI property.
+     * @return the text field instance.
+     */
+    public static final JsfDynamicUiHtmlInputSecret createSecretTextFieldInstance(final String keyPrefix, final DynamicUiProperty<?> property) {
+        final JsfDynamicUiHtmlInputSecret result = new JsfDynamicUiHtmlInputSecret();
+        result.setDynamicUiProperty(property);
+        setUIInputAttributes(result, keyPrefix, property);
+        result.setDisabled(property.getDynamicUiModel().isDisabled() || property.isDisabled());
+        return result;
+    }
+    
     /**
      * Creates text field component for {@link java.lang.Integer} by the given dynamic UI property.
      * @param property the dynamic UI property.
@@ -391,13 +406,11 @@ public class JsfDynamicUiPsmFactory {
      * @param property the dynamic UI property.
      * @return the file chooser instance.
      */
-    public static final HtmlInputFileUpload createFileChooserInstance(final String keyPrefix, final DynamicUiProperty<?> property) {
+    public static final HtmlInputFile createFileChooserInstance(final String keyPrefix, final DynamicUiProperty<?> property) {
         final JsfDynamicUiHtmlInputFileUpload result = new JsfDynamicUiHtmlInputFileUpload();
         result.setDynamicUiProperty(property);
         setUIInputAttributes(result, keyPrefix, property);
-        result.setStorage("file");
         result.setDisabled(property.getDynamicUiModel().isDisabled() || property.isDisabled());
-        result.setSize(44);
         return result;
     }
 

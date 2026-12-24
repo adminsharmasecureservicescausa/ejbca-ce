@@ -13,27 +13,7 @@
 
 package org.ejbca.core.model.validation;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.http.HttpHeaders;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.entity.StringEntity;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
-import org.apache.http.util.EntityUtils;
-import org.apache.log4j.Logger;
-import org.cesecore.keys.validation.DnsNameValidator;
-import org.cesecore.keys.validation.IssuancePhase;
-import org.cesecore.keys.validation.Validator;
-import org.cesecore.keys.validation.ValidatorBase;
-import org.cesecore.profiles.Profile;
-import org.cesecore.util.ui.DynamicUiModel;
-import org.cesecore.util.ui.DynamicUiProperty;
-import org.ejbca.config.InternalConfiguration;
-import org.json.simple.JSONArray;
-import org.json.simple.JSONObject;
-import org.json.simple.parser.JSONParser;
-import org.json.simple.parser.ParseException;
+import static java.util.stream.Collectors.toList;
 
 import java.io.IOException;
 import java.io.Serializable;
@@ -47,7 +27,29 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
 
-import static java.util.stream.Collectors.toList;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
+import org.apache.http.HttpHeaders;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpPost;
+import org.apache.http.entity.StringEntity;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClients;
+import org.apache.http.util.EntityUtils;
+import org.apache.log4j.Logger;
+import org.cesecore.keys.validation.DnsNameValidator;
+import org.cesecore.keys.validation.IssuancePhase;
+import org.cesecore.keys.validation.ValidationRequestParameters;
+import org.cesecore.keys.validation.Validator;
+import org.cesecore.keys.validation.ValidatorBase;
+import org.cesecore.profiles.Profile;
+import org.cesecore.util.ui.DynamicUiModel;
+import org.cesecore.util.ui.DynamicUiProperty;
+import org.ejbca.config.InternalConfiguration;
+import org.json.simple.JSONArray;
+import org.json.simple.JSONObject;
+import org.json.simple.parser.JSONParser;
+import org.json.simple.parser.ParseException;
 
 /**
  * Validates domain names against the <a href="https://developers.google.com/safe-browsing">Google Safe Browsing API</a>.
@@ -71,7 +73,8 @@ public class GoogleSafeBrowsingValidator extends ValidatorBase implements DnsNam
     }
 
     @Override
-    public Map.Entry<Boolean, List<String>> validate(final ExecutorService executorService, final String... domainNames) {
+    public Map.Entry<Boolean, List<String>> validate(final ExecutorService executorService, ValidationRequestParameters validationRequestParameters,
+            final String... domainNames) {
         try (final CloseableHttpClient httpClient = supplyHttpClient.get()) {
             final HttpPost request = new HttpPost(String.format("https://safebrowsing.googleapis.com/v4/threatMatches:find?key=%s", getApiKey()));
             final StringEntity entity = new StringEntity(createJsonPayload(domainNames), StandardCharsets.UTF_8);
@@ -147,6 +150,14 @@ public class GoogleSafeBrowsingValidator extends ValidatorBase implements DnsNam
         return data.get(API_KEY_KEY) == null
                 ? StringUtils.EMPTY
                 : StringUtils.trim((String) data.get(API_KEY_KEY));
+    }
+    
+    public String getApiKeyForConfigdump() {
+        return "placeholder";
+    }
+    
+    public void setApiKeyForConfigdump(String apiKey) {
+        data.put(API_KEY_KEY, apiKey);
     }
 
     /**
@@ -261,10 +272,20 @@ public class GoogleSafeBrowsingValidator extends ValidatorBase implements DnsNam
         while (iterator.hasNext()) {
             final JSONObject nextMatch = (JSONObject) iterator.next();
             final JSONObject threat = (JSONObject) nextMatch.get("threat");
-            if (StringUtils.equals((String) threat.get("url"), domainName)) {
+            if (Strings.CS.equals((String) threat.get("url"), domainName)) {
                 return domainName + " is a threat.";
             }
         }
         return domainName + " is not a threat.";
+    }
+    
+    @Override
+    public boolean isValidatorAlwaysApplicable() {
+        return true;
+    }
+    
+    @Override
+    public boolean validateEmailDomains() {
+        return true;
     }
 }

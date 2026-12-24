@@ -22,8 +22,11 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.util.Collection;
 
-import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.lang.StringUtils;
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.crypto.algorithm.SignatureParameter;
+
+import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.DERNull;
@@ -36,12 +39,10 @@ import org.cesecore.certificates.certificate.request.FailInfo;
 import org.cesecore.certificates.certificate.request.RequestMessage;
 import org.cesecore.certificates.certificate.request.ResponseMessage;
 import org.cesecore.certificates.certificate.request.ResponseStatus;
-import org.cesecore.util.CertTools;
+import org.cesecore.util.LogRedactionUtils;
 
 /**
  * A very simple confirmation message, no protection and a nullbody
- * @author tomas
- * @version $Id$
  */
 public class CmpConfirmResponseMessage extends BaseCmpMessage implements ResponseMessage {
 
@@ -66,6 +67,8 @@ public class CmpConfirmResponseMessage extends BaseCmpMessage implements Respons
 	private transient Collection<Certificate> signCertChain = null;
 	/** Private key used to sign the response message */
 	private transient PrivateKey signKey = null;
+	/** Signature algorithm normally used to sign with above signKey, for example CAs signatue algorithm */
+	private transient String signAlg = null;
 
 	/** The encoded response message */
     private byte[] responseMessage = null;
@@ -120,12 +123,18 @@ public class CmpConfirmResponseMessage extends BaseCmpMessage implements Respons
 		final PKIBody myPKIBody = new PKIBody(19, DERNull.INSTANCE);
 		PKIMessage myPKIMessage = null;
 
-		if ((getPbeDigestAlg() != null) && (getPbeMacAlg() != null) && (getPbeKeyId() != null) && (getPbeKey() != null) ) {
+		final boolean pbeProtected = (getPbeDigestAlg() != null) && (getPbeMacAlg() != null) && (getPbeKey() != null);
+		final boolean pbmac1Protected = (getPbmac1PrfAlg() != null) && (getPbmac1MacAlg() != null) && (getPbmac1Key() != null);
+		if (pbeProtected) {
 		    myPKIHeader.setProtectionAlg(new AlgorithmIdentifier(new ASN1ObjectIdentifier(getPbeDigestAlg())));
 		    myPKIMessage = new PKIMessage(myPKIHeader.build(), myPKIBody);
 			responseMessage = CmpMessageHelper.protectPKIMessageWithPBE(myPKIMessage, getPbeKeyId(), getPbeKey(), getPbeDigestAlg(), getPbeMacAlg(), getPbeIterationCount());
+		} else if(pbmac1Protected) {
+			myPKIMessage = new PKIMessage(myPKIHeader.build(), myPKIBody);
+			responseMessage = CmpMessageHelper.pkiMessageToByteArray(CmpMessageHelper.protectPKIMessageWithPBMAC1(myPKIMessage, getPbmac1KeyId(),
+					getPbmac1Key(), getPbmac1MacAlg(), getPbmac1IterationCount(), getPbmac1DkLen(), getPbmac1PrfAlg()));
 		} else {
-			if ((signCertChain != null) && (signCertChain.size() > 0) && (signKey != null)) {
+			if ((signCertChain != null) && (!signCertChain.isEmpty()) && (signKey != null)) {
 				try {
 				    myPKIHeader.setProtectionAlg(new AlgorithmIdentifier(new ASN1ObjectIdentifier(digestAlg)));
 			        if (CollectionUtils.isNotEmpty(signCertChain)) {
@@ -133,15 +142,12 @@ public class CmpConfirmResponseMessage extends BaseCmpMessage implements Respons
 	                    // with the same DN but different keys
                         myPKIHeader.setSenderKID(CertTools.getSubjectKeyId(signCertChain.iterator().next()));
 			        }
-				    myPKIMessage = new PKIMessage(myPKIHeader.build(), myPKIBody);
-					responseMessage = CmpMessageHelper.signPKIMessage(myPKIMessage, signCertChain, signKey, digestAlg, provider);
-				} catch (CertificateEncodingException e) {
-					log.error("Error creating CmpConfirmMessage: ", e);
-				} catch (SecurityException e) {
-					log.error("Error creating CmpConfirmMessage: ", e);
-				} catch (SignatureException e) {
-					log.error("Error creating CmpConfirmMessage: ", e);
-				}				
+                    myPKIMessage = new PKIMessage(myPKIHeader.build(), myPKIBody);
+					SignatureParameter signatureParameter = determineSignatureParameterFromRequest();
+                    responseMessage = CmpMessageHelper.signPKIMessage(myPKIMessage, signCertChain, signKey, signAlg, digestAlg, provider, signatureParameter);
+				} catch (CertificateEncodingException | SecurityException | SignatureException e) {
+					log.error("Error creating CmpConfirmMessage: ", LogRedactionUtils.getRedactedException(e));
+				} 		
 			} else {
 				if (log.isDebugEnabled()) {
 					log.debug("Not signing CMP Confirm Response, because signCert or signKey is not set.");
@@ -162,9 +168,10 @@ public class CmpConfirmResponseMessage extends BaseCmpMessage implements Respons
 	}
 	
 	@Override
-	public void setSignKeyInfo(Collection<Certificate> certs, PrivateKey key, String provider) {
+	public void setSignKeyInfo(Collection<Certificate> certs, PrivateKey key, String alg, String provider) {
 		this.signCertChain = certs;
 		this.signKey = key;
+		this.signAlg = alg;
 		if (provider != null) {
 			this.provider = provider;
 		}

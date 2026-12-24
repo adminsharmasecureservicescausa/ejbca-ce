@@ -21,12 +21,12 @@ import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import javax.persistence.Entity;
-import javax.persistence.PostLoad;
-import javax.persistence.PrePersist;
-import javax.persistence.PreUpdate;
-import javax.persistence.Table;
-import javax.persistence.Transient;
+import jakarta.persistence.Entity;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 
 import org.apache.log4j.Logger;
 import org.cesecore.dbprotection.DatabaseProtectionException;
@@ -34,8 +34,9 @@ import org.cesecore.dbprotection.ProtectedData;
 import org.cesecore.dbprotection.ProtectionStringBuilder;
 import org.cesecore.util.Base64GetHashMap;
 import org.cesecore.util.Base64PutHashMap;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.SecureXMLDecoder;
+
+import com.keyfactor.util.CertTools;
 
 /**
  * Representation of a CA instance.
@@ -153,6 +154,9 @@ public class CAData extends ProtectedData implements Serializable {
         case CAInfo.CATYPE_CITS:
             ca = (CACommon) CAFactory.INSTANCE.getCitsCaImpl(dataMap, getCaId().intValue(), getSubjectDN(), getName(), getStatus(), getUpdateTimeAsDate(), new Date(getExpireTime()));                    
             break;
+		case CAInfo.CATYPE_PROXY:
+			ca = (CACommon) CAFactory.INSTANCE.getProxyCa(dataMap, getCaId().intValue(), getSubjectDN(), getName(), getStatus(), getUpdateTimeAsDate(), new Date(getExpireTime()));
+			break;
         
         }
         return ca;

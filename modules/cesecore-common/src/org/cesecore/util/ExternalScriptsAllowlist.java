@@ -20,8 +20,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
+
+import com.keyfactor.util.StringTools;
 
 /**
  * Class containing logic for a list of scripts allowed to be executed by "External Command Validators".
@@ -189,7 +192,7 @@ public class ExternalScriptsAllowlist {
             if (log.isDebugEnabled()) {
                 log.debug( "Compare command '" + command + "' with whitlisted path '" + path + "'.");
             }
-            if (StringUtils.equals(command, path)) {
+            if (Strings.CS.equals(command, path)) {
                 return true;
             }
         }

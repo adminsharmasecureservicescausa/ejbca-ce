@@ -16,7 +16,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
 
-import javax.ejb.EJBException;
+import jakarta.ejb.EJBException;
 
 import org.ejbca.ui.web.jsf.configuration.EjbcaJSFLanguageResource;
 import org.ejbca.ui.web.jsf.configuration.EjbcaWebBean;
@@ -30,7 +30,8 @@ import org.ejbca.util.HTMLTools;
  */
 public class EjbcaJSFLanguageResourceImpl implements EjbcaJSFLanguageResource {
 
-	private EjbcaWebBean ejbcawebbean;
+	private static final long serialVersionUID = 1L;
+    private EjbcaWebBean ejbcawebbean;
 	
 	public EjbcaJSFLanguageResourceImpl(EjbcaWebBean ejbcawebbean){
 		this.ejbcawebbean = ejbcawebbean;

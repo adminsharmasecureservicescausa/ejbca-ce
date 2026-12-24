@@ -1,5 +1,6 @@
 /*************************************************************************
  *                                                                       *
+
  *  EJBCA Community: The OpenSource Certificate Authority                *
  *                                                                       *
  *  This software is free software; you can redistribute it and/or       *
@@ -13,24 +14,30 @@
 
 package org.ejbca.config;
 
+import java.io.IOException;
 import java.io.Serializable;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.certificates.certificatetransparency.CTLogInfo;
 import org.cesecore.certificates.certificatetransparency.GoogleCtPolicy;
-import org.cesecore.config.CesecoreConfiguration;
 import org.cesecore.config.ExternalScriptsConfiguration;
+import org.cesecore.config.InvalidConfigurationException;
 import org.cesecore.configuration.ConfigurationBase;
-import org.cesecore.util.StringTools;
 import org.ejbca.util.URIUtil;
-
 
 /**
  * This is a  class containing global configuration parameters.
@@ -40,66 +47,59 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
     private static final long serialVersionUID = -2051789798029184421L;
 
     private static final Logger LOG = Logger.getLogger(GlobalConfiguration.class);
+    
+    public static final String GLOBAL_CONFIGURATION_ID = "0";
 
     // Default Values
     public static final float LATEST_VERSION = 3f;
 
     public static final String EJBCA_VERSION = InternalConfiguration.getAppVersion();
     public static final String EJBCA_COMMUNITY_VERSION = InternalConfiguration.getCommunityVersion();
-
-    public static final String PREFEREDINTERNALRESOURCES = CesecoreConfiguration.getInternalResourcesPreferredLanguage();
-    public static final String SECONDARYINTERNALRESOURCES = CesecoreConfiguration.getInternalResourcesSecondaryLanguage();;
+    
+    public static final String ADMIN_WEB_PATH = "adminweb/";
+    public static final String CA_PATH = ADMIN_WEB_PATH+"ca";
 
     // Entries to choose from in userpreference part, defines the size of data to be displayed on one page.
-    private final  String[] DEFAULTPOSSIBLEENTRIESPERPAGE = {"10" , "25" , "50" , "100"};
-    // Entries to choose from in view log part, defines the size of data to be displayed on one page.
-    private final  String[] DEFAULTPOSSIBLELOGENTRIESPERPAGE = {"10" , "25" , "50" , "100", "200", "400"};
+    public static final  String[] DEFAULT_POSSIBLE_ENTRIES_PER_PAGE = {"10" , "25" , "50" , "100"};
 
-    public static final String GLOBAL_CONFIGURATION_ID = "0";
 
     // Path added to baseurl used as default value in CRLDistributionPointURI field in Certificate Profile definitions.
-    private static final  String   DEFAULTCRLDISTURIPATH  = "publicweb/webdist/certdist?cmd=crl&issuer=";
+    private static final String DEFAULT_CRL_DIST_URI_PATH  = "publicweb/webdist/certdist?cmd=crl&issuer=";
 
     // Path added to baseurl used as default value in DeltaCRLDistributionPointURI field in Certificate Profile definitions.
-    private static final  String   DEFAULTDELTACRLDISTURIPATH  = "publicweb/webdist/certdist?cmd=deltacrl&issuer=";
+    private static final String DEFAULT_DELTA_CRL_DIST_URI_PATH  = "publicweb/webdist/certdist?cmd=deltacrl&issuer=";
 
-    // Path added to baseurl used as default value in CRLDistributionPointURI field in Certificate Profile definitions.
-    private static final  String   DEFAULTCRLDISTURIPATHDN  = "CN=TestCA,O=AnaTom,C=SE";
+
+    // DN added to baseurl used as default value in CRLDistributionPointURI field in Certificate Profile definitions.
+    public static final String DEFAULT_CRL_DIST_URI_PATH_DN = "CN=TestCA,O=AnaTom,C=SE";
 
     // Path added to baseurl used as default value in OCSP Service Locator URI field in Certificate Profile definitions.
-	private static final  String   DEFAULTOCSPSERVICELOCATORURIPATH = "publicweb/status/ocsp";
+	private static final  String DEFAULT_OCSP_SERVICE_LOCATOR_URI_PATH = "publicweb/status/ocsp";
 
-    // Default name of headbanner in web interface.
-    public static final  String   DEFAULTHEADBANNER             = "head_banner.jsp";
-    // Default name of footbanner page in web interface.
-    public static final  String   DEFAULTFOOTBANNER             = "foot_banner.jsp";
+    public static byte[] DEFAULT_HEADER_LOGO = new byte[0];
 
     // Default list of nodes in cluster
-    private static final Set<String> NODESINCLUSTER_DEFAULT      = new LinkedHashSet<>();
+    private static final Set<String> NODESINCLUSTER_DEFAULT = new LinkedHashSet<>();
 
     // Title of ra admin web interface.
-    private static final  String   DEFAULTEJBCATITLE             = InternalConfiguration.getAppNameCapital() + " Administration";
+    public static final String DEFAULT_EJBCA_TITLE = InternalConfiguration.getAppNameCapital() + " Administration";
 
     // OCSP Cleanup
+    @Deprecated(since = "9.4.0")
     private static final String OCSP_CLEANUP_USE = "ocsp.cleanup.use";
+    @Deprecated(since = "9.4.0")
     private static final boolean OCSP_CLEANUP_USE_DEFAULT = false;
 
+    @Deprecated(since = "9.4.0")
     private static final String OCSP_CLEANUP_SCHEDULE = "ocsp.cleanup.schedule";
+    @Deprecated(since = "9.4.0")
     private static final String OCSP_CLEANUP_SCHEDULE_DEFAULT = "5";
 
+    @Deprecated(since = "9.4.0")
     private static final String OCSP_CLEANUP_SCHEDULE_UNIT = "ocsp.cleanup.schedule_unit";
+
+    @Deprecated(since = "9.4.0")
     private static final String OCSP_CLEANUP_SCHEDULE_UNIT_DEFAULT = TimeUnit.HOURS.toString();
-
-
-    // Default values for AutoEnroll
-    private static final  String  AUTOENROLL_DEFAULT_ADSERVER = "dc1.company.local";
-    private static final  int  AUTOENROLL_DEFAULT_ADPORT = 0;
-    private static final  String  AUTOENROLL_DEFAULT_BASEDN_USER = "CN=Users,DC=company,DC=local";
-    public static final  int  AUTOENROLL_DEFAULT_CA = -1;
-    private static final  String  AUTOENROLL_DEFAULT_CONNECTIONDN = "CN=ADReader,CN=Users,DC=company,DC=local";
-    private static final  String  AUTOENROLL_DEFAULT_CONNECTIONPWD = "foo123";
-    private static final  boolean  AUTOENROLL_DEFAULT_SSLCONNECTION = false;
-    private static final  boolean  AUTOENROLL_DEFAULT_USE = false;
 
     /** Default value for Enable Command Line Interface. */
     private static final boolean DEFAULTENABLECOMMANDLINEINTERFACE = true;
@@ -128,7 +128,7 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
     private static final int DEFAULT_VA_STATUS_TIME_CONSTRAINT = 14400;
 
     private static final int SESSION_TIMEOUT_MIN = 1;
-    private static final int SESSION_TIMEOUT_MAX = Integer.MAX_VALUE;
+    private static final int SESSION_TIMEOUT_MAX = Integer.MAX_VALUE / (60*1000) -1;
 
     // Default CT Logs
     private static final LinkedHashMap<Integer,CTLogInfo> CTLOGS_DEFAULT = new LinkedHashMap<>();
@@ -141,33 +141,28 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
     public static final  String DOCWINDOW           = "_ejbcaDocWindow"; // Name of browser window used to display help
 
     // Private constants
-    private static final   String ADMINPATH             = "raadminpath";
-    private static final   String AVAILABLELANGUAGES    = "availablelanguages";
     private static final   String AVAILABLETHEMES       = "availablethemes";
     private static final   String PUBLICPORT            = "publicport";
     private static final   String PRIVATEPORT           = "privateport";
-    private static final   String PUBLICPROTOCOL        = "publicprotocol";
-    private static final   String PRIVATEPROTOCOL       = "privateprotocol";
-
 
       // Title
     private static final   String TITLE              = "title";
       // Banner files.
-    private static final   String HEADBANNER         = "headbanner";
-    private static final   String FOOTBANNER         = "footbanner";
+    private static final   String HEADLOGO         = "headlogo";
+
       // Other configuration.
+
+    @Deprecated(since = "9.4.0")
     private static final   String ENABLEEEPROFILELIMITATIONS   = "endentityprofilelimitations";
+
     private static final   String ENABLEAUTHENTICATEDUSERSONLY = "authenticatedusersonly";
     private static final   String ENABLEKEYRECOVERY            = "enablekeyrecovery";
     private static final   String LOCALKEYRECOVERY             = "localkeyrecovery";
     private static final   String LOCALKEYRECOVERYCRYPTOTOKEN  = "localkeyrecoverycryptotoken";
     private static final   String LOCALKEYRECOVERYKEYALIAS     = "localkeyrecoverykeyalias";
 
+    @Deprecated(since = "9.4.0")
     private static final   String ENABLEICAOCANAMECHANGE       = "enableicaocanamechange";
-
-    private static final   String USEAPPROVALNOTIFICATIONS     = "useapprovalnotifications";
-    private static final   String APPROVALADMINEMAILADDRESS    = "approvaladminemailaddress";
-    private static final   String APPROVALNOTIFICATIONFROMADDR = "approvalnotificationfromaddr";
 
     private static final   String NODESINCLUSTER               = "nodesincluster";
 
@@ -176,34 +171,11 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
 
     private static final   String ENABLEEXTERNALSCRIPTS        = "enableexternalscripts";
 
-    // Configuration for Auto Enrollment
-    private static final   String AUTOENROLL_USE = "autoenroll.use";
-    private static final   String AUTOENROLL_ADSERVER = "autoenroll.adserver";
-    private static final   String AUTOENROLL_ADPORT = "autoenroll.adport";
-    private static final   String AUTOENROLL_SSLCONNECTION = "autoenroll.sslconnection";
-    private static final   String AUTOENROLL_CONNECTIONDN = "autoenroll.connectiondn";
-    private static final   String AUTOENROLL_CONNECTIONPWD = "autoenroll.connectionpwd";
-    private static final   String AUTOENROLL_BASEDN_USER = "autoenroll.basedn.user";
-    private static final   String AUTOENROLL_CA = "autoenroll.caid";
-
-      // Paths
-    private static final   String AUTHORIZATION_PATH  = "authorization_path";
-    private static final   String BANNERS_PATH        = "banners_path";
-    private static final   String CA_PATH             = "ca_path";
-    private static final   String CONFIG_PATH         = "data_path";
-    private static final   String IMAGES_PATH         = "images_path";
-    private static final   String LANGUAGE_PATH       = "language_path";
-    private static final   String LOG_PATH            = "log_path";
-    private static final   String REPORTS_PATH        = "reports_path";
-    private static final   String RA_PATH             = "ra_path";
-    private static final   String THEME_PATH          = "theme_path";
-
     private static final   String CTLOGS              = "ctlogs";
 
     private static final   String STATEDUMP_LOCKDOWN  = "statedump_lockdown";
 
-    private static final   String LANGUAGEFILENAME      =  "languagefilename";
-    private static final   String IECSSFILENAMEPOSTFIX  =  "iecssfilenamepostfix";
+    @Deprecated(since = "9.4.0")
     private static final String GOOGLE_CT_POLICY = "google_ct_policy";
     private static final String EXTERNAL_SCRIPTS_WHITELIST = "external_scripts_whitelist";
     private static final String IS_EXTERNAL_SCRIPTS_WHITELIST_ENABLED = "is_external_scripts_whitelist_enabled";
@@ -211,75 +183,46 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
     private static final String PUBLICWEBCERTCHAINORDEROOTFIRST = "publicwebcertchainorderrootfirst";
     private static final String ENABLESESSIONTIMEOUT = "use_session_timeout";
     private static final String SESSIONTIMEOUTTIME = "session_timeout_time";
-    private static final String HIDE_PUBLIC_WEB = "hide_public_web";
     private static final String VA_STATUS_TIME_CONSTRAINT_KEY = "va_status_time_constraint";
 
     /** Creates a new instance of GlobalConfiguration */
     public GlobalConfiguration()  {
        super();
-
-       setEjbcaTitle(DEFAULTEJBCATITLE);
-       setHeadBanner(DEFAULTHEADBANNER);
-       setFootBanner(DEFAULTFOOTBANNER);
-       setEnableEndEntityProfileLimitations(true);  // Still needed for 100% up-time upgrade from before EJBCA 6.3.0
-       setEnableAuthenticatedUsersOnly(false);  // Still needed for 100% up-time upgrade from before EJBCA 6.3.0
-       setEnableKeyRecovery(false);  // Still needed for 100% up-time upgrade from before EJBCA 6.3.0
-       setEnableIcaoCANameChange(false);
+       setEjbcaTitle(DEFAULT_EJBCA_TITLE);
+       setHeadBannerLogo(DEFAULT_HEADER_LOGO);
     }
 
+    public byte[] initHeadBannerLogo(String path) {
+        try {
+            Path logoPath = Paths.get(path);
+            GlobalConfiguration.DEFAULT_HEADER_LOGO = Files.readAllBytes(logoPath);
+            return DEFAULT_HEADER_LOGO;
+        } catch (IOException e) {
+            LOG.error("Error while reading adminweb default logo from file system.");
+            throw new IllegalStateException(e);
+        }
+    }
 
     /** Initializes a new global configuration with data used in ra web interface. */
-    public void initialize(String adminpath, String availablelanguages, String availablethemes,
-                           String publicport, String privateport, String publicprotocol, String privateprotocol){
+    private void initialize(String availablethemes,
+                            String publicport, String privateport){
 
-       String tempadminpath = adminpath.trim();
-
-       if(tempadminpath == null) {
-         tempadminpath = "";
-       }
-       if(!tempadminpath.endsWith("/") && !tempadminpath.equals("")){
-         tempadminpath = tempadminpath + "/";   // Add ending '/'
-       }
-       if(tempadminpath.startsWith("/")){
-         tempadminpath = tempadminpath.substring(1);   // Remove starting '/'
-       }
-
-       data.put(ADMINPATH,tempadminpath);
-       data.put(AVAILABLELANGUAGES,availablelanguages.trim());
        data.put(AVAILABLETHEMES,availablethemes.trim());
        data.put(PUBLICPORT,publicport.trim());
        data.put(PRIVATEPORT,privateport.trim());
-       data.put(PUBLICPROTOCOL,publicprotocol.trim());
-       data.put(PRIVATEPROTOCOL,privateprotocol.trim());
-
-       data.put(AUTHORIZATION_PATH,tempadminpath+"administratorprivileges");
-       data.put(BANNERS_PATH,"banners");
-       data.put(CA_PATH, tempadminpath+"ca");
-       data.put(CONFIG_PATH,tempadminpath+"sysconfig");
-       data.put(IMAGES_PATH,"images");
-       data.put(LANGUAGE_PATH,"languages");
-       data.put(LOG_PATH,tempadminpath+"log");
-       data.put(REPORTS_PATH,tempadminpath+"reports");
-       data.put(RA_PATH,tempadminpath+"ra");
-       data.put(THEME_PATH,"themes");
-
-       data.put(LANGUAGEFILENAME,"languagefile");
-       data.put(IECSSFILENAMEPOSTFIX,"_ie-fixes");
     }
 
     public void initializeAdminWeb() {
-        initialize("adminweb", WebConfiguration.getAvailableLanguages(), "default_theme.css,second_theme.css",
-                ""+WebConfiguration.getPublicHttpPort(), ""+WebConfiguration.getPrivateHttpsPort(), "http", "https");
+        initialize("default_theme.css,second_theme.css", "" + WebConfiguration.getPublicHttpPort(), "" + WebConfiguration.getPrivateHttpsPort());
     }
-    
+
     public void initializeRaWeb() {
-        initialize("ra", WebConfiguration.getAvailableLanguages(), "default_theme.css,second_theme.css",
-                ""+WebConfiguration.getPublicHttpPort(), ""+WebConfiguration.getPrivateHttpsPort(), "http", "https");
+        initialize("default_theme.css,second_theme.css", "" + WebConfiguration.getPublicHttpPort(), "" + WebConfiguration.getPrivateHttpsPort());
     }
 
     /** Checks if global data configuration have been initialized. */
     public boolean isInitialized(){
-      return data.get(AVAILABLELANGUAGES)!=null;
+      return data.get(PUBLICPORT)!=null;
     }
 
     /**
@@ -310,50 +253,36 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
     /** @return The base path derived values in configuration files */
     public String getBaseUrlFromConfig() {
         return getBaseUrl(
-                (String) data.get(GlobalConfiguration.PRIVATEPROTOCOL),
-                WebConfiguration.getHostName(),
+                "https", WebConfiguration.getHostName(),
                 Integer.parseInt((String) data.get(GlobalConfiguration.PRIVATEPORT))
         );
     }
 
     public String getBaseUrlPublic() {
         return getBaseUrl(
-                (String) data.get(PUBLICPROTOCOL),
-                WebConfiguration.getHostName(),
+                "http", WebConfiguration.getHostName(),
                 Integer.parseInt((String) data.get(PUBLICPORT))
         );
     }
 
-    public String getAdminWebPath() {
-        return getString(ADMINPATH, "adminweb");
-    }
-    
-    public String getRaWebPath() {
-        return getString(ADMINPATH, "ra");
-    }
-
     public String getStandardCRLDistributionPointURI(){
-        return getStandardCRLDistributionPointURINoDN() + DEFAULTCRLDISTURIPATHDN;
+        return getStandardCRLDistributionPointURINoDN() + DEFAULT_CRL_DIST_URI_PATH_DN;
     }
 
     public String getStandardCRLDistributionPointURINoDN(){
-        return getBaseUrlPublic() + DEFAULTCRLDISTURIPATH;
-    }
-
-    public String getStandardCRLIssuer() {
-    	return DEFAULTCRLDISTURIPATHDN;
+        return getBaseUrlPublic() + DEFAULT_CRL_DIST_URI_PATH;
     }
 
     public String getStandardDeltaCRLDistributionPointURI(){
-    	return getStandardDeltaCRLDistributionPointURINoDN() + DEFAULTCRLDISTURIPATHDN;
+    	return getStandardDeltaCRLDistributionPointURINoDN() + DEFAULT_CRL_DIST_URI_PATH_DN;
     }
 
     public String getStandardDeltaCRLDistributionPointURINoDN(){
-        return getBaseUrlPublic() + DEFAULTDELTACRLDISTURIPATH;
+        return getBaseUrlPublic() + DEFAULT_DELTA_CRL_DIST_URI_PATH;
     }
 
 	public String getStandardOCSPServiceLocatorURI(){
-        return getBaseUrlPublic() + DEFAULTOCSPSERVICELOCATORURIPATH;
+        return getBaseUrlPublic() + DEFAULT_OCSP_SERVICE_LOCATOR_URI_PATH;
 	}
 
      /** Checks the themes path for css files and returns an array of filenames
@@ -373,64 +302,55 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
         return new String[0];
     }
 
+    public void setAvailableThemes(final String[] themes) {
+        String themesWithExtension = Arrays.stream(themes)
+                .map(theme -> {
+                    // Remove .css if it exists before adding it to ensure we don't double-add
+                    String normalized = theme.endsWith(".css") ? theme.substring(0, theme.length() - 4) : theme;
+                    return normalized + ".css";
+                })
+                .collect(Collectors.joining(","));
+        data.put(AVAILABLETHEMES, themesWithExtension);
+    }
+
+
     /** Returns the default available theme used by administrator preferences. */
     public String getDefaultAvailableTheme(){
-      return getAvailableThemes()[0];
+        return getAvailableThemes().length > 0 ? getAvailableThemes()[0] : "";
+    }
+
+    public void setDefaultAvailableTheme(final String theme) {
+        String[] themes = getAvailableThemes();
+        List<String> newThemesList = new ArrayList<>();
+        String normalizedTheme = theme.endsWith(".css") ? theme.substring(0, theme.length() - 4) : theme;
+        newThemesList.add(normalizedTheme);
+        for (String existingTheme : themes) {
+            if (!existingTheme.equals(normalizedTheme)) {
+                newThemesList.add(existingTheme);
+            }
+        }
+        setAvailableThemes(newThemesList.toArray(new String[0]));
     }
 
 
-
-    // Methods for manipulating the headbanner filename.
-    public   String getHeadBanner() {return fullHeadBannerPath((String) data.get(HEADBANNER));}
-    public   void setHeadBanner(String head){
-      data.put(HEADBANNER, fullHeadBannerPath(head));
-    }
-    public boolean isNonDefaultHeadBanner() {
-        return !fullHeadBannerPath(DEFAULTHEADBANNER).equals(fullHeadBannerPath((String) data.get(HEADBANNER)));
-    }
-    private String fullHeadBannerPath(final String head) {
-        return ((String) data.get(ADMINPATH)) + ((String) data.get(BANNERS_PATH)) + "/" +
-                (StringUtils.isNotBlank(head) ? head.substring(head.lastIndexOf('/')+1) : DEFAULTHEADBANNER);
+    public byte[] getHeadBannerLogo() {
+        return (byte[]) data.get(HEADLOGO);
     }
 
-
-    // Methods for manipulating the headbanner filename.
-    public   String getFootBanner() {return fullFootBannerPath((String) data.get(FOOTBANNER));}
-    public   void setFootBanner(String foot){
-      data.put(FOOTBANNER, fullFootBannerPath(foot));
-    }
-    private String fullFootBannerPath(final String foot) {
-        return "/" + ((String) data.get(BANNERS_PATH)) + "/" +
-                (StringUtils.isNotBlank(foot) ? foot.substring(foot.lastIndexOf('/')+1) : DEFAULTFOOTBANNER);
+    public void setHeadBannerLogo(byte[] logo) {
+        data.put(HEADLOGO, logo);
     }
 
     // Methods for manipulating the title.
-    public   String getEjbcaTitle() {return (String) data.get(TITLE);}
-    public   static String getEjbcaDefaultTitle() {return DEFAULTEJBCATITLE;}
-    public   void setEjbcaTitle(String ejbcatitle) {data.put(TITLE,ejbcatitle);}
+    public String getEjbcaTitle() {return (String) data.get(TITLE);}
+    public void setEjbcaTitle(String ejbcatitle) {data.put(TITLE,ejbcatitle);}
 
-
-    public   String getAuthorizationPath() {return (String) data.get(AUTHORIZATION_PATH);}
-    public   String getBannersPath() {return (String) data.get(BANNERS_PATH);}
-    public   String getCaPath() {return (String) data.get(CA_PATH);}
-    public   String getConfigPath() {return (String) data.get(CONFIG_PATH);}
-    public   String getImagesPath() {return (String) data.get(IMAGES_PATH);}
-    public   String getLanguagePath() {return (String) data.get(LANGUAGE_PATH);}
-    public   String getLogPath() {return (String) data.get(LOG_PATH);}
-    public   String getReportsPath() {return (String) data.get(REPORTS_PATH);}
-    public   String getRaPath() {return (String) data.get(RA_PATH);}
-    public   String getThemePath() {return (String) data.get(THEME_PATH);}
-
-    public   String getLanguageFilename(){return (String) data.get(LANGUAGEFILENAME);}
-    public   String getIeCssFilenamePostfix(){return (String) data.get(IECSSFILENAMEPOSTFIX);}
-
-    public   String[] getPossibleEntiresPerPage(){return DEFAULTPOSSIBLEENTRIESPERPAGE;}
-    public   String[] getPossibleLogEntiresPerPage(){return DEFAULTPOSSIBLELOGENTRIESPERPAGE;}
-
-    public   String getAvailableLanguagesAsString(){return (String) data.get(AVAILABLELANGUAGES);}
     public   String getAvailableThemesAsString(){return (String) data.get(AVAILABLETHEMES);}
 
+    @Deprecated(since = "9.4.0")
     public boolean getEnableEndEntityProfileLimitations() { return getBoolean(ENABLEEEPROFILELIMITATIONS, true); }
+
+    @Deprecated(since = "9.4.0")
     public void setEnableEndEntityProfileLimitations(final boolean value) { putBoolean(ENABLEEEPROFILELIMITATIONS, value); }
 
     public boolean getEnableAuthenticatedUsersOnly() { return getBoolean(ENABLEAUTHENTICATEDUSERSONLY, false);}
@@ -445,74 +365,52 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
     public String getLocalKeyRecoveryKeyAlias() { return (String) data.get(LOCALKEYRECOVERYKEYALIAS); }
     public void setLocalKeyRecoveryKeyAlias(final String value) { data.put(LOCALKEYRECOVERYKEYALIAS, value); }
 
+    /**
+     * @deprecated this value has been shifted to GlobalCaConfiguration in 9.4.0 and only remains for 100% uptime and upgrade
+     */
+    @Deprecated(since = "9.4.0")
     public boolean getEnableIcaoCANameChange() { return getBoolean(ENABLEICAOCANAMECHANGE, false); }
+    /**
+     * @deprecated this value has been shifted to GlobalCaConfiguration in 9.4.0 and only remains for 100% uptime and upgrade
+     */
+    @Deprecated(since = "9.4.0")
     public void setEnableIcaoCANameChange(final boolean value) { putBoolean(ENABLEICAOCANAMECHANGE, value);}
 
-    /** @return true of email notification of requested approvals should be sent (default false) */
-     @Deprecated // Used during upgrade to EJBCA 6.6.0
-     public boolean getUseApprovalNotifications() { return getBoolean(USEAPPROVALNOTIFICATIONS, false); }
-     /**
-      * Returns the email address to the administrators that should recieve notification emails
-      * should be an alias to all approval administrators default "" never null
-      */
-     @Deprecated // Used during upgrade to EJBCA 6.6.0
-     public String getApprovalAdminEmailAddress() {
-         final Object value = data.get(APPROVALADMINEMAILADDRESS);
-         return value == null ? "" : (String) value;
-     }
-     /** @return the email address used in the from field of approval notification emails */
-     @Deprecated // Used during upgrade to EJBCA 6.6.0
-     public String getApprovalNotificationFromAddress() {
-         final Object value = data.get(APPROVALNOTIFICATIONFROMADDR);
-         return value == null ? "" : (String) value;
-     }
+    /**
+     * @deprecated this value has been shifted to GlobalOcspConfiguration in 9.4.0 and only remains for 100% uptime and upgrade
+     */
+    @Deprecated(since = "9.4.0")
+    public void setOcspCleanupUse(final boolean value) { putBoolean(OCSP_CLEANUP_USE, value);}
 
-       public void setAutoEnrollADServer(String server) { data.put(AUTOENROLL_ADSERVER, server); }
-       public String getAutoEnrollADServer() {
-    	   String ret = (String) data.get(AUTOENROLL_ADSERVER);
-   		   return (ret == null ? AUTOENROLL_DEFAULT_ADSERVER : ret);
-       }
-       public void setAutoEnrollADPort(int caid) { data.put(AUTOENROLL_ADPORT, Integer.valueOf(caid)); }
-       public int getAutoEnrollADPort() {
-    	   Integer ret = (Integer) data.get(AUTOENROLL_ADPORT);
-   		   return (ret == null ? AUTOENROLL_DEFAULT_ADPORT : ret);
-       }
-       public void setAutoEnrollBaseDNUser(String baseDN) { data.put(AUTOENROLL_BASEDN_USER, baseDN); }
-       public String getAutoEnrollBaseDNUser() {
-    	   String ret = (String) data.get(AUTOENROLL_BASEDN_USER);
-   		   return (ret == null ? AUTOENROLL_DEFAULT_BASEDN_USER : ret);
-   	   }
-       public void setAutoEnrollCA(int caid) { data.put(AUTOENROLL_CA, Integer.valueOf(caid)); }
-       public int getAutoEnrollCA() {
-    	   Integer ret = (Integer) data.get(AUTOENROLL_CA);
-    	   return (ret == null ? AUTOENROLL_DEFAULT_CA : ret);
-       }
-       public void setAutoEnrollConnectionDN(String connectionDN) { data.put(AUTOENROLL_CONNECTIONDN, connectionDN); }
-       public String getAutoEnrollConnectionDN() {
-    	   String ret = (String) data.get(AUTOENROLL_CONNECTIONDN);
-   		   return (ret == null ? AUTOENROLL_DEFAULT_CONNECTIONDN : ret);
-       }
-       public void setAutoEnrollConnectionPwd(String connectionPwd) {
-           data.put(AUTOENROLL_CONNECTIONPWD, StringTools.obfuscateIfNot(connectionPwd));
-       }
-       public String getAutoEnrollConnectionPwd() {
-    	   String ret = (String) data.get(AUTOENROLL_CONNECTIONPWD);
-   		   return (ret == null ? AUTOENROLL_DEFAULT_CONNECTIONPWD : StringTools.deobfuscateIf(ret));
-       }
-       public void setAutoEnrollSSLConnection(final boolean value) { putBoolean(AUTOENROLL_SSLCONNECTION, value); }
-       public boolean getAutoEnrollSSLConnection() { return getBoolean(AUTOENROLL_SSLCONNECTION, AUTOENROLL_DEFAULT_SSLCONNECTION); }
+    /**
+     * @deprecated this value has been shifted to GlobalOcspConfiguration in 9.4.0 and only remains for 100% uptime and upgrade
+     */
+    @Deprecated(since = "9.4.0")
+    public boolean getOcspCleanupUse() {return getBoolean(OCSP_CLEANUP_USE, OCSP_CLEANUP_USE_DEFAULT); }
 
-       public void setAutoEnrollUse(final boolean value) { putBoolean(AUTOENROLL_USE, value); }
-       public boolean getAutoEnrollUse() { return getBoolean(AUTOENROLL_USE, AUTOENROLL_DEFAULT_USE); }
+    /**
+     * @deprecated this value has been shifted to GlobalOcspConfiguration in 9.4.0 and only remains for 100% uptime and upgrade
+     */
+    @Deprecated(since = "9.4.0")
+    public void setOcspCleanupSchedule(final String value) { data.put(OCSP_CLEANUP_SCHEDULE, value); }
 
-       public void setOcspCleanupUse(final boolean value) { putBoolean(OCSP_CLEANUP_USE, value);}
-       public boolean getOcspCleanupUse() {return getBoolean(OCSP_CLEANUP_USE, OCSP_CLEANUP_USE_DEFAULT); }
+    /**
+     * @deprecated this value has been shifted to GlobalOcspConfiguration in 9.4.0 and only remains for 100% uptime and upgrade
+     */
+    @Deprecated(since = "9.4.0")
+    public String getOcspCleanupSchedule() { return getString(OCSP_CLEANUP_SCHEDULE, OCSP_CLEANUP_SCHEDULE_DEFAULT); }
 
-       public void setOcspCleanupSchedule(final String value) { data.put(OCSP_CLEANUP_SCHEDULE, value); }
-       public String getOcspCleanupSchedule() { return getString(OCSP_CLEANUP_SCHEDULE, OCSP_CLEANUP_SCHEDULE_DEFAULT); }
+    /**
+     * @deprecated this value has been shifted to GlobalOcspConfiguration in 9.4.0 and only remains for 100% uptime and upgrade
+     */
+    @Deprecated(since = "9.4.0")
+    public void setOcspCleanupScheduleUnit(final String value) { data.put(OCSP_CLEANUP_SCHEDULE_UNIT, value); }
 
-        public void setOcspCleanupScheduleUnit(final String value) { data.put(OCSP_CLEANUP_SCHEDULE_UNIT, value); }
-        public String getOcspCleanupScheduleUnit() { return getString(OCSP_CLEANUP_SCHEDULE_UNIT, OCSP_CLEANUP_SCHEDULE_UNIT_DEFAULT); }
+    /**
+     * @deprecated this value has been shifted to GlobalOcspConfiguration in 9.4.0 and only remains for 100% uptime and upgrade
+     */
+    @Deprecated(since = "9.4.0")
+    public String getOcspCleanupScheduleUnit() { return getString(OCSP_CLEANUP_SCHEDULE_UNIT, OCSP_CLEANUP_SCHEDULE_UNIT_DEFAULT); }
 
        public void setNodesInCluster(final Set<String> nodes) { data.put(NODESINCLUSTER, nodes); }
        @SuppressWarnings("unchecked")
@@ -568,20 +466,13 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
         }
     }
 
-    public void setSessionTimeoutTime(int timeInMinutes) {
+    public void setSessionTimeoutTime(int timeInMinutes) throws InvalidConfigurationException {
         if (timeInMinutes < SESSION_TIMEOUT_MIN || timeInMinutes > SESSION_TIMEOUT_MAX) {
             data.put(SESSIONTIMEOUTTIME, DEFAULTSESSIONTIMEOUTTIME);
+                throw new InvalidConfigurationException("Session timeout time must be between " + SESSION_TIMEOUT_MIN + " and " + SESSION_TIMEOUT_MAX + " minutes.");
         } else {
             data.put(SESSIONTIMEOUTTIME, timeInMinutes);
         }
-    }
-
-    public boolean getHidePublicWeb() {
-        return getBoolean(HIDE_PUBLIC_WEB, false);
-    }
-
-    public void setHidePublicWeb(final boolean hideDeprecatedFunctionality) {
-        putBoolean(HIDE_PUBLIC_WEB, hideDeprecatedFunctionality);
     }
 
     public int getVaStatusTimeConstraint() {
@@ -592,7 +483,7 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
             return vaStatusTimeConstraint;
         }
     }
-   
+
     public void setVaStatusTimeConstraint(final int vaStatusTimeConstraint) {
         data.put(VA_STATUS_TIME_CONSTRAINT_KEY, vaStatusTimeConstraint);
     }
@@ -620,6 +511,7 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
         setCTLogs(logs);
     }
 
+    @Deprecated(since = "9.4.0")
     public GoogleCtPolicy getGoogleCtPolicy() {
         final GoogleCtPolicy googleCtPolicy = (GoogleCtPolicy) data.get(GOOGLE_CT_POLICY);
         if (googleCtPolicy == null) {
@@ -628,6 +520,7 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
         return googleCtPolicy;
     }
 
+    @Deprecated(since = "9.4.0")
     public void setGoogleCtPolicy(final GoogleCtPolicy value) {
         data.put(GOOGLE_CT_POLICY, value);
     }
@@ -649,9 +542,6 @@ public class GlobalConfiguration extends ConfigurationBase implements ExternalSc
     public void upgrade(){
     	if(Float.compare(LATEST_VERSION, getVersion()) != 0) {
     		// New version of the class, upgrade
-    		if(data.get(REPORTS_PATH) == null){
-    			data.put(REPORTS_PATH, ((String) data.get(ADMINPATH) + "reports"));
-    		}
     		if(data.get(ENABLECOMMANDLINEINTERFACEDEFAULTUSER) == null) {
     		        data.put(ENABLECOMMANDLINEINTERFACEDEFAULTUSER, Boolean.TRUE);
     		}

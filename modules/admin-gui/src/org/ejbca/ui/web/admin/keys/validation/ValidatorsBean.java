@@ -13,32 +13,31 @@
 
 package org.ejbca.ui.web.admin.keys.validation;
 
+import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 
-import javax.ejb.EJB;
-import javax.faces.component.UIComponent;
-import javax.faces.component.UIInput;
-import javax.faces.context.FacesContext;
-import javax.faces.model.ListDataModel;
+import jakarta.ejb.EJB;
+import jakarta.enterprise.context.SessionScoped;
+import jakarta.faces.component.UIComponent;
+import jakarta.faces.component.UIInput;
+import jakarta.faces.context.FacesContext;
+import jakarta.faces.model.ListDataModel;
+import jakarta.inject.Named;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.certificateprofile.CertificateProfileSessionLocal;
 import org.cesecore.keys.validation.CouldNotRemoveKeyValidatorException;
-import org.cesecore.keys.validation.KeyValidatorDoesntExistsException;
-import org.cesecore.keys.validation.KeyValidatorExistsException;
 import org.cesecore.keys.validation.KeyValidatorSessionLocal;
-import org.cesecore.keys.validation.RsaKeyValidator;
 import org.cesecore.keys.validation.Validator;
 import org.cesecore.util.ExternalScriptsAllowlist;
-import org.cesecore.util.StringTools;
 import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.ui.web.admin.BaseManagedBean;
@@ -47,6 +46,8 @@ import org.ejbca.ui.web.admin.BaseManagedBean;
  * Managed bean for edit validators page (editvalidators.xhtml).
  *
  */
+@Named("validatorsBean")
+@SessionScoped
 public class ValidatorsBean extends BaseManagedBean {
 
     private static final long serialVersionUID = 1969611638716145216L;
@@ -59,24 +60,18 @@ public class ValidatorsBean extends BaseManagedBean {
     
     /** Selected validator name. */
     private String validatorName = StringUtils.EMPTY;
-
-    /** New validator name for add, rename and clone action. */
-    private String newValidatorName = StringUtils.EMPTY;
-
-    /** Indicates a rename action in progress to render its view. */
-    private boolean renameInProgress = false;
     
     /** Indicates a delete action in progress to render its view. */
     private boolean deleteInProgress = false;
-    
-    /** Indicates a clone action in progress to render its view. */
-    private boolean addFromTemplateInProgress = false;
 
     /** View only flag for view action. */
     private boolean viewOnly = true;
+    
+    private boolean cloned = false;
 
     /** Validators list to render. */
-    private ListDataModel<ValidatorItem> validatorItems = null;
+    private transient ListDataModel<ValidatorItem> validatorItems = null;
+    private List<ValidatorItem> validatorItemsList = null;
 
     @EJB
     private CaSessionLocal caSession;
@@ -124,35 +119,29 @@ public class ValidatorsBean extends BaseManagedBean {
     }
 
     /**
-     * Gets the new validator name.
-     * @return the name.
-     */
-    public String getNewValidatorName() {
-        return newValidatorName;
-    }
-
-    /**
-     * Sets the new validator name.
-     * @param name the name.
-     */
-    public void setNewValidatorName(final String name) {
-        newValidatorName = name.trim();
-    }
-
-    /**
      * Force a shorter scope (than session scoped) for the ListDataModel by always resetting it before it is rendered
      * @return Always empty string
      */
     public String getResetValidatorsTrigger() {
         validatorItems = null;
+        validatorItemsList = null;
         return StringUtils.EMPTY;
+    }
+    
+    /**
+     * 
+     * @return true if any validators exist
+     */
+    public boolean getExistsValidators() {
+        return keyValidatorSession.getNumberOfValidators() != 0;
     }
     
     /**
      * Internal class for key validator items rendered as table.
      */
-    public class ValidatorItem {
+    public class ValidatorItem implements Serializable {
 
+        private static final long serialVersionUID = 1L;
         private final int id;
         private final String name;
         private final String implementationLabel;
@@ -183,33 +172,36 @@ public class ValidatorsBean extends BaseManagedBean {
     }
 
     /**
-     * Gets the available key validators taking into account access rules. The admin need access to view vlidators, and to all certificate profiles
+     * Gets the available key validators taking into account access rules. The admin need access to view validators, and to all certificate profiles
      * referenced by the Validator.
      * @return ListDataModel<ValidatorItem>
      */
     public ListDataModel<ValidatorItem> getAvailableValidators() {
         if (validatorItems == null) {
-            final List<ValidatorItem> items = new ArrayList<>();
-            final Collection<Integer> validatorIds = keyValidatorSession.getAuthorizedKeyValidatorIds(getAdmin(), AccessRulesConstants.REGULAR_VIEWVALIDATOR);
-            for (Integer id : validatorIds) {
-            	final Validator validator = keyValidatorSession.getValidator(id);
-                final String accessRule = StandardRules.VALIDATORACCESS.resource() + validator.getProfileId();
-                if (isAuthorizedTo(accessRule)) {
-                    items.add(new ValidatorItem(id, validator.getProfileName(), validator.getLabel()));
-                } else {
-                    if (log.isDebugEnabled()) {
-                        log.debug("User with token " + getAdmin().getUniqueId() + " is not authorized to access rule "
-                                + StandardRules.VALIDATORACCESS.resource() + validator.getProfileName() + " ("+validator.getProfileId()+").");
+            if (validatorItemsList == null) {
+                validatorItemsList = new ArrayList<>();
+                final Collection<Integer> validatorIds = keyValidatorSession.getAuthorizedKeyValidatorIds(getAdmin(),
+                        AccessRulesConstants.REGULAR_VIEWVALIDATOR);
+                for (Integer id : validatorIds) {
+                    final Validator validator = keyValidatorSession.getValidator(id);
+                    final String accessRule = StandardRules.VALIDATORACCESS.resource() + validator.getProfileId();
+                    if (isAuthorizedTo(accessRule)) {
+                        validatorItemsList.add(new ValidatorItem(id, validator.getProfileName(), validator.getLabel()));
+                    } else {
+                        if (log.isDebugEnabled()) {
+                            log.debug("User with token " + getAdmin().getUniqueId() + " is not authorized to access rule "
+                                    + StandardRules.VALIDATORACCESS.resource() + validator.getProfileName() + " (" + validator.getProfileId() + ").");
+                        }
                     }
                 }
+                Collections.sort(validatorItemsList, new Comparator<ValidatorItem>() {
+                    @Override
+                    public int compare(ValidatorItem o1, ValidatorItem o2) {
+                        return o1.getName().compareToIgnoreCase(o2.getName());
+                    }
+                });
             }
-            Collections.sort(items, new Comparator<ValidatorItem>() {
-                @Override
-                public int compare(ValidatorItem o1, ValidatorItem o2) {
-                    return o1.getName().compareToIgnoreCase(o2.getName());
-                }
-            });
-            validatorItems = new ListDataModel<>(items);
+            validatorItems = new ListDataModel<>(validatorItemsList);
         }
         return validatorItems;
     }
@@ -261,23 +253,9 @@ public class ValidatorsBean extends BaseManagedBean {
     /**
      * Add action. Adds a new key validator.
      */
-    public void actionAdd() {
-        final String name = getNewValidatorName();
-        if (StringUtils.isNotBlank(name)) {
-            if (!StringTools.checkFieldForLegalChars(name)) {
-                addErrorMessage("ONLYCHARACTERS");
-            } else {
-                try {
-                    keyValidatorSession.addKeyValidator(getAdmin(), new RsaKeyValidator(name));
-                    actionCancel();
-                } catch (KeyValidatorExistsException e) {
-                    addErrorMessage("VALIDATORALREADY", name);
-                } catch (AuthorizationDeniedException e) {
-                    addNonTranslatedErrorMessage(e.getMessage());
-                }
-            }
-        }
-        validatorItems = null;
+    public String actionAdd() {
+        viewOnly = false;
+        return "add";
     }
 
     /**
@@ -294,48 +272,17 @@ public class ValidatorsBean extends BaseManagedBean {
      * @return true if action is in progress.
      */
     public boolean isOperationInProgress() {
-        return isRenameInProgress() || isDeleteInProgress() || isAddFromTemplateInProgress();
-    }
-
-    /**
-     * Checks if a addFromTemplate action is in Progress.
-     * @return true if action is in progress.
-     */
-    public boolean isAddFromTemplateInProgress() {
-        return addFromTemplateInProgress;
+        return isDeleteInProgress();
     }
 
     /**
      * AddFromTemplate action.
      */
-    public void actionAddFromTemplate() {
+    public String actionAddFromTemplate() {
         selectCurrentRowData();
-        addFromTemplateInProgress = true;
-    }
-
-    /**
-     * AddFromTemplate confirm action.
-     */
-    public void actionAddFromTemplateConfirm() {
-        final String name = getNewValidatorName();
-        if (name.length() > 0) {
-            if (!StringTools.checkFieldForLegalChars(name)) {
-                addErrorMessage("ONLYCHARACTERS");
-                return;
-            } else {
-                try {
-                    keyValidatorSession.cloneKeyValidator(getAdmin(), getValidatorId(), name);
-                    setValidatorName(StringUtils.EMPTY);
-                } catch (AuthorizationDeniedException e) {
-                    addNonTranslatedErrorMessage(e.getMessage());
-                } catch (KeyValidatorExistsException e) {
-                    addErrorMessage("VALIDATORALREADY", name);
-                } catch (KeyValidatorDoesntExistsException e) {
-                    // NOPMD: ignore do nothing
-                }
-            }
-        }
-        actionCancel();
+        cloned = true;
+        viewOnly = false;
+        return "clone";
     }
 
     /**
@@ -370,59 +317,25 @@ public class ValidatorsBean extends BaseManagedBean {
     }
 
     /**
-     * Checks if a rename action is in Progress.
-     * @return true if action is in progress.
-     */
-    public boolean isRenameInProgress() {
-        return renameInProgress;
-    }
-
-    /**
-     * Rename action.
-     */
-    public void actionRename() {
-        selectCurrentRowData();
-        renameInProgress = true;
-    }
-
-    /**
-     * Rename confirm action.
-     */
-    public void actionRenameConfirm() {
-        final String name = getNewValidatorName();
-        if (name.length() > 0) {
-            if (!StringTools.checkFieldForLegalChars(name)) {
-                renameInProgress = true;
-                addErrorMessage("ONLYCHARACTERS");
-                return;
-            } else {
-                try {
-                    keyValidatorSession.renameKeyValidator(getAdmin(), getValidatorId(), name);
-                    setValidatorName(StringUtils.EMPTY);
-                } catch (KeyValidatorDoesntExistsException e) {
-                    addErrorMessage("VALIDATORDOESNOTEXIST", name);
-                } catch (KeyValidatorExistsException e) {
-                    addErrorMessage("VALIDATORALREADY", name);
-                } catch (AuthorizationDeniedException e) {
-                    addNonTranslatedErrorMessage("Not authorized to rename key validator.");
-                }
-            }
-        }
-        actionCancel();
-    }
-
-    /**
      * Cancel action.
      */
     public void actionCancel() {
-        addFromTemplateInProgress = false;
         deleteInProgress = false;
-        renameInProgress = false;
         validatorItems = null;
+        validatorItemsList = null;
         validatorId = null;
         validatorName = null;
+        cloned = false;
     }
-
+    
+    public void savedFromTemplate() {
+        validatorItems = null;
+        validatorItemsList = null;
+        validatorId = null;
+        validatorName = null;
+        cloned = false;
+    }
+    
     public void validateExternalCommand(final FacesContext facesContext, final UIComponent uiComponent, Object object) {
         final GlobalConfiguration globalConfiguration = getEjbcaWebBean().getGlobalConfiguration();
         final ExternalScriptsAllowlist externalScriptsWhitelist = ExternalScriptsAllowlist.fromText(globalConfiguration.getExternalScriptsWhitelist(),
@@ -439,5 +352,17 @@ public class ValidatorsBean extends BaseManagedBean {
             addErrorMessage("COMMAND_IS_NOT_PERMITTED");
             return;
         }
+    }
+    
+    public boolean wasCloned() {
+        return cloned;
+    }
+
+    public ListDataModel<ValidatorItem> getValidatorItems() {
+        // must have been deserialized on another VM.  Reinitialize the ListDataModel
+        if (validatorItems == null && validatorItemsList != null) {
+            validatorItems = new ListDataModel<>(validatorItemsList);
+        }
+        return validatorItems;
     }
 }

@@ -9,7 +9,6 @@
     <import file="${ejbca-ejb-cli.dir}/../build-helpers.xml"/>
 	
 	<property name="ejbca-ejb-cli.build.dir" location="${ejbca-ejb-cli.dir}/build"/>
-    <property name="ejbca-ejb-cli.resources-test.dir" location="${ejbca-ejb-cli.dir}/resources-test"/>
 	<property name="ejbca-ejb-cli.build-test.dir" location="${ejbca-ejb-cli.dir}/build-test"/>
 	<property name="ejbca-ejb-cli.src.dir" location="${ejbca-ejb-cli.dir}/src"/>
     <property name="ejbca-ejb-cli.src-test.dir" location="${ejbca-ejb-cli.dir}/src-test"/>
@@ -21,12 +20,12 @@
 		<path refid="lib.log4j.classpath"/>
 		<path refid="lib.ldap.classpath"/>
 		<path refid="lib.commons-lang.classpath"/>
+		<path refid="lib.commons-text.classpath"/><!-- Dependency of commons-configuration2 -->
 		<path refid="lib.commons-beanutils.classpath"/>
 		<path refid="lib.commons-config.classpath"/>
-		<path refid="lib.commons-collections.classpath"/>
+		<path refid="lib.commons-collections4.classpath"/>
 		<path refid="lib.commons-io.classpath"/>
 		<path refid="lib.commons-logging.classpath"/>
-		<path refid="lib.batik.classpath"/>	<!-- SVGTemplatePrinter -->
 		<path refid="lib.nimbus-jose-jwt.classpath"/> <!-- For parsing JWK keys in KeyTools -->
 		<path refid="lib.jacknji.classpath"/>
         <path refid="lib.json-simple.classpath"/>
@@ -36,35 +35,36 @@
         <path location="${mod.cesecore-entity.lib}"/>
         <path location="${mod.cesecore-common.lib}"/>
         <path location="${mod.cesecore-ejb-interface.lib}"/>
-		<path location="${mod.cli-util.lib}"/>
+		<path refid="lib.keyfactor-cli-commons.classpath"/>
 		<path location="${mod.peerconnector-cli.lib}"/>
 		<path location="${mod.peerconnector-interface.lib}"/>
 		<path location="${mod.peerconnector-common.lib}"/>
 		<path location="${mod.peerconnector-publ.lib}"/>
+        <path location="${mod.plugins.lib}"/>
         <path location="${mod.plugins-ee.lib}"/>
 		<path refid="lib.xstream.classpath"/>
+        <path refid="lib.p11ng.classpath" />
+		<path refid="lib.cryptotokens.classpath"/>
 	</path>
 
     <path id="compile-test.classpath">
         <path location="${ejbca-ejb-cli.build-test.dir}"/>
         <path refid="compile.classpath"/>
         <path refid="lib.easymock.classpath"/>
-        <path refid="lib.test.powermock.classpath"/>
         <path refid="lib.junit.classpath"/>
         <path location="${ejbca-ejb-cli.build.dir}"/>
         <path location="${ejbca-ejb-cli.dir}/../dist/systemtests-interfaces.jar"/>
+        <path refid="lib.p11ng.classpath" />
     </path>
 
     <path id="test.classpath">
         <path refid="compile-test.classpath"/>
-        <path location="${ejbca-ejb-cli.build-test.dir}/resources-test"/>
+        <path location="${ejbca-ejb-cli.build-test.dir}"/>
     </path>
 
     <target name="build" description="Build this module" depends="compile">
-    	<!-- Upgrade of certificate profiles requires extendedkeyusage.properties -->
     	<mkdir dir="${ejbca-ejb-cli.build.dir}/conf"/>
     	<copy todir="${ejbca-ejb-cli.build.dir}/conf">
-    		<fileset dir="${ejbca.home}/conf" includes="extendedkeyusage.properties"/>
     		<fileset dir="${ejbca.home}/conf" includes="ejbca.properties"/>
             <!-- Required because it holds 'password.encryption.key', required for 'encryptpwd' CLI command. -->
             <fileset dir="${ejbca.home}/conf" includes="cesecore.properties"/>
@@ -123,10 +123,12 @@
     	<copy todir="${mod.ejbca-ejb-cli.dist}/lib" flatten="true" verbose="false">
 			<path refid="lib.jee.classpath"/>
     		<path refid="lib.jpa.classpath"/>
+    		<path refid="lib.javassist.classpath"/>
        		<path refid="lib.jee-client.classpath"/>
     		<!-- slf4j-log4j.jar is needed just to avoid errors when running the CLI with later versions of JBoss -->
        		<path refid="lib.slf4jlog4j.classpath"/>
        		<path refid="lib.jacknji.classpath"/>
+    		<path refid="lib.commons-config.classpath"/>
     	</copy>
     	<copy todir="${mod.ejbca-ejb-cli.dist}">
     		<fileset dir="${ejbca.home}/src" includes="intresources/*resources.*.properties"/>
@@ -142,12 +144,9 @@
         <mkdir dir="${ejbca-ejb-cli.build-test.dir}" />
         <javac srcdir="${ejbca-ejb-cli.src-test.dir}" destdir="${ejbca-ejb-cli.build-test.dir}" debug="on" includeantruntime="no"
                encoding="UTF-8" target="${java.target.version}" classpathref="compile-test.classpath"/>
-        <mkdir dir="${ejbca-ejb-cli.build-test.dir}/resources-test"/>
-        <copy todir="${ejbca-ejb-cli.build-test.dir}/resources-test">
-            <fileset dir="${ejbca-ejb-cli.dir}/resources-test"/>
-        </copy>
+        <mkdir dir="${ejbca-ejb-cli.build-test.dir}"/>
     </target>
-
+	
     <target name="test:unit" depends="compile-unit-tests" description="Run Unit tests for this module">
         <antcall target="showtime" inheritall="true" inheritrefs="true"/>
         <junit printsummary="yes" haltonfailure="no" showoutput="${test.showoutput}" dir="${ejbca-ejb-cli.dir}">

@@ -18,18 +18,18 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintWriter;
 
-import javax.ejb.EJB;
-import javax.servlet.Filter;
-import javax.servlet.FilterChain;
-import javax.servlet.FilterConfig;
-import javax.servlet.ServletException;
-import javax.servlet.ServletOutputStream;
-import javax.servlet.ServletRequest;
-import javax.servlet.ServletResponse;
-import javax.servlet.WriteListener;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
-import javax.servlet.http.HttpServletResponseWrapper;
+import jakarta.ejb.EJB;
+import jakarta.servlet.Filter;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.FilterConfig;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletOutputStream;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
+import jakarta.servlet.WriteListener;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpServletResponseWrapper;
 
 import org.apache.commons.io.output.ByteArrayOutputStream;
 import org.apache.log4j.Logger;
@@ -55,7 +55,7 @@ import org.ejbca.ra.RaAuthenticationHelper;
  *
  */
 public class RaStyleRequestFilter implements Filter {
-    private final String RA_LOGO_PATH = "/ejbca/ra/img/pk_logo.png";
+    private final String RA_LOGO_PATH = "/ejbca/ra/img/EE/keyfactor-ejbca-logo.svg";
     private static Logger log = Logger.getLogger(RaStyleRequestFilter.class);
 
     @EJB
@@ -64,8 +64,6 @@ public class RaStyleRequestFilter implements Filter {
     private WebAuthenticationProviderSessionLocal webAuthenticationProviderSession;
     @EJB
     private RaMasterApiProxyBeanLocal raMasterApi;
-    
-    private RaAuthenticationHelper raAuthenticationHelper = null;
     
     @Override
     public void destroy() {
@@ -147,7 +145,7 @@ public class RaStyleRequestFilter implements Filter {
 
     /** @return the X509CertificateAuthenticationToken if the client has provided a certificate or a PublicAccessAuthenticationToken otherwise. */
     private AuthenticationToken getAuthenticationToken(HttpServletRequest httpRequest, HttpServletResponse httpResponse) {
-        raAuthenticationHelper = new RaAuthenticationHelper(webAuthenticationProviderSession, raMasterApi);
+        RaAuthenticationHelper raAuthenticationHelper = new RaAuthenticationHelper(webAuthenticationProviderSession, raMasterApi);
         return raAuthenticationHelper.getAuthenticationToken(httpRequest, httpResponse);
     }
     

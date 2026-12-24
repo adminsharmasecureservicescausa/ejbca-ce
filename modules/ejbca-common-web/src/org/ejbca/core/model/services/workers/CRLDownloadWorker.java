@@ -22,7 +22,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.commons.lang.math.IntRange;
+import org.apache.commons.lang3.IntegerRange;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CAConstants;
@@ -34,14 +34,16 @@ import org.cesecore.certificates.crl.CrlImportException;
 import org.cesecore.certificates.crl.CrlStoreException;
 import org.cesecore.certificates.crl.CrlStoreSessionLocal;
 import org.cesecore.certificates.util.cert.CrlExtensions;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.NetworkTools;
+import org.cesecore.util.PropertyTools;
 import org.cesecore.util.ValidityDate;
 import org.ejbca.core.ejb.crl.ImportCrlSessionLocal;
 import org.ejbca.core.model.services.BaseWorker;
 import org.ejbca.core.model.services.ServiceExecutionFailedException;
 import org.ejbca.core.model.services.ServiceExecutionResult;
 import org.ejbca.core.model.services.ServiceExecutionResult.Result;
+
+import com.keyfactor.util.CertTools;
 
 /**
  * Worker used for downloading external CRLs and populating the local database with limited CertificateData entries,
@@ -107,7 +109,7 @@ public class CRLDownloadWorker extends BaseWorker {
                     continue;
                 }
                 final Date now = new Date();
-                IntRange crlPartitionIndexes = caInfo.getAllCrlPartitionIndexes();
+                IntegerRange crlPartitionIndexes = caInfo.getAllCrlPartitionIndexes();
                 try {
                     getCrlAndUpdateIfNeeded(caInfo, caCertificate, url, CertificateConstants.NO_CRL_PARTITION, now, crlStoreSession,
                             importCrlSession);
@@ -116,7 +118,7 @@ public class CRLDownloadWorker extends BaseWorker {
                     failedCas.add(caInfo.getName());
                 }
                 if (crlPartitionIndexes != null) {
-                    for (int i = crlPartitionIndexes.getMinimumInteger(); i <= crlPartitionIndexes.getMaximumInteger(); i++) {
+                    for (int i = crlPartitionIndexes.getMinimum(); i <= crlPartitionIndexes.getMaximum(); i++) {
                         final URL partitionUrl = NetworkTools.getValidHttpUrl(((X509CAInfo) caInfo).getCrlPartitionUrl(cdp, i));
                         try {
                             getCrlAndUpdateIfNeeded(caInfo, caCertificate, partitionUrl, i, now, crlStoreSession, importCrlSession);
@@ -150,7 +152,7 @@ public class CRLDownloadWorker extends BaseWorker {
                                          final CrlStoreSessionLocal crlStoreSession, final ImportCrlSessionLocal importCrlSession) throws ServiceExecutionFailedException {
         try {
             final String issuerDn = CertTools.getSubjectDN(caCertificate);
-            final boolean ignoreNextUpdate = Boolean.valueOf(properties.getProperty(PROP_IGNORE_NEXT_UPDATE, Boolean.FALSE.toString()));
+            final boolean ignoreNextUpdate = PropertyTools.get(properties, PROP_IGNORE_NEXT_UPDATE, false);
             // Get last known CRL (if any) and check when the next update will be
             final X509CRL lastFullCrl = getCRLFromBytes(crlStoreSession.getLastCRL(issuerDn, crlPartitionIndex, false));
             final X509CRL newestFullCrl;
@@ -210,7 +212,7 @@ public class CRLDownloadWorker extends BaseWorker {
 
     private X509CRL getAndProcessCrl(final URL cdpUrl, final X509Certificate caCertificate, final CAInfo caInfo,
                                      final ImportCrlSessionLocal importCrlSession, final int crlPartitionIndex) throws CrlStoreException, CrlImportException, ServiceExecutionFailedException {
-        final int maxSize = Integer.parseInt(properties.getProperty(PROP_MAX_DOWNLOAD_SIZE, String.valueOf(DEFAULT_MAX_DOWNLOAD_SIZE)));
+        final int maxSize = PropertyTools.get(properties, PROP_MAX_DOWNLOAD_SIZE, DEFAULT_MAX_DOWNLOAD_SIZE);
         X509CRL newCrl = null;
         final byte[] crlBytesNew = NetworkTools.downloadDataFromUrl(cdpUrl, maxSize);
         if (crlBytesNew == null) {

@@ -16,25 +16,17 @@ import java.io.File;
 import java.util.List;
 import java.util.Properties;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.math.NumberUtils;
+import org.apache.commons.lang3.Strings;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.authorization.AuthorizationDeniedException;
-import org.cesecore.keys.token.AzureCryptoToken;
-import org.cesecore.keys.token.BaseCryptoToken;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenAuthenticationFailedException;
+import org.cesecore.keys.token.AwsKmsAuthenticationType;
 import org.cesecore.keys.token.CryptoTokenConstants;
 import org.cesecore.keys.token.CryptoTokenFactory;
 import org.cesecore.keys.token.CryptoTokenManagementSessionRemote;
 import org.cesecore.keys.token.CryptoTokenNameInUseException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.token.PKCS11CryptoToken;
 import org.cesecore.keys.token.SoftCryptoToken;
-import org.cesecore.keys.token.p11.Pkcs11SlotLabelType;
-import org.cesecore.keys.token.p11.exception.NoSuchSlotException;
 import org.cesecore.util.EjbRemoteHelper;
-import org.cesecore.util.StringTools;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.command.EjbcaCliUserCommandBase;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
@@ -43,10 +35,16 @@ import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.keys.token.BaseCryptoToken;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import com.keyfactor.util.keys.token.pkcs11.NoSuchSlotException;
+import com.keyfactor.util.keys.token.pkcs11.Pkcs11SlotLabelType;
+
 /**
  * CryptoToken EJB CLI command. See {@link #getDescription()} implementation.
- * 
- * @version $Id$
  */
 public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
 
@@ -65,11 +63,25 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
     private static final String PKCS11_SLOTCOLLIDE_IGNORE= "--forceusedslots";
     private static final String AWSKMS_ACCESSKEYID= "--awskmsaccesskeyid";
     private static final String AWSKMS_REGION= "--awskmsregion";
+    private static final String AWSKMS_USE_SERVICE_ACCOUNT = "--awskmsuseserviceaccount";
     private static final String AZUREVAULT_TYPE= "--azurevaulttype";
     private static final String AZUREVAULT_USE_KEY_BINDING = "--azurevaultusekeybinding";
     private static final String AZUREVAULT_KEY_BINDING = "--azurevaultkeybinding";
     private static final String AZUREVAULT_NAME= "--azurevaultname";
     private static final String AZUREVAULT_CLIENTID= "--azurevaultclientid";
+
+    private static final String REST_API = "--securosysrestapi";
+    private static final String SECUROSYS_AUTHENTICATION_TYPE = "--securosysauthenticationtype";
+    private static final String SECUROSYS_AUTH_TOKEN = "--securosysauthtoken";
+    private static final String SECUROSYS_AUTH_CERT = "--securosysauthcert";
+    private static final String SECUROSYS_AUTH_KEY = "--securosysauthkey";
+    private static final String SECUROSYS_MANAGEMENT_KEY = "--securosysmanagementkey";
+    private static final String SECUROSYS_OPERATION_KEY = "--securosysoperationkey";
+    private static final String SECUROSYS_SERVICE_KEY = "--securosysservicekey";
+    private static final String SECUROSYS_APPROVAL_KEY = "--securosysapprovalkey";
+
+    private static final String FORTANIX_BASE_ADDRESS = "--fortanixaddr";
+
 
     {
         registerParameter(new Parameter(CRYPTOTOKEN_NAME_KEY, "Token Name", MandatoryMode.MANDATORY, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
@@ -87,18 +99,20 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
                 "(" + SoftCryptoToken.class.getSimpleName() + ") Set to true|false to allow|disallow private key export."));
         //PKCS#11
         registerParameter(new Parameter(PKCS11_LIB_KEY, "Library Name", MandatoryMode.OPTIONAL, StandaloneMode.ALLOW, ParameterMode.ARGUMENT, "("
-                + PKCS11CryptoToken.class.getSimpleName() + ") PKCS#11 library file. Required if type is " + PKCS11CryptoToken.class.getSimpleName()));
+                + CryptoTokenFactory.PKCS11_SIMPLE_NAME  + ") PKCS#11 library file. Required if type is " + CryptoTokenFactory.PKCS11_SIMPLE_NAME));
         registerParameter(new Parameter(SLOT_REFERENCE_TYPE_KEY, "Slot Reference Type", MandatoryMode.OPTIONAL, StandaloneMode.ALLOW,
-                ParameterMode.ARGUMENT, "(" + PKCS11CryptoToken.class.getSimpleName() + ") Slot Reference Type."));
+                ParameterMode.ARGUMENT, "(" + CryptoTokenFactory.PKCS11_SIMPLE_NAME + ") Slot Reference Type."));
         registerParameter(new Parameter(SLOT_REFERENCE_KEY, "Slot Reference", MandatoryMode.OPTIONAL, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
-                "(" + PKCS11CryptoToken.class.getSimpleName() + ") Slot reference."));
+                "(" + CryptoTokenFactory.PKCS11_SIMPLE_NAME + ") Slot reference."));
         registerParameter(new Parameter(PKCS11_ATTR_FILE_KEY, "Attribute File", MandatoryMode.OPTIONAL, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
-                "(" + PKCS11CryptoToken.class.getSimpleName() + ") PKCS#11 Attribute File"));
+                "(" + CryptoTokenFactory.PKCS11_SIMPLE_NAME + ") PKCS#11 Attribute File"));
         registerParameter(new Parameter(PKCS11_SLOTCOLLIDE_IGNORE, "Ignore used P11 slots", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.FLAG, "Ignore warnings, and confirm yes, for P11 slots that are already used."));
         registerParameter(new Parameter(AWSKMS_ACCESSKEYID, "Access Key ID", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
                 "(AWSKMSCryptoToken) Access Key ID for AWS KMS, example AKIA2I6NL4C3YGQJ6YY3"));
         registerParameter(new Parameter(AWSKMS_REGION, "Region", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
                 "(AWSKMSCryptoToken) AWS KMS region, example us-east-1."));
+        registerParameter(new Parameter(AWSKMS_USE_SERVICE_ACCOUNT, "Use Service Account", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.FLAG,
+                "(AzureCryptoToken) Whether or not to use the current service's assigned role when authenticating to AWS KMS."));
         registerParameter(new Parameter(AZUREVAULT_NAME, "Name", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
                 "(AzureCryptoToken)  Key Vault name as chosen when creating the Azure Key Vault, example ejbca-keyvault."));
         registerParameter(new Parameter(AZUREVAULT_TYPE, "Type", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
@@ -109,12 +123,34 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
                 "(AzureCryptoToken) Whether or not to use an Internal Key Binding when authenticating to Azure."));
         registerParameter(new Parameter(AZUREVAULT_KEY_BINDING, "Key Binding", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
                 "(AzureCryptoToken) Internal Key Binding to use when authenticating to Azure."));
+        // Securosys Primus REST API
+        registerParameter(new Parameter(REST_API, "Rest API", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(SecurosysCryptoToken) Securosys Primus HSM REST API name as chosen, example https://primusdev.cloudshsm.com."));
+        registerParameter(new Parameter(SECUROSYS_AUTHENTICATION_TYPE, "Authentication Type", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(SecurosysCryptoToken) Authentication type, TOKEN or CERT."));
+        registerParameter(new Parameter(SECUROSYS_AUTH_TOKEN, "Token", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(SecurosysCryptoToken) Bearer token, if authentication type is set to TOKEN."));
+        registerParameter(new Parameter(SECUROSYS_AUTH_CERT, "Authentication Certificate", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(SecurosysCryptoToken) mTLS certificate, if authentication type is set to CERT."));
+        registerParameter(new Parameter(SECUROSYS_AUTH_KEY, "Authentication Key", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(SecurosysCryptoToken) mTLS key, if authentication type is set to CERT."));
+        registerParameter(new Parameter(SECUROSYS_MANAGEMENT_KEY, "Management Key", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(SecurosysCryptoToken) Management key, if authentication type is set to CERT."));
+        registerParameter(new Parameter(SECUROSYS_OPERATION_KEY, "Operation Key", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(SecurosysCryptoToken) Operation key, if authentication type is set to CERT."));
+        registerParameter(new Parameter(SECUROSYS_SERVICE_KEY, "Service Key", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(SecurosysCryptoToken) Service key, if authentication type is set to CERT."));
+        registerParameter(new Parameter(SECUROSYS_APPROVAL_KEY, "Approval Timeout", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(SecurosysCryptoToken) Approval Timeout, for keys with specific policy."));
+        // Fortanix DSM REST API
+        registerParameter(new Parameter(FORTANIX_BASE_ADDRESS, "Base Fortanix Address", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
+                "(Fortanix) Base address of Fortanix DSM API."));
 
         // ePassport CSCA only
         registerParameter(new Parameter(USE_EXPLICIT_KEY_PARAMETERS, "true|false", MandatoryMode.OPTIONAL, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
                 "Set to true|false to allow|disallow usage of explicit ECC parameters( Only for ICAO CSCA and DS certificates)."));
     }
-    
+
     @Override
     public String[] getCommandPath() {
         return new String[] { "cryptotoken" };
@@ -124,21 +160,25 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
     private String getAvailableTokenTypes() {
         final StringBuilder sb = new StringBuilder();
         sb.append(SoftCryptoToken.class.getSimpleName());
-        sb.append(", ");
-        sb.append(PKCS11CryptoToken.class.getSimpleName());
-        sb.append(", ");
-        sb.append(AzureCryptoToken.class.getSimpleName());
-        try {
-            final Class<?> jackJni11Class = Class.forName(CryptoTokenFactory.JACKNJI_NAME);
-            sb.append(", ");
-            sb.append(jackJni11Class.getSimpleName());
-        } catch (ClassNotFoundException e) { /* Ignored */ }
-        try {
-            final Class<?> awsKmsClass = Class.forName(CryptoTokenFactory.AWSKMS_NAME);
-            sb.append(", ");
-            sb.append(awsKmsClass.getSimpleName());
-        } catch (ClassNotFoundException e) { /* Ignored */ }
+        appendAvailableTokenType(sb, CryptoTokenFactory.PKCS11_NAME);
+        appendAvailableTokenType(sb, CryptoTokenFactory.AZURE_NAME);
+        appendAvailableTokenType(sb, CryptoTokenFactory.JACKNJI_NAME);
+        appendAvailableTokenType(sb, CryptoTokenFactory.AWSKMS_NAME);
+        appendAvailableTokenType(sb, CryptoTokenFactory.FORTANIX_NAME);
+        appendAvailableTokenType(sb, CryptoTokenFactory.SECUROSYS_NAME);
         return sb.toString();
+    }
+
+    private void appendAvailableTokenType(final StringBuilder sb, final String className) {
+        try {
+            final Class<?> cryptoTokenClass = Class.forName(className, false, CryptoTokenCreateCommand.class.getClassLoader());
+            sb.append(", ");
+            sb.append(cryptoTokenClass.getSimpleName());
+        } catch (ClassNotFoundException | LinkageError e) {
+            if (log.isDebugEnabled()) {
+                log.debug("Crypto token type " + className + " is not available.", e);
+            }
+        }
     }
 
     @Override
@@ -151,7 +191,7 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
 
         final String cryptoTokenName = parameters.get(CRYPTOTOKEN_NAME_KEY);
         final boolean autoActivate = Boolean.valueOf(parameters.get(AUTOACTIVATE_KEY));
-        final boolean ignoreslotwarning = (parameters.get(PKCS11_SLOTCOLLIDE_IGNORE) != null);
+        final boolean ignoreSlotWarning = (parameters.get(PKCS11_SLOTCOLLIDE_IGNORE) != null);
         final String type = parameters.get(TYPE_KEY);
         final String className;
         final Properties cryptoTokenPropertes = new Properties();
@@ -161,30 +201,50 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
             className = SoftCryptoToken.class.getName();
             cryptoTokenPropertes.setProperty(CryptoToken.ALLOW_EXTRACTABLE_PRIVATE_KEY,
                     Boolean.toString(Boolean.valueOf(parameters.get(PRIVATE_KEY_EXPORT_KEY))));
-            cryptoTokenPropertes.setProperty(SoftCryptoToken.NODEFAULTPWD, Boolean.TRUE.toString());
         } else if (CryptoTokenFactory.AWSKMS_SIMPLE_NAME.equals(type)) {
             className = CryptoTokenFactory.AWSKMS_NAME;
-            if (parameters.get(AWSKMS_REGION) == null || parameters.get(AWSKMS_ACCESSKEYID) == null) {
-                getLogger().info("You need to specify all parameters for AWS KMS Vault.");
-                return CommandResult.CLI_FAILURE;                
+            if (!setAwsKmsProperties(parameters, cryptoTokenPropertes)) {
+                return CommandResult.CLI_FAILURE;
             }
-            cryptoTokenPropertes.setProperty(CryptoTokenConstants.AWSKMS_REGION, parameters.get(AWSKMS_REGION));
-            cryptoTokenPropertes.setProperty(CryptoTokenConstants.AWSKMS_ACCESSKEYID, parameters.get(AWSKMS_ACCESSKEYID));
-        } else if (AzureCryptoToken.class.getSimpleName().equals(type)) {
-            className = AzureCryptoToken.class.getName();
+        } else if (CryptoTokenFactory.FORTANIX_SIMPLE_NAME.equals(type)) {
+            className = CryptoTokenFactory.FORTANIX_NAME;
+            String baseAddress = parameters.get(FORTANIX_BASE_ADDRESS);
+            if (baseAddress == null)
+                baseAddress = CryptoTokenConstants.FORTANIX_BASE_ADDRESS_DEFAULT;
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.FORTANIX_BASE_ADDRESS, baseAddress);
+        } else if (CryptoTokenFactory.SECUROSYS_SIMPLE_NAME.equals(type)) {
+            className = CryptoTokenFactory.SECUROSYS_NAME;
+            // For an Securosys token these parameters are needed
+            if (parameters.get(REST_API) == null || parameters.get(SECUROSYS_AUTHENTICATION_TYPE) == null) {
+                getLogger().info("You need to specify all parameters for Securosys Primus HSM.");
+                return CommandResult.CLI_FAILURE;
+            }
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.SECUROSYS_REST_API, parameters.get(REST_API));
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.SECUROSYS_AUTHENTICATION_TYPE, parameters.get(SECUROSYS_AUTHENTICATION_TYPE));
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.SECUROSYS_AUTH_CERT, parameters.get(SECUROSYS_AUTH_CERT));
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.SECUROSYS_MANAGEMENT_KEY, parameters.get(SECUROSYS_MANAGEMENT_KEY));
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.SECUROSYS_OPERATION_KEY, parameters.get(SECUROSYS_OPERATION_KEY));
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.SECUROSYS_SERVICE_KEY, parameters.get(SECUROSYS_SERVICE_KEY));
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.SECUROSYS_APPROVAL_TIMEOUT, parameters.get(SECUROSYS_APPROVAL_KEY));
+        } else if (CryptoTokenFactory.AZURE_SIMPLE_NAME.equals(type)) {
+            className = CryptoTokenFactory.AZURE_NAME;
             // For an Azure token all three parameters are needed
             if (parameters.get(AZUREVAULT_NAME) == null || parameters.get(AZUREVAULT_TYPE) == null || parameters.get(AZUREVAULT_CLIENTID) == null) {
                 getLogger().info("You need to specify all parameters for Azure Key Vault.");
-                return CommandResult.CLI_FAILURE;                
+                return CommandResult.CLI_FAILURE;
             }
-            cryptoTokenPropertes.setProperty(AzureCryptoToken.KEY_VAULT_NAME, parameters.get(AZUREVAULT_NAME));
-            cryptoTokenPropertes.setProperty(AzureCryptoToken.KEY_VAULT_TYPE, parameters.get(AZUREVAULT_TYPE));
-            cryptoTokenPropertes.setProperty(AzureCryptoToken.KEY_VAULT_CLIENTID, parameters.get(AZUREVAULT_CLIENTID));
-            cryptoTokenPropertes.setProperty(AzureCryptoToken.KEY_VAULT_USE_KEY_BINDING, parameters.get(AZUREVAULT_USE_KEY_BINDING));
-            cryptoTokenPropertes.setProperty(AzureCryptoToken.KEY_VAULT_KEY_BINDING, parameters.get(AZUREVAULT_KEY_BINDING));
-        } else if (PKCS11CryptoToken.class.getSimpleName().equals(type) || CryptoTokenFactory.JACKNJI_SIMPLE_NAME.equals(type)) {
-            if (PKCS11CryptoToken.class.getSimpleName().equals(type)) {
-                className = PKCS11CryptoToken.class.getName();
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.KEY_VAULT_NAME, parameters.get(AZUREVAULT_NAME));
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.KEY_VAULT_TYPE, parameters.get(AZUREVAULT_TYPE));
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.KEY_VAULT_CLIENTID, parameters.get(AZUREVAULT_CLIENTID));
+            
+            // use defaults if not set
+            String useKeyBinding = parameters.get(AZUREVAULT_USE_KEY_BINDING);
+            String keyBinding = parameters.get(AZUREVAULT_KEY_BINDING);
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.KEY_VAULT_USE_KEY_BINDING, useKeyBinding == null ? "false" : useKeyBinding);
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.KEY_VAULT_KEY_BINDING, keyBinding == null ? "0" : keyBinding);
+        } else if (CryptoTokenFactory.PKCS11_SIMPLE_NAME.equals(type) || CryptoTokenFactory.JACKNJI_SIMPLE_NAME.equals(type)) {
+            if (CryptoTokenFactory.PKCS11_SIMPLE_NAME.equals(type)) {
+                className = CryptoTokenFactory.PKCS11_NAME;
             } else {
                 className = CryptoTokenFactory.JACKNJI_NAME;
             }
@@ -198,13 +258,13 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
                 getLogger().info("PKCS#11 library file " + pkcs11LibFilename + " does not exist!");
                 return CommandResult.CLI_FAILURE;
             }
-            cryptoTokenPropertes.setProperty(PKCS11CryptoToken.SHLIB_LABEL_KEY, pkcs11LibFilename);         
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.SHLIB_LABEL_KEY, pkcs11LibFilename);
             String slotPropertyValue = parameters.get(SLOT_REFERENCE_KEY);
             if(slotPropertyValue == null) {
                 getLogger().info("Slot reference key (" + SLOT_REFERENCE_KEY + ") needs to be defined for PKCS#11 tokens.");
                 return CommandResult.CLI_FAILURE;
             }
-            
+
             if (!parameters.containsKey(SLOT_REFERENCE_TYPE_KEY)) {
                 getLogger().info("Slot reference type (" + SLOT_REFERENCE_TYPE_KEY + ") needs to be defined for PKCS#11 tokens.");
                 return CommandResult.CLI_FAILURE;
@@ -214,7 +274,7 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
                 getLogger().info(parameters.get(SLOT_REFERENCE_TYPE_KEY) + " was not a valid slot reference type.");
                 return CommandResult.CLI_FAILURE;
             }
-            cryptoTokenPropertes.setProperty(PKCS11CryptoToken.SLOT_LABEL_VALUE, slotPropertyValue);
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.SLOT_LABEL_VALUE, slotPropertyValue);
             //If an index was given, accept just numbers as well
             if (labelType.isEqual(Pkcs11SlotLabelType.SLOT_INDEX)) {
                 if (slotPropertyValue.charAt(0) != 'i') {
@@ -225,7 +285,7 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
                 getLogger().info("Invalid value " + slotPropertyValue + " given for slot type " + labelType.getDescription());
                 return CommandResult.CLI_FAILURE;
             } else {
-                cryptoTokenPropertes.setProperty(PKCS11CryptoToken.SLOT_LABEL_TYPE, labelType.getKey());
+                cryptoTokenPropertes.setProperty(CryptoTokenConstants.SLOT_LABEL_TYPE, labelType.getKey());
             }
             // Parse attribute file
             String attributeFileName = parameters.get(PKCS11_ATTR_FILE_KEY);
@@ -234,16 +294,16 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
                     getLogger().info("PKCS#11 attribute file " + attributeFileName + " does not exist!");
                     return CommandResult.CLI_FAILURE;
                 }
-                cryptoTokenPropertes.setProperty(PKCS11CryptoToken.ATTRIB_LABEL_KEY, attributeFileName);
+                cryptoTokenPropertes.setProperty(CryptoTokenConstants.ATTRIB_LABEL_KEY, attributeFileName);
             }
 
             // Check if this crypto token is already used
             try {
                 List<String> usedBy = cryptoTokenManagementSession.isCryptoTokenSlotUsed(getAuthenticationToken(), cryptoTokenName, className, cryptoTokenPropertes);
-                if (!usedBy.isEmpty() && !ignoreslotwarning) {
+                if (!usedBy.isEmpty() && !ignoreSlotWarning) {
                     for (String usedByName : usedBy) {
                         String name = usedByName;
-                        if (NumberUtils.isNumber(name)) {
+                        if (NumberUtils.isCreatable(name)) {
                             // if the crypto token name is purely numeric, it is likely to be a database protection token
                             name = name + " (database protection?)";
                         }
@@ -251,9 +311,9 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
                     }
                     getLogger().info("Do you want to continue anyhow? [yes/no]: ");
                     String yes = System.console().readLine();
-                    if (!StringUtils.equalsIgnoreCase("yes", yes)) {
+                    if (!Strings.CI.equals("yes", yes)) {
                         getLogger().info("Exiting...");
-                        return CommandResult.CLI_FAILURE;                    
+                        return CommandResult.CLI_FAILURE;
                     }
                 }
             } catch (CryptoTokenNameInUseException | CryptoTokenOfflineException | CryptoTokenAuthenticationFailedException
@@ -261,9 +321,9 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
                 getLogger().info("There is an error creating the Crypto Token: "+e.getMessage());
                 getLogger().info("Do you want to continue anyhow? [yes/no]: ");
                 String yes = System.console().readLine();
-                if (!StringUtils.equalsIgnoreCase("yes", yes)) {
+                if (!Strings.CI.equals("yes", yes)) {
                     getLogger().info("Exiting...");
-                    return CommandResult.CLI_FAILURE;                    
+                    return CommandResult.CLI_FAILURE;
                 }
             }
 
@@ -296,6 +356,34 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
         return CommandResult.FUNCTIONAL_FAILURE;
     }
 
+    /**
+     * convert AWSKMS CLI parameters to cryptoTokenPropertes
+     *
+     * @return false if parameters are invalid
+     */
+    private boolean setAwsKmsProperties(ParameterContainer parameters, Properties cryptoTokenPropertes) {
+        if (parameters.get(AWSKMS_REGION) == null) {
+            getLogger().info("You need to specify all parameters for AWS KMS Vault.");
+            return false;
+        }
+        cryptoTokenPropertes.setProperty(CryptoTokenConstants.AWSKMS_REGION, parameters.get(AWSKMS_REGION));
+
+        // if not using a service account, confirm that the access key id is specified
+        if (parameters.get(AWSKMS_USE_SERVICE_ACCOUNT) == null) {
+            if (parameters.get(AWSKMS_ACCESSKEYID) == null) {
+                getLogger().info("You need to specify " + AWSKMS_ACCESSKEYID + " for AWS KMS Vault if not using a service account.");
+                return false;
+            }
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.AWSKMS_ACCESSKEYID, parameters.get(AWSKMS_ACCESSKEYID));
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.AWSKMS_AUTHENTICATION_TYPE,
+                    AwsKmsAuthenticationType.KEY_ID_AND_SECRET.toString());
+        } else {
+            cryptoTokenPropertes.setProperty(CryptoTokenConstants.AWSKMS_AUTHENTICATION_TYPE,
+                    AwsKmsAuthenticationType.SERVICE_ACCOUNT_ROLE.toString());
+        }
+        return true;
+    }
+
     @Override
     public String getCommandDescription() {
         return "Create a new CryptoToken";
@@ -316,7 +404,7 @@ public class CryptoTokenCreateCommand extends EjbcaCliUserCommandBase {
     protected Logger getLogger() {
         return log;
     }
-    
+
     /** @return a decrypted version of the parameter or use input if the parameter equals "null" */
     private char[] getAuthenticationCode(final String commandLineArgument) {
         final char[] authenticationCode;

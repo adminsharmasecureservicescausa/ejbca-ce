@@ -16,9 +16,7 @@ import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.keys.token.CryptoTokenManagementSessionRemote;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
 import org.cesecore.util.EjbRemoteHelper;
-import org.cesecore.util.StringTools;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
 import org.ejbca.ui.cli.infrastructure.command.EjbcaCliUserCommandBase;
 import org.ejbca.ui.cli.infrastructure.parameter.Parameter;
@@ -26,6 +24,9 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
+
+import com.keyfactor.util.StringTools;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
 
 /**
  * Base class for the CryptoToken EJB CLI providing common functionality.
@@ -79,10 +80,10 @@ public abstract class BaseCryptoTokenCommand extends EjbcaCliUserCommandBase {
     }
 
     /** @return a decrypted version of the parameter or use input if the parameter equals "null" */
-    protected char[] getAuthenticationCode(final String commandLineArgument) {
+    protected char[] getAuthenticationCode(final String commandLineArgument, final String cliMessageEnterPassword) {
         final char[] authenticationCode;
-        if (commandLineArgument == null || "null".equalsIgnoreCase(commandLineArgument)) {         
-            getLogger().info("Enter CryptoToken password: ");
+        if (commandLineArgument == null || "null".equalsIgnoreCase(commandLineArgument)) {
+                getLogger().info(cliMessageEnterPassword);
             getLogger().info("");
             authenticationCode = StringTools.passwordDecryption(String.valueOf(System.console().readPassword()), "CryptoToken pin").toCharArray();
         } else {

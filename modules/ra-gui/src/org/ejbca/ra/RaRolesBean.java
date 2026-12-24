@@ -19,18 +19,18 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ManagedProperty;
-import javax.faces.bean.ViewScoped;
-import javax.faces.event.AjaxBehaviorEvent;
+import jakarta.ejb.EJB;
+import jakarta.faces.event.AjaxBehaviorEvent;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Inject;
+import jakarta.inject.Named;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
-import org.cesecore.roles.Role;
+import org.cesecore.dto.RoleDataDto;
 import org.ejbca.core.model.era.RaMasterApiProxyBeanLocal;
 import org.ejbca.core.model.era.RaRoleSearchRequest;
-import org.ejbca.core.model.era.RaRoleSearchResponse;
+import org.ejbca.core.model.era.RaRoleSearchResponseV2;
 
 
 /**
@@ -38,7 +38,7 @@ import org.ejbca.core.model.era.RaRoleSearchResponse;
  *  
  * @version $Id$
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class RaRolesBean implements Serializable {
     
@@ -47,24 +47,20 @@ public class RaRolesBean implements Serializable {
     
     @EJB
     private RaMasterApiProxyBeanLocal raMasterApiProxyBean;
-
-    @ManagedProperty(value="#{raAccessBean}")
-    private RaAccessBean raAccessBean;
-    public void setRaAccessBean(final RaAccessBean raAccessBean) { this.raAccessBean = raAccessBean; }
-    
-    @ManagedProperty(value="#{raAuthenticationBean}")
+  
+    @Inject
     private RaAuthenticationBean raAuthenticationBean;
     public void setRaAuthenticationBean(final RaAuthenticationBean raAuthenticationBean) { this.raAuthenticationBean = raAuthenticationBean; }
 
-    @ManagedProperty(value="#{raLocaleBean}")
+    @Inject
     private RaLocaleBean raLocaleBean;
     public void setRaLocaleBean(final RaLocaleBean raLocaleBean) { this.raLocaleBean = raLocaleBean; }
     
     private String roleSearchString;
     
-    private RaRoleSearchResponse lastExecutedResponse = null;
+    private RaRoleSearchResponseV2 lastExecutedResponse = null;
     
-    private List<Role> resultsFiltered = new ArrayList<>();
+    private List<RoleDataDto> resultsFiltered = new ArrayList<>();
     private boolean hasNamespaces;
     
     private enum SortBy { NAMESPACE, ROLE };
@@ -100,13 +96,13 @@ public class RaRolesBean implements Serializable {
         // Get data
         final RaRoleSearchRequest searchRequest = new RaRoleSearchRequest();
         searchRequest.setGenericSearchString(roleSearchString);
-        lastExecutedResponse = raMasterApiProxyBean.searchForRoles(raAuthenticationBean.getAuthenticationToken(), searchRequest);
+        lastExecutedResponse = raMasterApiProxyBean.searchForRolesV2(raAuthenticationBean.getAuthenticationToken(), searchRequest);
         resultsFiltered = lastExecutedResponse.getRoles();
         
         // Check if we should show the namespace column
         hasNamespaces = false;
-        for (final Role role : resultsFiltered) {
-            if (!StringUtils.isEmpty(role.getNameSpace())) {
+        for (final RoleDataDto role : resultsFiltered) {
+            if (!StringUtils.isEmpty(role.nameSpace())) {
                 hasNamespaces = true;
             }
         }
@@ -114,7 +110,7 @@ public class RaRolesBean implements Serializable {
         sort();
     }
     
-    public List<Role> getFilteredResults() {
+    public List<RoleDataDto> getFilteredResults() {
         return resultsFiltered;
     }
     
@@ -132,23 +128,23 @@ public class RaRolesBean implements Serializable {
     
     // Sorting
     private void sort() {
-        Collections.sort(resultsFiltered, new Comparator<Role>() {
+        Collections.sort(resultsFiltered, new Comparator<RoleDataDto>() {
             @Override
-            public int compare(Role o1, Role o2) {
+            public int compare(RoleDataDto o1, RoleDataDto o2) {
                 int sortDir = (isSortAscending() ? 1 : -1);
                 switch (sortBy) {
                 // TODO locale-aware sorting
                 case NAMESPACE: {
-                    int difference = o1.getNameSpace().compareToIgnoreCase(o2.getNameSpace());
+                    int difference = o1.nameSpace().compareToIgnoreCase(o2.nameSpace());
                     if (difference == 0) {
-                        return o1.getRoleName().compareToIgnoreCase(o2.getRoleName()) * sortDir; // Sort roles in the same namespace by role name
+                        return o1.name().compareToIgnoreCase(o2.name()) * sortDir; // Sort roles in the same namespace by role name
                     }
                     return difference * sortDir;
                 }
                 case ROLE: {
-                    int difference = o1.getRoleName().compareToIgnoreCase(o2.getRoleName());
+                    int difference = o1.name().compareToIgnoreCase(o2.name());
                     if (difference == 0) {
-                        return o1.getNameSpace().compareToIgnoreCase(o2.getNameSpace()) * sortDir; // Sort roles with the same name by namespace
+                        return o1.nameSpace().compareToIgnoreCase(o2.nameSpace()) * sortDir; // Sort roles with the same name by namespace
                     }
                     return difference * sortDir;
                 }

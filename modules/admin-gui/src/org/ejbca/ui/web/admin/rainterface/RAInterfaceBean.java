@@ -19,23 +19,22 @@ import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Date;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.cesecore.authentication.tokens.AuthenticationToken;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.AuthorizationSessionLocal;
+import org.cesecore.certificates.ca.CAConstants;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionLocal;
 import org.cesecore.certificates.ca.IllegalNameException;
-import org.cesecore.certificates.certificate.CertificateData;
 import org.cesecore.certificates.certificate.CertificateDataWrapper;
 import org.cesecore.certificates.certificate.CertificateStoreSession;
 import org.cesecore.certificates.certificate.exception.CertificateSerialNumberException;
@@ -45,10 +44,8 @@ import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.config.GlobalCesecoreConfiguration;
+import org.cesecore.config.GlobalEndEntityProfileConfiguration;
 import org.cesecore.configuration.GlobalConfigurationSessionLocal;
-import org.cesecore.util.EJBTools;
-import org.cesecore.util.StringTools;
-import org.ejbca.config.GlobalConfiguration;
 import org.ejbca.core.ejb.keyrecovery.KeyRecoverySession;
 import org.ejbca.core.ejb.ra.CouldNotRemoveEndEntityException;
 import org.ejbca.core.ejb.ra.EndEntityAccessSessionLocal;
@@ -70,8 +67,8 @@ import org.ejbca.core.model.ra.raadmin.EndEntityProfileValidationException;
 import org.ejbca.core.model.util.EjbLocalHelper;
 import org.ejbca.ui.web.CertificateView;
 import org.ejbca.ui.web.jsf.configuration.EjbcaWebBean;
-import org.ejbca.util.query.IllegalQueryException;
-import org.ejbca.util.query.Query;
+
+import com.keyfactor.util.EJBTools;
 
 /**
  * A java bean handling the interface between EJBCA ra module and JSP pages.
@@ -93,56 +90,35 @@ public class RAInterfaceBean implements Serializable {
     public static final String[] tokentexts = SecConst.TOKENTEXTS;
     public static final int[]    tokenids   = SecConst.TOKENIDS;
 
-    private EjbLocalHelper ejbLocalHelper = new EjbLocalHelper();
+    // these shouldn't be serialized
+    private transient EjbLocalHelper ejbLocalHelper;
+    private transient AuthorizationSessionLocal authorizationSession;
+    private transient CaSessionLocal caSession;
+    private transient CertificateProfileSession certificateProfileSession;
+    private transient CertificateStoreSession certificatesession;
+    private transient EndEntityAccessSessionLocal endEntityAccessSession;
+    private transient EndEntityManagementSessionLocal endEntityManagementSession;
+    private transient EndEntityProfileSessionLocal endEntityProfileSession;
+    private transient GlobalConfigurationSessionLocal globalConfigurationSession;
+    private transient KeyRecoverySession keyrecoverysession;
+    private transient AuthenticationToken administrator;
+    private transient RAAuthorization raauthorization;
 
-    private AuthorizationSessionLocal authorizationSession;
-	private CaSessionLocal caSession;
-    private CertificateProfileSession certificateProfileSession;
-    private CertificateStoreSession certificatesession;
-    private EndEntityAccessSessionLocal endEntityAccessSession;
-    private EndEntityManagementSessionLocal endEntityManagementSession;
-    private EndEntityProfileSessionLocal endEntityProfileSession;
-    private GlobalConfigurationSessionLocal globalConfigurationSession;
-    private KeyRecoverySession keyrecoverysession;
-
-    private UsersView usersView;
-    private CertificateView[]                  certificates;
-    private AddedUserMemory              addedusermemory;
-    private AuthenticationToken administrator;
-    private RAAuthorization raauthorization;
-    private boolean initialized=false;
+    private CertificateView[] certificates;
+    private AddedUserMemory addedusermemory;
+    private EjbcaWebBean ejbcawebbean;
 
     /** Creates new RaInterfaceBean */
     public RAInterfaceBean()  {
-        usersView = new UsersView();
         addedusermemory = new AddedUserMemory();
     }
 
     public void initialize(EjbcaWebBean ejbcawebbean) {
-    	log.trace(">initialize()");
-        if (!initialized) {
-            // Choosing the proper admin is done in ejbcawebbean initialize method!
-            administrator = ejbcawebbean.getAdminObject();
-            endEntityManagementSession = ejbLocalHelper.getEndEntityManagementSession();
-            certificatesession = ejbLocalHelper.getCertificateStoreSession();
-            caSession = ejbLocalHelper.getCaSession();
-            authorizationSession = ejbLocalHelper.getAuthorizationSession();
-            endEntityProfileSession = ejbLocalHelper.getEndEntityProfileSession();
-            keyrecoverysession = ejbLocalHelper.getKeyRecoverySession();
-            certificateProfileSession = ejbLocalHelper.getCertificateProfileSession();
-            this.endEntityAccessSession = ejbLocalHelper.getEndEntityAccessSession();
-            globalConfigurationSession = ejbLocalHelper.getGlobalConfigurationSession();
-            raauthorization = new RAAuthorization(administrator, globalConfigurationSession, authorizationSession, caSession,
-                    endEntityProfileSession);
-            initialized = true;
-    	} else {
-    		log.debug("=initialize(): already initialized");
-    	}
-    	log.trace("<initialize()");
+    	this.ejbcawebbean = ejbcawebbean;
     }
-    
-    private GlobalConfiguration getGlobalConfiguration() {
-        return (GlobalConfiguration) globalConfigurationSession.getCachedConfiguration(GlobalConfiguration.GLOBAL_CONFIGURATION_ID);
+
+    private GlobalEndEntityProfileConfiguration getGlobalEEPConfiguration() {
+        return (GlobalEndEntityProfileConfiguration) getGlobalConfigurationSession().getCachedConfiguration(GlobalEndEntityProfileConfiguration.EEP_CONFIGURATION_ID);
     }
 
     /** Adds a user to the database, the string array must be in format defined in class UserView.
@@ -164,7 +140,7 @@ public class RAInterfaceBean implements Serializable {
             EndEntityInformation uservo = new EndEntityInformation(userdata.getUsername(), userdata.getSubjectDN(), userdata.getCAId(), userdata.getSubjectAltName(),
         		userdata.getEmail(), EndEntityConstants.STATUS_NEW, userdata.getType(), userdata.getEndEntityProfileId(), userdata.getCertificateProfileId(),
         		null,null, userdata.getTokenType(), null);
-            EndEntityProfile endEntityProfile = endEntityProfileSession.getEndEntityProfile(userdata.getEndEntityProfileId());
+            EndEntityProfile endEntityProfile = getEndEntityProfileSession().getEndEntityProfile(userdata.getEndEntityProfileId());
             if(StringUtils.isEmpty(userdata.getPassword()) && endEntityProfile.isPasswordPreDefined()) {
                 uservo.setPassword(endEntityProfile.getPredefinedPassword());
             } else {
@@ -172,7 +148,7 @@ public class RAInterfaceBean implements Serializable {
             }
             uservo.setExtendedInformation(userdata.getExtendedInformation());
             uservo.setCardNumber(userdata.getCardNumber());
-            endEntityManagementSession.addUser(administrator, uservo, userdata.getClearTextPassword());
+            getEndEntityManagementSession().addUser(getAdministrator(), uservo, userdata.getClearTextPassword());
             addedusermemory.addUser(userdata);
             return uservo;
         } else {
@@ -194,7 +170,7 @@ public class RAInterfaceBean implements Serializable {
       boolean success = true;
       for (String username : usernames) {
     	  try {
-    	      endEntityManagementSession.deleteUser(administrator, username);
+    	      getEndEntityManagementSession().deleteUser(getAdministrator(), username);
     		  addedusermemory.removeUser(username);
     	  } catch(AuthorizationDeniedException e) {
     		  success = false;
@@ -202,25 +178,6 @@ public class RAInterfaceBean implements Serializable {
       }
       log.trace("<deleteUsers(): " + success);
       return success;
-    }
-
-    /**
-     * Revokes the given user.
-     * @param username username of user to revoke.
-     * @param reason reason(s) of revocation.
-     */
-    public void revokeUser(String username, int reason) throws AuthorizationDeniedException,
-        NoSuchEndEntityException, ApprovalException, WaitingForApprovalException, AlreadyRevokedException {
-        log.trace(">revokeUser()");
-        endEntityManagementSession.revokeUser(administrator, username, reason);
-        log.trace("<revokeUser()");
-    }
-
-    public void revokeAndDeleteUser(String username, int reason) throws AuthorizationDeniedException,
-    		ApprovalException, WaitingForApprovalException, NoSuchEndEntityException, CouldNotRemoveEndEntityException {
-		log.trace(">revokeUser()");
-		endEntityManagementSession.revokeAndDeleteUser(administrator, username, reason);
-		log.trace("<revokeUser()");
     }
 
     /** Revokes the  certificate with certificate serno.
@@ -236,7 +193,7 @@ public class RAInterfaceBean implements Serializable {
     	}
     	boolean success = false;
     	try {
-    		endEntityManagementSession.revokeCert(administrator, serno, issuerdn, reason);
+    		getEndEntityManagementSession().revokeCert(getAdministrator(), serno, issuerdn, reason);
     		success = true;
     	} catch (AuthorizationDeniedException | NoSuchEndEntityException | AlreadyRevokedException e) {
     	} 
@@ -286,36 +243,16 @@ public class RAInterfaceBean implements Serializable {
         uservo.setExtendedInformation(userdata.getExtendedInformation());
         uservo.setCardNumber(userdata.getCardNumber());
         if (userdata.getUsername().equals(newUsername)) {
-            endEntityManagementSession.changeUser(administrator, uservo, userdata.getClearTextPassword());
+            getEndEntityManagementSession().changeUser(getAdministrator(), uservo, userdata.getClearTextPassword());
         } else {
-            endEntityManagementSession.changeUser(administrator, uservo, userdata.getClearTextPassword(), newUsername);
+            getEndEntityManagementSession().changeUser(getAdministrator(), uservo, userdata.getClearTextPassword(), newUsername);
         }
         log.trace("<changeUserData()");
     }
 
-    /** Method to filter out a user by it's username */
-    public UserView[] filterByUsername(String username) {
-        log.trace(">filterByUserName()");
-        EndEntityInformation[] userarray = new EndEntityInformation[1];
-        EndEntityInformation user = null;
-        try {
-            user = endEntityAccessSession.findUser(administrator, username);
-        } catch (AuthorizationDeniedException e) {
-            // Non super-admin access.
-        }
-        if (user != null) {
-            userarray[0] = user;
-            usersView.setUsers(userarray, caSession.getCAIdToNameMap());
-        } else {
-            usersView.setUsers((EndEntityInformation[]) null, caSession.getCAIdToNameMap());
-        }
-        log.trace("<filterByUserName()");
-        return usersView.getUsers(0, 1);
-    }
-
     /** Method used to check if user exists */
     public boolean userExist(String username) {
-    	return endEntityManagementSession.existsUser(username);
+    	return getEndEntityManagementSession().existsUser(username);
     }
 
     /** Method to retrieve a user from the database without inserting it into users data, used by 'viewuser.jsp' and page
@@ -324,10 +261,10 @@ public class RAInterfaceBean implements Serializable {
     	if (log.isTraceEnabled()) {
     		log.trace(">findUser(" + username + ")");
     	}
-    	EndEntityInformation user = endEntityAccessSession.findUser(administrator, username);
+    	EndEntityInformation user = getEndEntityAccessSession().findUser(getAdministrator(), username);
     	UserView userview = null;
     	if (user != null) {
-    		userview = new UserView(user, caSession.getCAIdToNameMap());
+    		userview = new UserView(user, getCaSession().getCAIdToNameMap());
     	}
     	if (log.isTraceEnabled()) {
     		log.trace("<findUser(" + username + "): " + userview);
@@ -338,123 +275,27 @@ public class RAInterfaceBean implements Serializable {
     /** Method to retrieve a user from the database without inserting it into users data, used by 'edituser.jsp' and page*/
     public UserView findUserForEdit(String username) throws AuthorizationDeniedException {
         UserView userview = null;
-        EndEntityInformation user = endEntityAccessSession.findUser(administrator, username);
+        EndEntityInformation user = getEndEntityAccessSession().findUser(getAdministrator(), username);
         if (user != null) {
-            if (getGlobalConfiguration().getEnableEndEntityProfileLimitations()
-                    && !endEntityAuthorization(administrator, user.getEndEntityProfileId(), AccessRulesConstants.EDIT_END_ENTITY, false)) {
+            if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()
+                    && !endEntityAuthorization(getAdministrator(), user.getEndEntityProfileId(), AccessRulesConstants.EDIT_END_ENTITY, false)) {
                 throw new AuthorizationDeniedException("Not authorized to edit user.");
             }
-            userview = new UserView(user, caSession.getCAIdToNameMap());
+            userview = new UserView(user, getCaSession().getCAIdToNameMap());
         }
         return userview;
     }
 
-    /** Method to find all users in database */
-    public UserView[] findAllUsers(int index, int size) {
-       usersView.setUsers(endEntityAccessSession.findAllUsersWithLimit(administrator), caSession.getCAIdToNameMap());
-       return usersView.getUsers(index,size);
-    }
-
-    /** Method that fetches a certificate by serialnumber and returns the user(s), else a null value if no certificate/user exists. */
-    public UserView[] filterByCertificateSerialNumber(final String serialnumber, final int index, final int size) {
-        final BigInteger serno = new BigInteger(StringTools.stripWhitespace(serialnumber), 16);
-        final List<CertificateDataWrapper> cdws = certificatesession.getCertificateDataBySerno(serno);
-        final List<EndEntityInformation> userlist = new ArrayList<>();
-        for (final CertificateDataWrapper next : cdws) {
-            final CertificateData certdata = next.getCertificateData();
-            try {
-                final String username = certdata.getUsername();
-                if (username != null) {
-                    final EndEntityInformation user = endEntityAccessSession.findUser(administrator, username);
-                    if (user != null) {
-                        userlist.add(user);
-                    }
-                }
-                if (userlist.isEmpty()) {
-                    // Perhaps it's such an old installation that we don't have username in the CertificateData table (has it even ever been like that?, I don't think so)
-                    final List<EndEntityInformation> users = endEntityAccessSession.findUserBySubjectAndIssuerDN(administrator,
-                            certdata.getSubjectDnNeverNull(), certdata.getIssuerDN());
-                    userlist.addAll(users);
-                }
-            } catch (AuthorizationDeniedException e) {
-                // Non super-admin access!
-            }
-        }
-        usersView.setUsers(userlist, caSession.getCAIdToNameMap());
-        return usersView.getUsers(index, size);
-    }
-
-    /** Method that lists all users with certificate's that expires within given days. */
-    public UserView[] filterByExpiringCertificates(String days, int index, int size) {
-        ArrayList<EndEntityInformation> userlist = new ArrayList<>();
-        UserView[] returnval = null;
-        long d = Long.parseLong(days);
-        Date finddate = new Date();
-        long millis = (d * 86400000); // One day in milliseconds.
-        finddate.setTime(finddate.getTime() + millis);
-        Collection<String> usernames = certificatesession.findUsernamesByExpireTimeWithLimit(finddate);
-        if (!usernames.isEmpty()) {
-            Iterator<String> i = usernames.iterator();
-            while (i.hasNext() && userlist.size() <= getMaximumQueryRowCount() + 1) {
-                EndEntityInformation user = null;
-                try {
-                    user = endEntityAccessSession.findUser(administrator, i.next());
-                } catch (AuthorizationDeniedException e) {
-                    // Non super-admin access.
-                }
-                if (user != null) {
-                    userlist.add(user);
-                }
-            }
-            usersView.setUsers(userlist, caSession.getCAIdToNameMap());
-            returnval = usersView.getUsers(index, size);
-        }
-        return returnval;
-    }
-
-    public UserView[] filterByQuery(Query query, int index, int size, final String endentityAccessRule) throws IllegalQueryException {
-        Collection<EndEntityInformation> userlist = endEntityAccessSession.query(administrator, query,
-                raauthorization.getCAAuthorizationString(),
-                raauthorization.getEndEntityProfileAuthorizationString(true, endentityAccessRule), 0, endentityAccessRule);
-    	usersView.setUsers(userlist, caSession.getCAIdToNameMap());
-    	return usersView.getUsers(index,size);
-    }
-
-    public int getResultSize(){
-    	return usersView.size();
-    }
-
     public boolean isAuthorizedToViewUserHistory(String username) throws AuthorizationDeniedException {
-    	EndEntityInformation user = endEntityAccessSession.findUser(administrator, username);
-    	return endEntityAuthorization(administrator, user.getEndEntityProfileId(),AccessRulesConstants.VIEW_END_ENTITY_HISTORY, false);
+    	EndEntityInformation user = getEndEntityAccessSession().findUser(getAdministrator(), username);
+    	return endEntityAuthorization(getAdministrator(), user.getEndEntityProfileId(),AccessRulesConstants.VIEW_END_ENTITY_HISTORY, false);
     }
 
     public boolean isAuthorizedToEditUser(String username) throws AuthorizationDeniedException {
-    	EndEntityInformation user = endEntityAccessSession.findUser(administrator, username);
-        return endEntityAuthorization(administrator, user.getEndEntityProfileId(),AccessRulesConstants.EDIT_END_ENTITY, false);
+    	EndEntityInformation user = getEndEntityAccessSession().findUser(getAdministrator(), username);
+        return endEntityAuthorization(getAdministrator(), user.getEndEntityProfileId(),AccessRulesConstants.EDIT_END_ENTITY, false);
     }
 
-    /** Method to resort filtered user data. */
-    public void sortUserData(int sortby, int sortorder) {
-    	usersView.sortBy(sortby,sortorder);
-    }
-
-    /** Method to return the users between index and size, if userdata is smaller than size, a smaller array is returned. */
-    public UserView[] getUsers(int index, int size) {
-    	return usersView.getUsers(index, size);
-    }
-
-    /** Method that clears the userview memory. */
-    public void clearUsers() {
-    	usersView.clear();
-    }
-
-    public boolean nextButton(int index, int size) {
-    	return index + size < usersView.size();
-    }
-    public boolean previousButton(int index) {
-    	return index > 0 ;
-    }
 
     // Method dealing with added user memory.
     /** A method to get the last added users in adduser.jsp.
@@ -467,12 +308,12 @@ public class RAInterfaceBean implements Serializable {
 
     // Methods dealing with profiles.
     public Map<String, String> getAuthorizedEndEntityProfileNames(final String endentityAccessRule) {
-    	return raauthorization.getAuthorizedEndEntityProfileNames(endentityAccessRule);
+    	return getRaauthorization().getAuthorizedEndEntityProfileNames(endentityAccessRule);
     }
 
     /** Returns the profile name from id proxied */
     public String getEndEntityProfileName(int profileid) {
-    	return endEntityProfileSession.getEndEntityProfileName(profileid);
+    	return getEndEntityProfileSession().getEndEntityProfileName(profileid);
     }
 
     /**
@@ -482,15 +323,15 @@ public class RAInterfaceBean implements Serializable {
      * @throws EndEntityProfileNotFoundException if no such profile exists
      */
     public int getEndEntityProfileId(String profilename) throws EndEntityProfileNotFoundException {
-        return endEntityProfileSession.getEndEntityProfileId(profilename);
+        return getEndEntityProfileSession().getEndEntityProfileId(profilename);
     }
 
     public EndEntityProfile getEndEntityProfile(int id) {
-    	return endEntityProfileSession.getEndEntityProfile(id);
+    	return getEndEntityProfileSession().getEndEntityProfile(id);
     }
 
     public void loadCertificates(final String username) {
-        loadTokenCertificates(certificatesession.getCertificateDataByUsername(username, false, null));
+        loadTokenCertificates(getCertificatesession().getCertificateDataByUsername(username, false, null));
     }
 
     private void loadTokenCertificates(final List<CertificateDataWrapper> cdws) {
@@ -514,20 +355,20 @@ public class RAInterfaceBean implements Serializable {
     }
 
     public void loadCertificates(BigInteger serno, int caId) throws AuthorizationDeniedException {
-			loadCertificates(serno, caSession.getCAInfo(administrator, caId).getSubjectDN());
+			loadCertificates(serno, getCaSession().getCAInfo(getAdministrator(), caId).getSubjectDN());
     }
 
     public void loadCertificates(BigInteger serno, String issuerdn) throws AuthorizationDeniedException {
-    	if (!authorizationSession.isAuthorizedNoLogging(administrator, AccessRulesConstants.REGULAR_VIEWCERTIFICATE)) {
+    	if (!getAuthorizationSession().isAuthorizedNoLogging(getAdministrator(), AccessRulesConstants.REGULAR_VIEWCERTIFICATE)) {
             final String msg = intres.getLocalizedMessage("authorization.notauthorizedtoresource", AccessRulesConstants.REGULAR_VIEWCERTIFICATE, "Not authorized to view certificate.");
 	        throw new AuthorizationDeniedException(msg);
         }
-    	final CertificateDataWrapper cdw = certificatesession.getCertificateDataByIssuerAndSerno(issuerdn, serno);
+    	final CertificateDataWrapper cdw = getCertificatesession().getCertificateDataByIssuerAndSerno(issuerdn, serno);
         if (cdw != null) {
             final String username = cdw.getCertificateData().getUsername();
-            if (endEntityAccessSession.findUser(administrator, username) != null) {
-                final int endentityprofileid = endEntityAccessSession.findUser(administrator, username).getEndEntityProfileId();
-                endEntityAuthorization(administrator, endentityprofileid, AccessRulesConstants.VIEW_END_ENTITY, true);
+            if (getEndEntityAccessSession().findUser(getAdministrator(), username) != null) {
+                final int endentityprofileid = getEndEntityAccessSession().findUser(getAdministrator(), username).getEndEntityProfileId();
+                endEntityAuthorization(getAdministrator(), endentityprofileid, AccessRulesConstants.VIEW_END_ENTITY, true);
             }
             certificates = new CertificateView[] { new CertificateView(cdw) };
         } else {
@@ -537,7 +378,7 @@ public class RAInterfaceBean implements Serializable {
 
     /** @return the maximum size of the result from SQL select queries */
     public int getMaximumQueryRowCount() {
-        GlobalCesecoreConfiguration globalConfiguration = (GlobalCesecoreConfiguration) globalConfigurationSession
+        GlobalCesecoreConfiguration globalConfiguration = (GlobalCesecoreConfiguration) getGlobalConfigurationSession()
                 .getCachedConfiguration(GlobalCesecoreConfiguration.CESECORE_CONFIGURATION_ID);
         return globalConfiguration.getMaximumQueryCount();
     }
@@ -559,22 +400,22 @@ public class RAInterfaceBean implements Serializable {
     }
 
     public boolean authorizedToEditUser(int profileid) {
-    	return endEntityAuthorization(administrator, profileid, AccessRulesConstants.EDIT_END_ENTITY, false);
+    	return endEntityAuthorization(getAdministrator(), profileid, AccessRulesConstants.EDIT_END_ENTITY, false);
     }
 
     public boolean authorizedToViewHistory(int profileid) {
-    	return endEntityAuthorization(administrator, profileid, AccessRulesConstants.VIEW_END_ENTITY_HISTORY, false);
+    	return endEntityAuthorization(getAdministrator(), profileid, AccessRulesConstants.VIEW_END_ENTITY_HISTORY, false);
     }
     
     public boolean authorizedToRevokeCert(String username) throws AuthorizationDeniedException{
     	boolean returnval=false;
-    	EndEntityInformation data = endEntityAccessSession.findUser(administrator, username);
+    	EndEntityInformation data = getEndEntityAccessSession().findUser(getAdministrator(), username);
     	if (data == null) {
     		return false;
     	}
     	int profileid = data.getEndEntityProfileId();
-    	if (getGlobalConfiguration().getEnableEndEntityProfileLimitations()) {
-    		returnval= endEntityAuthorization(administrator, profileid, AccessRulesConstants.REVOKE_END_ENTITY, false);
+    	if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
+    		returnval= endEntityAuthorization(getAdministrator(), profileid, AccessRulesConstants.REVOKE_END_ENTITY, false);
     	} else {
     		returnval=true;
     	}
@@ -583,43 +424,43 @@ public class RAInterfaceBean implements Serializable {
 
     public boolean keyRecoveryPossible(Certificate cert, String username) throws AuthorizationDeniedException {
     	boolean returnval = true;
-    	returnval = authorizationSession.isAuthorizedNoLogging(administrator, AccessRulesConstants.REGULAR_KEYRECOVERY);
-    	if (getGlobalConfiguration().getEnableEndEntityProfileLimitations()) {
-    		EndEntityInformation data = endEntityAccessSession.findUser(administrator, username);
+    	returnval = getAuthorizationSession().isAuthorizedNoLogging(getAdministrator(), AccessRulesConstants.REGULAR_KEYRECOVERY);
+    	if (getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()) {
+    		EndEntityInformation data = getEndEntityAccessSession().findUser(getAdministrator(), username);
     		if (data != null) {
     			int profileid = data.getEndEntityProfileId();
-    			returnval = endEntityAuthorization(administrator, profileid, AccessRulesConstants.KEYRECOVERY_RIGHTS, false);
+    			returnval = endEntityAuthorization(getAdministrator(), profileid, AccessRulesConstants.KEYRECOVERY_RIGHTS, false);
     		} else {
     			returnval = false;
     		}
     	}
-    	return returnval && keyrecoverysession.existsKeys(EJBTools.wrap(cert)) && !keyrecoverysession.isUserMarked(username);
+    	return returnval && getKeyrecoverysession().existsKeys(EJBTools.wrap(cert)) && !getKeyrecoverysession().isUserMarked(username);
     }
 
     public void markForRecovery(String username, Certificate cert) throws AuthorizationDeniedException, ApprovalException,
                     WaitingForApprovalException, CADoesntExistsException {
     	boolean authorized = true;
-    	int endEntityProfileId = endEntityAccessSession.findUser(administrator, username).getEndEntityProfileId();
-    	if(getGlobalConfiguration().getEnableEndEntityProfileLimitations()){
-    		authorized = endEntityAuthorization(administrator, endEntityProfileId, AccessRulesConstants.KEYRECOVERY_RIGHTS, false);
+    	int endEntityProfileId = getEndEntityAccessSession().findUser(getAdministrator(), username).getEndEntityProfileId();
+    	if(getGlobalEEPConfiguration().getEnableEndEntityProfileLimitations()){
+    		authorized = endEntityAuthorization(getAdministrator(), endEntityProfileId, AccessRulesConstants.KEYRECOVERY_RIGHTS, false);
     	}
     	if(authorized){
-    		endEntityManagementSession.prepareForKeyRecovery(administrator, username, endEntityProfileId, cert);
+    		getEndEntityManagementSession().prepareForKeyRecovery(getAdministrator(), username, endEntityProfileId, cert);
     	}
     }
 
     public String getCertificateProfileName(int certificateprofileid) {
-    	return certificateProfileSession.getCertificateProfileName(certificateprofileid);
+    	return getCertificateProfileSession().getCertificateProfileName(certificateprofileid);
     }
 
     /** Help function used to check end entity profile authorization. */
     private boolean endEntityAuthorization(AuthenticationToken admin, int profileid, String rights, boolean log) {
     	boolean returnval = false;
     	if (log) {
-    		returnval = authorizationSession.isAuthorized(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + Integer.toString(profileid) + rights,
+    		returnval = getAuthorizationSession().isAuthorized(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + Integer.toString(profileid) + rights,
     		        AccessRulesConstants.REGULAR_RAFUNCTIONALITY + rights);
     	} else {
-    		returnval = authorizationSession.isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + Integer.toString(profileid)
+    		returnval = getAuthorizationSession().isAuthorizedNoLogging(admin, AccessRulesConstants.ENDENTITYPROFILEPREFIX + Integer.toString(profileid)
     				+ rights, AccessRulesConstants.REGULAR_RAFUNCTIONALITY + rights);
     	}
     	return returnval;
@@ -628,7 +469,7 @@ public class RAInterfaceBean implements Serializable {
     public String getFormatedCertSN(CertificateView certificateData) {
 
     	String serialnumber = certificateData.getSerialNumber();
-    	if(StringUtils.equals(certificateData.getType(), "X.509")) {
+    	if(Strings.CS.equals(certificateData.getType(), "X.509")) {
     		if((serialnumber.length()%2) != 0) {
     			serialnumber = "0" + serialnumber;
     		}
@@ -658,22 +499,23 @@ public class RAInterfaceBean implements Serializable {
         final TreeMap<CAInfo, Integer> sortedMap = new TreeMap<>((CAInfo o1, CAInfo o2)-> o1.getName().compareToIgnoreCase(o2.getName()));
         
         // 1. Retrieve a list of all CA's the current user is authorized to
-        for (CAInfo caInfo : caSession.getAuthorizedAndNonExternalCaInfos(administrator)) {
+        for (CAInfo caInfo : getCaSession().getAuthorizedAndNonExternalCaInfos(getAdministrator())) {
             sortedMap.put(caInfo, caInfo.getCAId());
         }
         final Collection<Integer> authorizedCas = sortedMap.values();
+        
         // 2. Retrieve the list of CA's available to the end entity profile
-        final EndEntityProfile endentityprofile = endEntityProfileSession.getEndEntityProfile(endentityprofileid);
+        final EndEntityProfile endentityprofile = getEndEntityProfileSession().getEndEntityProfile(endentityprofileid);
         // If the end entity profile has been removed, just return empty result
         if (endentityprofile != null) {
-            final List<Integer> casDefineInEndEntityProfile = new ArrayList<>(endentityprofile.getAvailableCAs());
+            final List<Integer> casDefinedInEndEntityProfile = new ArrayList<>(endentityprofile.getAvailableCAs());
             boolean allCasDefineInEndEntityProfile = false;
-            if (casDefineInEndEntityProfile.contains(Integer.valueOf(SecConst.ALLCAS))) {
+            if (casDefinedInEndEntityProfile.contains(Integer.valueOf(CAConstants.ALLCAS))) {
                 allCasDefineInEndEntityProfile = true;
             }
             // 3. Next retrieve all certificate profiles defined in the end entity profile
             for (final Integer certificateProfileId : endentityprofile.getAvailableCertificateProfileIds()) {
-                final CertificateProfile certprofile = certificateProfileSession.getCertificateProfile(certificateProfileId.intValue());
+                final CertificateProfile certprofile = getCertificateProfileSession().getCertificateProfile(certificateProfileId.intValue());
                 // 4. Retrieve all CAs defined in the current certificate profile
                 final Collection<Integer> casDefinedInCertificateProfile;
                 if (certprofile != null) {
@@ -689,11 +531,93 @@ public class RAInterfaceBean implements Serializable {
                 }
                 if (!allCasDefineInEndEntityProfile) {
                     //If ALL wasn't defined in the EE profile, only keep the intersection
-                    authorizedCasClone.retainAll(casDefineInEndEntityProfile);
+                    authorizedCasClone.retainAll(casDefinedInEndEntityProfile);
                 }
                 ret.put(certificateProfileId, authorizedCasClone);
             }
         }
         return ret;
+    }
+
+    public EjbLocalHelper getEjbLocalHelper() {
+        if (ejbLocalHelper == null)
+            ejbLocalHelper = new EjbLocalHelper();
+        return ejbLocalHelper;
+    }
+
+    public AuthorizationSessionLocal getAuthorizationSession() {
+        if (authorizationSession == null)
+            authorizationSession = getEjbLocalHelper().getAuthorizationSession();
+        return authorizationSession;
+    }
+
+    public EndEntityManagementSessionLocal getEndEntityManagementSession() {
+        if (endEntityManagementSession == null)
+            endEntityManagementSession = getEjbLocalHelper().getEndEntityManagementSession();
+
+        return endEntityManagementSession;
+    }
+
+    public CaSessionLocal getCaSession() {
+        if (caSession == null)
+            caSession = getEjbLocalHelper().getCaSession();
+
+        return caSession;
+    }
+
+    public CertificateProfileSession getCertificateProfileSession() {
+        if (certificateProfileSession == null)
+            certificateProfileSession = getEjbLocalHelper().getCertificateProfileSession();
+
+        return certificateProfileSession;
+    }
+
+    public CertificateStoreSession getCertificatesession() {
+        if (certificatesession == null)
+            certificatesession = getEjbLocalHelper().getCertificateStoreSession();
+
+        return certificatesession;
+    }
+
+    public EndEntityAccessSessionLocal getEndEntityAccessSession() {
+        if (endEntityAccessSession == null)
+            endEntityAccessSession = getEjbLocalHelper().getEndEntityAccessSession();
+
+        return endEntityAccessSession;
+    }
+
+    public EndEntityProfileSessionLocal getEndEntityProfileSession() {
+        if (endEntityProfileSession == null)
+            endEntityProfileSession = getEjbLocalHelper().getEndEntityProfileSession();
+
+        return endEntityProfileSession;
+    }
+
+    public GlobalConfigurationSessionLocal getGlobalConfigurationSession() {
+        if (globalConfigurationSession == null)
+            globalConfigurationSession = getEjbLocalHelper().getGlobalConfigurationSession();
+
+        return globalConfigurationSession;
+    }
+
+    public KeyRecoverySession getKeyrecoverysession() {
+        if (keyrecoverysession == null)
+            keyrecoverysession = getEjbLocalHelper().getKeyRecoverySession();
+        return keyrecoverysession;
+    }
+
+    public AuthenticationToken getAdministrator() {
+        if (administrator == null)
+            administrator = ejbcawebbean.getAdminObject();
+
+        return administrator;
+    }
+
+    public RAAuthorization getRaauthorization() {
+        if (raauthorization == null)
+            raauthorization = new RAAuthorization(getAdministrator(), getGlobalConfigurationSession(), getAuthorizationSession(), getCaSession(),
+                    getEndEntityProfileSession());
+
+        return raauthorization;
     }
 }

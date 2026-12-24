@@ -19,8 +19,8 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 
-import org.apache.commons.lang.StringUtils;
-import org.apache.commons.lang.time.DateUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.time.DateUtils;
 import org.apache.log4j.Logger;
 import org.cesecore.util.ui.DateValidator;
 import org.cesecore.util.ui.DynamicUiModel;
@@ -205,5 +205,18 @@ public abstract class KeyValidatorBase extends ValidatorBase implements KeyValid
   
         }
         return result;
+    }
+    
+    public int getKeyValidatorSettingsTemplate() {
+        return getSettingsTemplate();
+    }
+    
+    public void setKeyValidatorSettingsTemplate(int settings) {
+        setKeyValidatorSettingsTemplate(KeyValidatorSettingsTemplate.fromIndex(settings));
+    }
+    
+    public boolean hasKeyValidatorSettingsTemplate() {
+        return getValidatorTypeIdentifier().equalsIgnoreCase(EccKeyValidator.TYPE_IDENTIFIER) ||
+                getValidatorTypeIdentifier().equalsIgnoreCase(RsaKeyValidator.TYPE_IDENTIFIER); 
     }
 }

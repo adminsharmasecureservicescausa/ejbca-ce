@@ -21,7 +21,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Properties;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.bouncycastle.asn1.x509.SubjectKeyIdentifier;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
@@ -33,16 +33,10 @@ import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CaSessionRemote;
-import org.cesecore.certificates.ocsp.SHA1DigestCalculator;
-import org.cesecore.keys.token.BaseCryptoToken;
-import org.cesecore.keys.token.CryptoToken;
-import org.cesecore.keys.token.CryptoTokenAuthenticationFailedException;
+import org.cesecore.certificates.certificateprofile.CertificateProfileConstants;
 import org.cesecore.keys.token.CryptoTokenInfo;
 import org.cesecore.keys.token.CryptoTokenManagementSessionRemote;
 import org.cesecore.keys.token.CryptoTokenNameInUseException;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.keys.token.p11.exception.NoSuchSlotException;
-import org.cesecore.util.CryptoProviderTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.cesecore.util.ValidityDate;
 import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionRemote;
@@ -53,6 +47,14 @@ import org.ejbca.ui.cli.infrastructure.parameter.ParameterContainer;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
+
+import com.keyfactor.util.CryptoProviderTools;
+import com.keyfactor.util.SHA1DigestCalculator;
+import com.keyfactor.util.keys.token.BaseCryptoToken;
+import com.keyfactor.util.keys.token.CryptoToken;
+import com.keyfactor.util.keys.token.CryptoTokenAuthenticationFailedException;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+import com.keyfactor.util.keys.token.pkcs11.NoSuchSlotException;
 
 /**
  * Renews the CA certificate and optionally regenerates the key pair. This is the CLI equivalent of pushing 
@@ -151,7 +153,7 @@ public class CaRenewCACommand extends BaseCaAdminCommand {
             }
 
             final String explicitEcc = (parameters.get(EXPLICIT_ECC_KEY) != null ? Boolean.TRUE.toString() : Boolean.FALSE.toString());
-            if (StringUtils.equalsIgnoreCase(explicitEcc, "true")) {
+            if (Strings.CI.equals(explicitEcc, "true")) {
                 // Set if we should use explicit ECC parameters of not. On Java 6 this renders the created CA certificate not serializable
                 getLogger().info("Explicit ECC public key parameters: " + explicitEcc);
                 final int cryptoTokenId = cainfo.getCAToken().getCryptoTokenId();
@@ -174,7 +176,7 @@ public class CaRenewCACommand extends BaseCaAdminCommand {
 
             try {
                 EjbRemoteHelper.INSTANCE.getRemoteSession(CAAdminSessionRemote.class).renewCA(getAuthenticationToken(), cainfo.getCAId(),
-                        regenerateKeys, customNotBefore, regenerateKeys);
+                        regenerateKeys, customNotBefore, regenerateKeys, CertificateProfileConstants.NO_CERTIFICATE_PROFILE);
             } catch (CryptoTokenOfflineException e) {
                 log.error("ERROR: Could not create keys, crypto token was unavailable: " + e.getMessage());
             }
@@ -232,8 +234,8 @@ public class CaRenewCACommand extends BaseCaAdminCommand {
             final X509Certificate x509 = (X509Certificate) certificate;
             getLogger().info(
                     new StringBuilder().append("  Serial number:  ").append(x509.getSerialNumber().toString(16)).append(NEWLINE)
-                            .append("  Issuer DN:      ").append(x509.getIssuerDN().getName()).append(NEWLINE).append("  Subject DN:     ")
-                            .append(x509.getSubjectDN().getName()).append(NEWLINE).append("  Not Before:     ")
+                            .append("  Issuer DN:      ").append(x509.getIssuerX500Principal().getName()).append(NEWLINE).append("  Subject DN:     ")
+                            .append(x509.getSubjectX500Principal().getName()).append(NEWLINE).append("  Not Before:     ")
                             .append(getSimpleDateFormat().format(x509.getNotBefore())).append(NEWLINE).append("  Not After:      ")
                             .append(getSimpleDateFormat().format(x509.getNotAfter())).append(NEWLINE).append("  Subject key id: ")
                             .append(computeSubjectKeyIdentifier(x509)).append(NEWLINE).toString());

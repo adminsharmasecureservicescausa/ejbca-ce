@@ -14,7 +14,6 @@ package org.ejbca.ui.web.admin.cainterface;
 
 import java.io.IOException;
 import java.io.Serializable;
-import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CRLException;
@@ -24,20 +23,24 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
-import javax.ejb.EJB;
-import javax.faces.bean.ManagedBean;
-import javax.faces.bean.ViewScoped;
-import javax.faces.model.SelectItem;
-
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
-import org.apache.myfaces.custom.fileupload.UploadedFile;
 import org.cesecore.authorization.AuthorizationDeniedException;
 import org.cesecore.authorization.control.StandardRules;
 import org.cesecore.certificates.ca.CAConstants;
+import org.cesecore.certificates.ca.CAData;
 import org.cesecore.certificates.ca.CADoesntExistsException;
 import org.cesecore.certificates.ca.CAInfo;
 import org.cesecore.certificates.ca.CAOfflineException;
@@ -48,23 +51,36 @@ import org.cesecore.certificates.crl.CRLInfo;
 import org.cesecore.certificates.crl.CrlImportException;
 import org.cesecore.certificates.crl.CrlStoreException;
 import org.cesecore.certificates.crl.CrlStoreSessionLocal;
-import org.cesecore.keys.token.CryptoTokenOfflineException;
-import org.cesecore.util.CertTools;
+import org.cesecore.certificates.crl.DeltaCrlException;
 import org.ejbca.config.GlobalConfiguration;
+import org.ejbca.core.ejb.crl.CrlCreationParams;
 import org.ejbca.core.ejb.crl.ImportCrlSessionLocal;
 import org.ejbca.core.ejb.crl.PublishingCrlSessionLocal;
 import org.ejbca.core.model.authorization.AccessRulesConstants;
 import org.ejbca.ui.web.admin.BaseManagedBean;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+import com.keyfactor.util.keys.token.CryptoTokenOfflineException;
+
+import jakarta.ejb.EJB;
+import jakarta.faces.model.SelectItem;
+import jakarta.faces.view.ViewScoped;
+import jakarta.inject.Named;
+import jakarta.servlet.http.Part;
+
 /**
  * JSF Managed Bean or the ca functions page in the CA UI.
- *
  */
-@ManagedBean
+@Named
 @ViewScoped
 public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
     private static final long serialVersionUID = 1L;
     private static final Logger log = Logger.getLogger(CAFunctionsMBean.class);
+    /**
+     * Don't spend more than 5 minutes on archiving expired certificates here.
+     */
+    private static final long MAX_CRL_ARCHIVAL_SECS = 5 * 60;
 
     @EJB
     private CaSessionLocal caSession;
@@ -75,43 +91,45 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
     @EJB
     private PublishingCrlSessionLocal publishingCrlSession;
 
-    private final GlobalConfiguration globalConfiguration;
-    List<CAGuiInfo> caGuiInfos = null;
-    private UploadedFile uploadFile;
-    List<String> extCaNameList;
+    private List<CAGuiInfo> caGuiInfos = null;
+    private transient Part uploadFile;
+    private final List<String> extCaNameList;
     private String crlImportCaName;
 
     public CAFunctionsMBean() {
         super(AccessRulesConstants.ROLE_ADMINISTRATOR, StandardRules.CAVIEW.resource());
-        globalConfiguration = getEjbcaWebBean().getGlobalConfiguration();
         final TreeMap<String, Integer> externalCANames = getEjbcaWebBean().getExternalCANames();
         extCaNameList = new ArrayList<>(externalCANames.keySet());
     }
 
-    /** GUI representation of a CA for the CA Structure page */
-    public class CAGuiInfo {
+    /**
+     * GUI representation of a CA for the CA Structure page
+     */
+    public class CAGuiInfo implements Serializable {
+        private static final long serialVersionUID = -555096060949439122L;
+
         private final String name;
         private final int caId;
         private final String subjectdn;
-        private final List<Certificate> certificatechain;
+        private final List<CertificateChainElement> certificatechain;
         private final List<CRLGuiInfo> crlinfo;
         private final CRLInfo deltacrlinfo;
         private final Boolean deltaPeriodEnabled;
         private final Boolean caStatusActive;
-        private final boolean showJksDownloadForm[];
+        private final boolean[] showJksDownloadForm;
         private final String caType;
 
-        public CAGuiInfo(final String name, final int caId, final String subjectdn, final List<Certificate> certificatechain, final List<CRLGuiInfo> crlinfo,
-                final CRLInfo deltacrlinfo, final Boolean deltaPeriodEnabled, final Boolean caStatusActive, final String caType) {
+        public CAGuiInfo(final String name, final int caId, final String subjectdn, final List<CertificateChainElement> certificatechain, final List<CRLGuiInfo> crlinfo,
+                         final CRLInfo deltacrlinfo, final Boolean deltaPeriodEnabled, final Boolean caStatusActive, final String caType) {
             this.name = name;
             this.caId = caId;
             this.subjectdn = subjectdn;
-            this.certificatechain = new ArrayList<>(certificatechain);
+            this.certificatechain = certificatechain != null ? new ArrayList<>(certificatechain) : new ArrayList<>();
             Collections.reverse(this.certificatechain);
             this.crlinfo = crlinfo;
             this.deltacrlinfo = deltacrlinfo;
             this.deltaPeriodEnabled = deltaPeriodEnabled;
-            showJksDownloadForm = new boolean[certificatechain.size()];
+            showJksDownloadForm = new boolean[this.certificatechain.size()];
             this.caStatusActive = caStatusActive;
             this.caType = caType;
         }
@@ -120,8 +138,8 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
             return name;
         }
 
-        public String getEscapedName() throws UnsupportedEncodingException {
-            return URLEncoder.encode(name, StandardCharsets.UTF_8.toString());
+        public String getEscapedName() {
+            return URLEncoder.encode(name, StandardCharsets.UTF_8);
         }
 
         public int getCaId() {
@@ -132,11 +150,11 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
             return subjectdn;
         }
 
-        public String getEscapedSubjectDn() throws UnsupportedEncodingException {
-            return URLEncoder.encode(subjectdn, StandardCharsets.UTF_8.toString());
+        public String getEscapedSubjectDn() {
+            return URLEncoder.encode(subjectdn, StandardCharsets.UTF_8);
         }
 
-        public List<Certificate> getCertificatechain() {
+        public List<CertificateChainElement> getCertificatechain() {
             return certificatechain;
         }
 
@@ -148,11 +166,11 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
             return showJksDownloadForm[index];
         }
 
-        public void showJksDownloadForm(final int index){
+        public void showJksDownloadForm(final int index) {
             showJksDownloadForm[index] = true;
         }
 
-        public void hideJksDownloadForm(){
+        public void hideJksDownloadForm() {
             Arrays.fill(showJksDownloadForm, false);
         }
 
@@ -172,15 +190,15 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
             return deltacrlinfo == null;
         }
 
-        public String getDeltaCrlCreateDate(){
+        public String getDeltaCrlCreateDate() {
             return getEjbcaWebBean().formatAsISO8601(deltacrlinfo.getCreateDate());
         }
 
-        public String getDeltaCrlExpireDate(){
+        public String getDeltaCrlExpireDate() {
             return getEjbcaWebBean().formatAsISO8601(deltacrlinfo.getExpireDate());
         }
 
-        public boolean isDeltaCrlExpired(){
+        public boolean isDeltaCrlExpired() {
             return deltacrlinfo.getExpireDate().compareTo(new Date()) < 0;
         }
 
@@ -195,13 +213,50 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
         public boolean isDisplayPartitions() {
             return crlinfo.size() > 1;
         }
+
+        public boolean isCrlSupported() {
+            return "X.509".equals(getCaType());
+        }
+
     }
 
-    public class CRLGuiInfo {
+    public class CertificateChainElement implements Serializable {
+        private static final long serialVersionUID = 1L;
+        private final Certificate cert;
+        private final String subjectDN;
+
+        public CertificateChainElement(Certificate cert, String subjectDN) {
+            this.cert = cert;
+            this.subjectDN = subjectDN;
+        }
+
+        public Certificate getCertificate() {
+            return cert;
+        }
+
+        public String getSubjectDN() {
+            return DnComponents.getUnescapedRdnValue(subjectDN);
+        }
+
+        public boolean isCertExists() {
+            return Objects.nonNull(cert);
+        }
+
+        public boolean isRoot() {
+            return Objects.nonNull(cert)
+                    && StringUtils.isNotEmpty(CertTools.getIssuerDN(cert))
+                    && StringUtils.isNotEmpty(CertTools.getSubjectDN(cert))
+                    && CertTools.isSelfSigned(cert);
+        }
+
+    }
+
+    public class CRLGuiInfo implements Serializable {
+        private static final long serialVersionUID = 1L;
         private final Date createDate;
         private final Date expireDate;
         private final String subjectDn;
-        private final int lastCrlNumber; 
+        private final int lastCrlNumber;
         private final int partitionIndex;
 
         public CRLGuiInfo(CRLInfo crlInfo) {
@@ -212,24 +267,24 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
             partitionIndex = crlInfo.getCrlPartitionIndex();
         }
 
-        public String getCrlCreateDate(){
+        public String getCrlCreateDate() {
             return getEjbcaWebBean().formatAsISO8601(createDate);
         }
 
-        public String getCrlExpireDate(){
+        public String getCrlExpireDate() {
             return getEjbcaWebBean().formatAsISO8601(expireDate);
         }
 
-        public boolean isCrlExpired(){
-           return expireDate.compareTo(new Date()) < 0;
+        public boolean isCrlExpired() {
+            return expireDate.compareTo(new Date()) < 0;
         }
 
         public String getSubjectDn() {
             return subjectDn;
         }
 
-        public String getURLEncodedSubjectDn() throws UnsupportedEncodingException {
-            return URLEncoder.encode(subjectDn, StandardCharsets.UTF_8.toString());
+        public String getURLEncodedSubjectDn() {
+            return URLEncoder.encode(subjectDn, StandardCharsets.UTF_8);
         }
 
         public int getLastCrlNumber() {
@@ -242,16 +297,22 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
 
     }
 
-    public List<CAGuiInfo> getCaInfos(){
+    public List<CAGuiInfo> getCaInfos() {
         if (caGuiInfos == null) {
             refreshCaGuiInfos();
         }
         return caGuiInfos;
     }
 
+    /**
+     * Record for caching CRL entries
+     **/
+    record CRLKey(String subject, int partitionIndex) {
+    }
+
     private void refreshCaGuiInfos() {
         caGuiInfos = new ArrayList<>();
-        final TreeMap<String, Integer> caNames = getEjbcaWebBean().getCANames();
+        final TreeMap<String, Integer> caNames = caSession.getAuthorizedCaNamesToIdsWithoutCache(getAdmin());
         final List<String> caNameList = new ArrayList<>(caNames.keySet());
         caNameList.sort(String::compareToIgnoreCase);
         for (final String caName : caNameList) {
@@ -260,53 +321,103 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
             if (cainfo == null) {
                 continue;    // Something wrong happened retrieving this CA?
             }
-            
+
             final List<CRLGuiInfo> crlInfos = new ArrayList<>();
+
+            /** Maps for caching repeating database reads **/
+            final HashMap<String, CRLInfo> deltaCRLInfo = new HashMap<>();
+            final HashMap<String, CAData> caBySubject = new HashMap<>();
             if (cainfo instanceof X509CAInfo) {
-                final int numberOfPartitions = cainfo.getAllCrlPartitionIndexes() == null ? 1 : cainfo.getAllCrlPartitionIndexes().getMaximumInteger();
+                final int numberOfPartitions = cainfo.getAllCrlPartitionIndexes() == null
+                        ? 0
+                        : cainfo.getAllCrlPartitionIndexes().getMaximum();
                 for (int currentPartitionIndex = 0; currentPartitionIndex <= numberOfPartitions; currentPartitionIndex++) {
-                    final CRLInfo currentCrlInfo = crlStoreSession.getLastCRLInfo(cainfo.getLatestSubjectDN(), currentPartitionIndex, false);
+                    final CRLInfo currentCrlInfo = crlStoreSession.getLastCRLInfoLightWeight(cainfo.getLatestSubjectDN(), currentPartitionIndex, false);
                     if (currentCrlInfo != null) {
                         crlInfos.add(new CRLGuiInfo(currentCrlInfo));
                     }
                 }
             } else {
-                final CRLInfo crlinfo = crlStoreSession.getLastCRLInfo(cainfo.getLatestSubjectDN(), CertificateConstants.NO_CRL_PARTITION, false);
+                final CRLInfo crlinfo = crlStoreSession.getLastCRLInfoLightWeight(cainfo.getLatestSubjectDN(), CertificateConstants.NO_CRL_PARTITION, false);
                 if (crlinfo != null) {
                     crlInfos.add(new CRLGuiInfo(crlinfo));
                 }
             }
 
-            final CRLInfo deltacrlinfo = crlStoreSession.getLastCRLInfo(cainfo.getLatestSubjectDN(), CertificateConstants.NO_CRL_PARTITION, true);
+            final CRLInfo deltacrlinfo = deltaCRLInfo.computeIfAbsent(cainfo.getLatestSubjectDN(),
+                    s -> crlStoreSession.getLastCRLInfoLightWeight(s, CertificateConstants.NO_CRL_PARTITION, true));
 
-            final CAGuiInfo caGuiInfo = new CAGuiInfo(caName, caid, cainfo.getSubjectDN(), cainfo.getCertificateChain(), crlInfos, deltacrlinfo,
-                    cainfo.getDeltaCRLPeriod() > 0, cainfo.getStatus() == CAConstants.CA_ACTIVE, cainfo.getCaTypeAsString());
+            final CAGuiInfo caGuiInfo = new CAGuiInfo(caName, caid, cainfo.getSubjectDN(),
+                    cainfo.getCAType() != CAInfo.CATYPE_PROXY
+                            ? getCertificateChain(cainfo.getCertificateChain(), caBySubject)
+                            : null,
+                    crlInfos, deltacrlinfo, cainfo.getDeltaCRLPeriod() > 0,
+                    cainfo.getStatus() == CAConstants.CA_ACTIVE, cainfo.getCaTypeAsString());
             caGuiInfos.add(caGuiInfo);
         }
     }
 
-    public String getUnescapedRdnValue(final Certificate certificate){
-        return CertTools.getUnescapedRdnValue(CertTools.getSubjectDN(certificate));
+    private List<CertificateChainElement> getCertificateChain(final List<Certificate> originalChain, final Map<String, CAData> caBySubject) {
+        final Set<Certificate> missingChainCerts = new HashSet<>();
+        final Set<Certificate> certificates = new HashSet<>(originalChain);
+
+        certificates.stream()
+                .filter(Objects::nonNull)
+                .map(cert -> caBySubject.computeIfAbsent(CertTools.getIssuerDN(cert),
+                        issuerDN -> caSession.findBySubjectDN(issuerDN)))
+                .filter(Objects::nonNull)
+                .forEach(caData ->
+                        missingChainCerts.add(caData.getCA().getCACertificate())
+                );
+
+        certificates.addAll(missingChainCerts);
+
+        try {
+
+            List<Certificate> chain = certificates.size() == 1 ? new ArrayList<>(certificates) : CertTools.createCertChain(certificates);
+            final List<CertificateChainElement> uiChain = new ArrayList<>();
+            boolean needToAddAliasToParent = !isRoot(chain.get(chain.size() - 1));
+            chain.forEach(cert -> uiChain.add(new CertificateChainElement(cert, CertTools.getSubjectDN(cert))));
+
+            //Add last because this list will be reverted
+            if (needToAddAliasToParent) {
+                uiChain.add(new CertificateChainElement(null, CertTools.getIssuerDN(chain.get(chain.size() - 1))));
+            }
+            return uiChain;
+
+        } catch (Exception e) {
+            log.info("Could not build valid chain, displaying original one, size = " + originalChain.size() + ", error = " + e.getMessage());
+            return originalChain
+                    .stream()
+                    .map(cert -> new CertificateChainElement(cert, CertTools.getSubjectDN(cert)))
+                    .collect(Collectors.toList());
+        }
+    }
+
+    public boolean isRoot(final Certificate certificate) {
+        return StringUtils.isNotEmpty(CertTools.getIssuerDN(certificate))
+                && StringUtils.isNotEmpty(CertTools.getSubjectDN(certificate))
+                && CertTools.isSelfSigned(certificate);
     }
 
     public String getCertificatePopupLink(final int caid) {
-        return getEjbcaWebBean().getBaseUrl() + globalConfiguration.getAdminWebPath() + "viewcertificate.xhtml?caid=" + caid;
+        return getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.ADMIN_WEB_PATH + "viewcertificate.xhtml?caid=" + caid;
     }
 
     public String openCertificateInfoPopup(final int caid) {
-        return getEjbcaWebBean().getBaseUrl() + globalConfiguration.getCaPath() + "/viewcainfo.xhtml?caid=" + caid;
+        return getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.CA_PATH + "/viewcainfo.xhtml?caid=" + caid;
     }
 
-    public String getDownloadCertificateLink(){
-        return getEjbcaWebBean().getBaseUrl() + globalConfiguration.getCaPath() + "/cacert";
+    public String getDownloadCertificateLink() {
+        return getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.CA_PATH + "/cacert";
     }
 
-    public String getSshPublicKeyLink(){
+    public String getSshPublicKeyLink() {
         return getEjbcaWebBean().getBaseUrl() + "ssh";
     }
 
-    public String getDownloadCrlLink(){
-        return getEjbcaWebBean().getBaseUrl() + globalConfiguration.getCaPath() + "/getcrl/getcrl";
+    public String getDownloadCrlLink() {
+        return getEjbcaWebBean().getBaseUrl() + GlobalConfiguration.CA_PATH + "/getcrl/getcrl";
     }
 
     public void showJksDownloadForm(final CAGuiInfo caGuiInfo, final int index) {
@@ -321,7 +432,9 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
             addNonTranslatedErrorMessage("No CRL file uploaded");
             return;
         }
-        final byte[] bytes = uploadFile.getBytes();
+
+        final byte[] bytes = IOUtils.toByteArray(uploadFile.getInputStream(), uploadFile.getSize());
+
         if (bytes == null || bytes.length == 0) {
             addNonTranslatedErrorMessage("No CRL file uploaded, or file is empty");
             return;
@@ -331,7 +444,7 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
             final X509CRL x509crl = CertTools.getCRLfromByteArray(bytes);
             if (x509crl == null) {
                 addNonTranslatedErrorMessage("Could not parse CRL. It must be in DER format.");
-            } else if (!StringUtils.equals(cainfo.getSubjectDN(), CertTools.getIssuerDN(x509crl))) {
+            } else if (!Strings.CS.equals(cainfo.getSubjectDN(), CertTools.getIssuerDN(x509crl))) {
                 addNonTranslatedErrorMessage("Error: The CRL in the file in not issued by " + crlImportCaName);
             } else {
                 final int crlPartitionIndex = CertificateConstants.NO_CRL_PARTITION; // TODO partitioned CRL import (partition auto-detection) could be added as part of ECA-7961
@@ -350,7 +463,7 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
 
     public void createNewCrl(final int caid) throws CAOfflineException {
         try {
-            publishingCrlSession.forceCRL(getAdmin(), caid);
+            publishingCrlSession.forceCRL(getAdmin(), caid, new CrlCreationParams(MAX_CRL_ARCHIVAL_SECS, TimeUnit.SECONDS));
             refreshCaGuiInfos();
         } catch (final CADoesntExistsException | AuthorizationDeniedException e) {
             throw new IllegalStateException(e);
@@ -358,11 +471,14 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
             addErrorMessage("CATOKENISOFFLINE");
         }
     }
-    public void createNewDeltaCrl(final int caid) throws CAOfflineException, CryptoTokenOfflineException {
+
+    public void createNewDeltaCrl(final int caid) throws CAOfflineException {
         try {
             publishingCrlSession.forceDeltaCRL(getAdmin(), caid);
-        } catch (final CADoesntExistsException | AuthorizationDeniedException e) {
+        } catch (final CADoesntExistsException | AuthorizationDeniedException | DeltaCrlException e) {
             throw new IllegalStateException(e);
+        } catch (final CryptoTokenOfflineException e) {
+            addErrorMessage("CATOKENISOFFLINE");
         }
         refreshCaGuiInfos();
     }
@@ -388,15 +504,36 @@ public class CAFunctionsMBean extends BaseManagedBean implements Serializable {
         this.crlImportCaName = crlImportCaName;
     }
 
-    public UploadedFile getUploadFile() {
+    public Part getUploadFile() {
         return uploadFile;
     }
 
-    public void setUploadFile(final UploadedFile uploadFile) {
+    public void setUploadFile(final Part uploadFile) {
         this.uploadFile = uploadFile;
     }
 
     public List<String> getExtCaNameList() {
         return extCaNameList;
+    }
+
+    public void prepareDownloadCertificate(final String type, final int level, final String issuer) {
+        final String certificateLinkUrl = String.format("?cmd=%s&level=%s&issuer=%s", type, level, issuer);
+        redirect(getDownloadCertificateLink() + certificateLinkUrl);
+    }
+
+    public void prepareDownloadSshPublicKey(final int level, final String name) {
+        final String sshPublicKeyLinkUrl = String.format("?level=%s&name=%s", level, name);
+        redirect(getSshPublicKeyLink() + sshPublicKeyLinkUrl);
+    }
+
+
+    public void prepareDownloadCrlLink(final String issuer) {
+        final String downloadCrlLinkUrl = String.format("?cmd=crl&issuer=%s", issuer);
+        redirect(getDownloadCrlLink() + downloadCrlLinkUrl);
+    }
+
+    public void prepareDownloadCrlLinkPartition(final String issuer, final String partition) {
+        final String downloadCrlLinkUrl = String.format("?cmd=crl&issuer=%s&partition=%s", issuer, partition);
+        redirect(getDownloadCrlLink() + downloadCrlLinkUrl);
     }
 }

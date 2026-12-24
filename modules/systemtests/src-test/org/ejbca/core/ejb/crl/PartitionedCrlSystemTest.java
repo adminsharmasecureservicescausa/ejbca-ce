@@ -59,17 +59,15 @@ import org.cesecore.certificates.crl.RevokedCertInfo;
 import org.cesecore.certificates.endentity.EndEntityConstants;
 import org.cesecore.certificates.endentity.EndEntityInformation;
 import org.cesecore.certificates.endentity.EndEntityTypes;
-import org.cesecore.certificates.util.AlgorithmConstants;
 import org.cesecore.certificates.util.cert.CrlExtensions;
-import org.cesecore.keys.util.KeyTools;
 import org.cesecore.mock.authentication.tokens.TestAlwaysAllowLocalAuthenticationToken;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.ejbca.core.ejb.ca.CaTestCase;
 import org.ejbca.core.ejb.ca.caadmin.CAAdminSessionRemote;
 import org.ejbca.core.ejb.ca.publisher.PublisherProxySessionRemote;
 import org.ejbca.core.ejb.ca.publisher.PublisherQueueProxySessionRemote;
 import org.ejbca.core.ejb.ca.sign.SignSessionRemote;
+import org.ejbca.core.ejb.db.DatabaseContentRule;
 import org.ejbca.core.ejb.ra.raadmin.EndEntityProfileSessionRemote;
 import org.ejbca.core.ejb.services.ServiceSessionRemote;
 import org.ejbca.core.model.ca.publisher.CustomPublisherContainer;
@@ -86,7 +84,12 @@ import org.ejbca.core.model.services.workers.CRLUpdateWorker;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
+import org.junit.ClassRule;
 import org.junit.Test;
+
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.crypto.algorithm.AlgorithmConstants;
+import com.keyfactor.util.keys.KeyTools;
 
 /**
  * Tests certificate generation and publishing with partitioned CRLs
@@ -145,6 +148,9 @@ public class PartitionedCrlSystemTest {
 
     // Used for CRL download tests
     private byte[] downloadExpectedCrlPart0, downloadExpectedCrlPart1;
+
+    @ClassRule
+    public static DatabaseContentRule databaseContentRule = new DatabaseContentRule();
 
     @BeforeClass
     public static void beforeClass() throws Exception {
@@ -501,7 +507,7 @@ public class PartitionedCrlSystemTest {
 
     /** Revokes a certificate. Supports backdated revocation. */
     private void revokeCertificate(final Certificate cert, final Date revocationDate) throws CertificateRevokeException, AuthorizationDeniedException {
-        internalCertificateSessionSession.setRevokeStatus(admin, cert, revocationDate, RevokedCertInfo.REVOCATION_REASON_SUPERSEDED);
+        internalCertificateSessionSession.setRevokeStatus(admin, cert, revocationDate, null, RevokedCertInfo.REVOCATION_REASON_SUPERSEDED);
         log.debug("Revoked certificate with fingerprint " + CertTools.getFingerprintAsString(cert));
     }
 

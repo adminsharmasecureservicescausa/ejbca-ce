@@ -29,10 +29,10 @@ import java.security.cert.X509Certificate;
 import java.util.Arrays;
 
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.log4j.Logger;
 import org.cesecore.certificates.certificate.CertificateStoreSessionRemote;
-import org.cesecore.util.CertTools;
 import org.cesecore.util.EjbRemoteHelper;
 import org.cesecore.util.SimpleTime;
 import org.ejbca.ui.cli.infrastructure.command.CommandResult;
@@ -42,13 +42,14 @@ import org.ejbca.ui.cli.infrastructure.parameter.enums.MandatoryMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.ParameterMode;
 import org.ejbca.ui.cli.infrastructure.parameter.enums.StandaloneMode;
 
+import com.keyfactor.util.CertTools;
+import com.keyfactor.util.certificate.DnComponents;
+
 /**
  * Implementation of the CLI command <code>./ejbca.sh ca importcertsms</code>.
- * 
+ *
  * <p>This command is used to migrate data exported from a Microsoft CA-installation using the <code>certutil</code>
  * tool in Windows to EJBCA.
- * 
- * @version $Id$
  */
 public class CaImportMsCaCertificates extends BaseCaAdminCommand {
     /**
@@ -127,14 +128,15 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
     {
         registerParameter(new Parameter(INPUT_FILE, "Filename", MandatoryMode.MANDATORY, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
                 "Path to a dump file created by certutil. You can create a dump with the appropriate data using the following command in Windows:"
-                        + System.lineSeparator() + System.lineSeparator() + "    certutil -view -restrict \"GeneralFlags > 0\" /out \\"
-                        + System.lineSeparator() + "        \"UPN,CertificateTemplate,Disposition,RawCertificate\" > certdump.txt"
-                        + System.lineSeparator()));
+                        + System.lineSeparator() + System.lineSeparator()
+                        + "    certutil -view -restrict \"GeneralFlags > 0\" /out \\"  + System.lineSeparator()
+                        + "        \"UPN,CertificateTemplate,Disposition,RawCertificate,\\"  + System.lineSeparator()
+                        + "        SerialNumber,DistinguishedName\" > certdump.txt" + System.lineSeparator()));
         registerParameter(new Parameter(CA_NAME_KEY, "CA Name", MandatoryMode.MANDATORY, StandaloneMode.ALLOW, ParameterMode.ARGUMENT,
                 "The name of an existing CA in EJBCA, whose certificates are going to be imported."));
         registerParameter(new Parameter(EE_USERNAME, "End Entity Username", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
-                "Specify a single field, or a comma-separated list of fields in the certificate from where the end entity username is extracted. Possible values are:" 
-                    + System.lineSeparator() + System.lineSeparator() 
+                "Specify a single field, or a comma-separated list of fields in the certificate from where the end entity username is extracted. Possible values are:"
+                    + System.lineSeparator() + System.lineSeparator()
                     + "    SERIAL_NUMBER - Use the certificate serial number" + System.lineSeparator()
                     + "    SERIAL_NUMBER_HEX - Use the certificate serial number in hexadecimal format" + System.lineSeparator()
                     + "    DN - Use the whole subject distinguished name" + System.lineSeparator()
@@ -143,13 +145,13 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
                     + "    OU - Use the first organizational unit in the subject distinguished name" + System.lineSeparator()
                     + "    UPN - Use a non-empty Microsoft UPN from the certutil dump file" + System.lineSeparator()
                     + "    universalPrincipalName - Use the first Microsoft UPN in the subject alternative name"
-                    + System.lineSeparator() + System.lineSeparator() + 
-                    "If multiple fields are specified, the first non-empty one is used. If the certificate does not contain any of " + 
+                    + System.lineSeparator() + System.lineSeparator() +
+                    "If multiple fields are specified, the first non-empty one is used. If the certificate does not contain any of " +
                     "the specified fields, the certificate serial number is used instead."));
         registerParameter(new Parameter(EE_PASSWORD, "End Entity Password", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
                 "The password (enrollment code) to use for new end entities. If no password is specified, the default password 'foo123' is used."));
         registerParameter(new Parameter(CHARSET_KEY, "File encoding", MandatoryMode.OPTIONAL, StandaloneMode.FORBID, ParameterMode.ARGUMENT,
-                "The file encoding of the certutil dump file. Using UTF-16 if omitted."));
+                "The file encoding of the certutil dump file. Using UTF-16 if omitted. Other values can be UTF-8, etc."));
     }
 
     @Override
@@ -168,14 +170,14 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
                 + "This command helps you to migrate certificates, revocation information and end entities from an existing Microsoft CA-installation to EJBCA."
                 + System.lineSeparator() + System.lineSeparator()
                 + "Before starting the migration, you need to create the appropriate profiles and the CA to use during the import. Then export the existing data "
-                + "in your Microsoft CA-installation to a dump file. Use the certutil tool in Windows for this task:" + System.lineSeparator()
+                + "in your Microsoft CA-installation to a dump file. Use the certutil tool in Windows for this task. For example (check the flags usage for your system):" + System.lineSeparator()
                 + System.lineSeparator() + "    certutil -view -restrict \"GeneralFlags > 0\" /out \\" + System.lineSeparator()
-                + "        \"UPN,CertificateTemplate,Disposition,RawCertificate\" > certdump.txt" + System.lineSeparator() + System.lineSeparator()
+                + "        \"UPN,CertificateTemplate,Disposition,RawCertificate,SerialNumber,DistinguishedName\" > certdump.txt" + System.lineSeparator() + System.lineSeparator()
                 + "This command creates a file 'certdump.txt' containing, for each certificate, the User Principal Name (UPN) of the user to whom the certificate "
                 + "was issued, the OID and name of the certificate template used, the revocation status and the actual PEM encoded certificate."
                 + System.lineSeparator() + System.lineSeparator()
-                + "Once the dump file has been created, it can be imported to EJBCA using the 'importcertsms' command. For example:"
-                + System.lineSeparator() + System.lineSeparator() + "    ./ejbca.sh ca importcertsms '/path/to/certdump.txt' 'Name of CA'"
+                + "Once the dump file has been created, it can be imported to EJBCA using the 'importcertsms' command. For example (see separate description of parameters like charset and verbose):"
+                + System.lineSeparator() + System.lineSeparator() + "    ./ejbca.sh ca importcertsms '/path/to/certdump.txt' 'Name of CA' --charset [Optional Parameter - Default: UTF-16 | UTF-8 | etc..] --verbose"
                 + System.lineSeparator() + System.lineSeparator()
                 + "During the import, an end entity is created in EJBCA if one does not already exist. The serial number of the certificate is used as the "
                 + "username of the end entity by default. If desired, the username can be derived from a field in the certificate instead, by using the "
@@ -201,7 +203,7 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
             int skippedCount = 0;
             final long startTime = System.currentTimeMillis();
             for (String line; (line = reader.readLine()) != null; ) {
-                if (StringUtils.startsWith(line, "Row")) {
+                if (Strings.CS.startsWith(line, "Row")) {
                     final int rowNumber = getRowNumber(line);
                     final ImportResult importResult = importEntry(parameters, reader, rowNumber);
                     if (importResult.getStatus() == ImportResult.Status.ERROR) {
@@ -273,7 +275,7 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
 
     private int getRowNumber(final String line) throws IOException {
         try {
-            final String rowNumber = StringUtils.remove(StringUtils.substringAfter(line, "Row "), ":");
+            final String rowNumber = Strings.CS.remove(StringUtils.substringAfter(line, "Row "), ":");
             return Integer.parseInt(rowNumber);
         } catch (final NumberFormatException e) {
             throw new IOException("Cannot extract row number from line '" + line + "'.");
@@ -309,11 +311,11 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
         }
 
         final CommandResult commandResult = new CaImportCertCommand().execute(
-                "--caname", parameters.get(CA_NAME_KEY), 
+                "--caname", parameters.get(CA_NAME_KEY),
                 "--password", password,
-                "--username", username, 
+                "--username", username,
                 "-a", requestDisposition == RequestDisposition.REVOKED ? "REVOKED" : "ACTIVE",
-                "-f", pathToCertificate, 
+                "-f", pathToCertificate,
                 "--certprofile", certificateTemplate,
                 "--eeprofile", certificateTemplate,
                 "--overwrite");
@@ -340,7 +342,7 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
             return null;
         }
         final String beginCertificate = reader.readLine();
-        if (!StringUtils.equals(beginCertificate, CertTools.BEGIN_CERTIFICATE)) {
+        if (!Strings.CS.equals(beginCertificate, CertTools.BEGIN_CERTIFICATE)) {
             throw new IOException("Expected BEGIN_CERTIFICATE but read '" + beginCertificate + "'.");
         }
         final StringBuilder pem = new StringBuilder();
@@ -348,7 +350,7 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
         for (String nextLine; (nextLine = reader.readLine()) != null;) {
             pem.append("\n");
             pem.append(nextLine);
-            if (StringUtils.equals(nextLine, CertTools.END_CERTIFICATE)) {
+            if (Strings.CS.equals(nextLine, CertTools.END_CERTIFICATE)) {
                 return pem.toString();
             }
         }
@@ -360,20 +362,33 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
         return RequestDisposition.parse(line);
     }
 
-    private String parseCertificateTemplate(final BufferedReader reader) throws IOException {
+    protected String parseCertificateTemplate(final BufferedReader reader) throws IOException {
         final String line = parseProperty(reader, "Certificate Template");
-        final String lineWithoutProperty = StringUtils.removeStart(line, "Certificate Template:");
-        final String[] parts = StringUtils.trim(lineWithoutProperty).split(" ");
-        if (parts.length == 1) {
-            // Format is either 'Certificate Template: "<OID>" or Certificate Template: "<NAME>"'
-            return StringUtils.strip(parts[0], "\"");
+        final String lineWithoutProperty = Strings.CS.removeStart(line, "Certificate Template:");
+        final String trimmedLine = StringUtils.trim(lineWithoutProperty);
+
+        // Check if line starts with a quoted OID
+        if (trimmedLine.startsWith("\"")) {
+            // Find the closing quote of the OID
+            final int closingQuoteIndex = trimmedLine.indexOf("\"", 1);
+            if (closingQuoteIndex == -1) {
+                throw new IOException("Certificate template could not be parsed. Missing closing quote for OID.");
+            }
+
+            // Check if there's a template name after the OID
+            final String afterOid = trimmedLine.substring(closingQuoteIndex + 1).trim();
+            if (afterOid.isEmpty()) {
+                // Format is 'Certificate Template: "<OID>"'
+                return trimmedLine.substring(1, closingQuoteIndex);
+            } else {
+                // Format is 'Certificate Template: "<OID>" <TemplateName>'
+                // Return the template name (everything after the OID), removing surrounding quotes if present
+                return StringUtils.strip(afterOid, "\"");
+            }
+        } else {
+            // Format is 'Certificate Template: <TemplateName>' (no quotes, no OID)
+            return StringUtils.strip(trimmedLine, "\"");
         }
-        if (parts.length == 2) {
-            // Format is 'Certificate Template: "<OID>" "<NAME>"'
-            return StringUtils.strip(parts[1], "\"");
-        }
-        throw new IOException("Certificate template could not be parsed. Expected [ '<OID>', '<TemplateName>' ] " +
-                "or [ '<TemplateName>' ], but parsed " + Arrays.asList(parts) + ".");
     }
 
     private String parseUpn(final BufferedReader reader) throws IOException {
@@ -397,51 +412,51 @@ public class CaImportMsCaCertificates extends BaseCaAdminCommand {
             return certificate.getSerialNumber().toString();
         }
         for (final String eeUsernameField : parameters.get(EE_USERNAME).split(",")) {
-            if (StringUtils.equals(eeUsernameField, "SERIAL_NUMBER")) {
+            if (Strings.CS.equals(eeUsernameField, "SERIAL_NUMBER")) {
                 return certificate.getSerialNumber().toString();
             }
-            if (StringUtils.equals(eeUsernameField, "SERIAL_NUMBER_HEX")) {
+            if (Strings.CS.equals(eeUsernameField, "SERIAL_NUMBER_HEX")) {
                 return certificate.getSerialNumber().toString(16);
             }
-            if (StringUtils.equals(eeUsernameField, "DN")) {
+            if (Strings.CS.equals(eeUsernameField, "DN")) {
                 final String subjectDn = CertTools.getSubjectDN(certificate);
                 if (StringUtils.isEmpty(subjectDn)) {
                     continue;
                 }
                 return subjectDn;
             }
-            if (StringUtils.equals(eeUsernameField, "CN")) {
+            if (Strings.CS.equals(eeUsernameField, "CN")) {
                 final String subjectDn = CertTools.getSubjectDN(certificate);
-                final String cn = CertTools.getPartFromDN(subjectDn, "CN");
+                final String cn = DnComponents.getPartFromDN(subjectDn, "CN");
                 if (StringUtils.isEmpty(cn)) {
                     continue;
                 }
                 return cn;
             }
-            if (StringUtils.equals(eeUsernameField, "O")) {
+            if (Strings.CS.equals(eeUsernameField, "O")) {
                 final String subjectDn = CertTools.getSubjectDN(certificate);
-                final String o = CertTools.getPartFromDN(subjectDn, "O");
+                final String o = DnComponents.getPartFromDN(subjectDn, "O");
                 if (StringUtils.isEmpty(o)) {
                     continue;
                 }
                 return o;
             }
-            if (StringUtils.equals(eeUsernameField, "OU")) {
+            if (Strings.CS.equals(eeUsernameField, "OU")) {
                 final String subjectDn = CertTools.getSubjectDN(certificate);
-                final String ou = CertTools.getPartFromDN(subjectDn, "OU");
+                final String ou = DnComponents.getPartFromDN(subjectDn, "OU");
                 if (StringUtils.isEmpty(ou)) {
                     continue;
                 }
                 return ou;
             }
-            if (StringUtils.equals(eeUsernameField, "UPN")) {
-                if (StringUtils.equals(upn, "EMPTY")) {
+            if (Strings.CS.equals(eeUsernameField, "UPN")) {
+                if (Strings.CS.equals(upn, "EMPTY")) {
                     continue;
                 }
                 return upn;
             }
-            if (StringUtils.equals(eeUsernameField, "universalPrincipalName")) {
-                final String upnFromCertificate = CertTools.getPartFromDN(CertTools.getSubjectAlternativeName(certificate), CertTools.UPN);
+            if (Strings.CS.equals(eeUsernameField, "universalPrincipalName")) {
+                final String upnFromCertificate = DnComponents.getPartFromDN(DnComponents.getSubjectAlternativeName(certificate), DnComponents.UPN);
                 if (StringUtils.isEmpty(upnFromCertificate)) {
                     continue;
                 }
